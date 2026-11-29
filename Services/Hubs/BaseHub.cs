@@ -615,6 +615,47 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	}
 
 	/// <summary>
+	/// Part 3 of stage 17 (plan/continuation-03-clock.md): one bounded clock probe on THIS physical
+	/// connection, answered with a JSON-string <c>ClockProbeResult</c> or a <c>SyncFailure</c>, in the same
+	/// v1 encoding and under the same byte limit as every other v1 method here.
+	///
+	/// Three things make the answer evidence rather than an echo. The two server instants come from the
+	/// server's own clock; the row carrying them - plus the client's claimed send time and this
+	/// invocation's <see cref="HubCallerContext.ConnectionId"/> - is COMMITTED before the answer leaves;
+	/// and the connection id is read here, from the hub context, never from the request body, because the
+	/// offline rule is "a probe from before the drop and a probe from a different transport after it".
+	///
+	/// The client fills its own receive time in locally to form the existing <c>ClockSample</c>. Nothing
+	/// about this exchange accepts a Seen or writes a status: <c>sync-receipt</c> still refuses
+	/// <see cref="ReceiptKind.Seen"/>, and <see cref="ISeenTimestampSelector"/> stays unwired until part 4.
+	/// </summary>
+	[HubMethodName("sync-clock-probe")]
+	public async Task<string?> SyncClockProbe(string requestJson)
+	{
+		if (System.Text.Encoding.UTF8.GetByteCount(requestJson ?? string.Empty) > SyncProtocol.MaxHubMessageBytes
+			|| !TryReadSyncRequest(requestJson, out ClockProbeRequest? request))
+		{
+			// "Enforce actual complete wire sizes at send/receive" - refused before anything is parsed.
+			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
+		}
+
+		ClaimsPrincipal? user = Context.User;
+		if (user is null)
+		{
+			return null;
+		}
+
+		// Disposed with this invocation: the probe owns a transaction on this scope's own DbContext, so the
+		// scope must not outlive the answer it produced.
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		Services.Sync.Models.SyncResult<ClockProbeResult> result = await scope.ServiceProvider
+			.GetRequiredService<IClockProbeService>()
+			.ProbeAsync(user, Context.ConnectionId, request!, Context.ConnectionAborted);
+
+		return AnswerSync(result);
+	}
+
+	/// <summary>
 	/// The v1 receipt surface: ONE device's report about ONE message, as a single JSON-string
 	/// <c>ReceiptRequest</c> answered with a JSON-string <c>ReceiptResult</c> or <c>SyncFailure</c>.
 	/// Deliberately SINGULAR on the wire - <c>SyncProtocol.MaxReceiptBatchItems</c> bounds a batched

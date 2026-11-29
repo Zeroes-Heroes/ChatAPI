@@ -222,7 +222,11 @@ a stream-model change and is deliberately **not** attempted here.
 
 ## Not in this part
 
-- **`Seen`**, the clock/offline-sample rules and any unread movement — refused here on purpose.
+- **`Seen`**, the clock/offline-sample rules and any unread movement — refused here on purpose. Part 3
+  (`docs/sync-clock.md`) has since built the clock half: `sync-clock-probe`, the `SyncClockSamples`
+  evidence rows and the selector that turns an observation into a time. `Seen` is **still refused here** —
+  what remains missing is the column for the original client instant and the visibility/unread half, both
+  of which belong to the part that first writes an accepted Seen.
 - **Legacy-message receipts** over the v1 surface: `sync-receipt` answers about `SyncMessages` only.
 - **The client queue.** Draining, backoff and the "drop on `NotApplicable`" rule belong to the client
   side of stage 16; this part owes it a final, terminal answer and gives one.

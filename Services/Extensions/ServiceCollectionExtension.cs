@@ -323,6 +323,13 @@ public static class ServiceCollectionExtension
 			// it - so they are Scoped like every other module that writes. SyncProjection is registered as
 			// a concrete type on purpose: it is this module's own internal collaborator (the one place
 			// committed state becomes a v1 payload), not a seam another module may swap.
+			// Stage 17 part 3 (plan/continuation-03-clock.md). The probe writer commits inside the CALLER's
+			// own transaction (TrustedMutation on this scope's AppDbContext) and the selector reads at most
+			// two rows through the same context, so both are Scoped like every other module here. The
+			// selector has no production caller yet BY DESIGN: part 4 wires it into Seen acceptance, which
+			// still refuses Seen today - a decision this part can make but must not act on.
+			.AddScoped<IClockProbeService, ClockProbeService>()
+			.AddScoped<ISeenTimestampSelector, SeenTimestampSelector>()
 			.AddScoped<ISyncCursorStore, SyncCursorStore>()
 			.AddScoped<SyncProjection>()
 			.AddScoped<ISyncSessionService, SyncSessionService>()

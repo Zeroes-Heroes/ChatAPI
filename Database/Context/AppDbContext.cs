@@ -89,6 +89,13 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 	public DbSet<SyncCursorEntity> SyncCursors { get; set; }
 	public DbSet<SyncPositionExchangeEntity> SyncPositionExchanges { get; set; }
 
+	// Server-authenticated clock probes (plan/continuation-03-clock.md). One row per answered
+	// `sync-clock-probe`, written BEFORE the answer leaves the server, so a later Seen observation is
+	// bracketed by evidence the server itself minted - never by timestamps a device echoes back. Rows are
+	// evidence, not sessions: nothing consumes or expires them, because an offline observation may refer
+	// to a sample taken arbitrarily long ago.
+	public DbSet<SyncClockSampleEntity> SyncClockSamples { get; set; }
+
 	protected override void OnModelCreating(ModelBuilder modelBuilder)
 	{
 		modelBuilder.ApplyConfiguration(new UserConfiguration());
@@ -151,5 +158,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 		modelBuilder.ApplyConfiguration(new SyncSessionBoundaryConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncCursorConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncPositionExchangeConfiguration());
+		modelBuilder.ApplyConfiguration(new SyncClockSampleConfiguration());
 	}
 }

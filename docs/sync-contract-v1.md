@@ -82,3 +82,14 @@ After explicit revocation, unknown/revoked registrations require another current
 Here "19" denotes Argon2 version 0x13 in decimal; salt is canonical unpadded base64url of the 16-byte salt; resource integers are canonical unsigned decimal strings, without leading zeroes. The account/version rules above apply. There are no spaces, BOM, trailing newline or extra fields. The KDF metadata is authenticated as well as validated before derivation. The shared Node/.NET recovery fixture proves these AAD bytes and AES-GCM binding, using a fixed derived key; native Argon2 derivation remains an explicit integration check. System password-manager recovery entry (phone username) is separate from app Keychain/Keystore secrets and survives logout.
 
 Server protected-key records use AES-256-GCM with 32-byte master key, fresh 12-byte nonce and 16-byte tag. Store format/master-key versions, owner context, purpose, key ID, nonce/ciphertext/tag; This is an internal key-module storage format, not a client wire format. Its exact AAD encoding and migration version must be specified and tested in the key-module plan before storage is activated; it binds all nonciphertext identifiers. Master secret is mounted read-only outside PostgreSQL behind a replaceable provider in the later key module. Retain old master versions through rewrap. Rotation never changes message ciphertext, author package, MessageId or rights version. A DB dump alone must not unlock keys; diagnostics exclude plaintext keys and tokens.
+
+## Clock probe exchange (part 3)
+
+`sync-clock-probe` accepts one JSON-string `ClockProbeRequest` with `protocolVersion`,
+`device` (`DeviceContext`) and `clientSentAtUtc`. It returns one JSON-string
+`ClockProbeResult` with `device`, `sampleId`, `clientSentAtUtc`, `serverReceivedAtUtc`
+and `serverSentAtUtc`, or the existing `SyncFailure`. Timestamps use canonical UTC
+milliseconds (`.fffZ`). The server persists the authenticated device binding and physical
+connection provenance before answering; the client adds `clientReceivedAtUtc` to form
+`ClockSample`. Echoed fields must match stored evidence. This additive method does not
+activate Seen acceptance; visibility, unread and original-observation persistence remain part 4.

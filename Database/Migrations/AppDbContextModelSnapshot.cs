@@ -1645,6 +1645,53 @@ namespace Database.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncClockSampleEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ClientSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("LocalInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ServerReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ServerSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId", "DeviceRegistrationId");
+
+                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId");
+
+                    b.ToTable("SyncClockSamples", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncClockSamples_ServerOrder", "\"ServerSentAtUtc\" >= \"ServerReceivedAtUtc\"");
+                        });
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncMembershipMessageStatusSnapshotEntity", b =>
                 {
                     b.Property<string>("MembershipId")
@@ -3274,6 +3321,29 @@ namespace Database.Migrations
                         .HasConstraintName("FK_SyncPositionExchanges_SyncSessionId_SyncSessions_Id");
 
                     b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncClockSampleEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "DeviceRegistration")
+                        .WithMany()
+                        .HasForeignKey("AccountId", "DeviceRegistrationId")
+                        .HasPrincipalKey("AccountId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncClockSamples_Account_Device");
+
+                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
+                        .WithMany()
+                        .HasForeignKey("DeviceRegistrationId", "LocalInstanceId")
+                        .HasPrincipalKey("DeviceRegistrationId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncClockSamples_Device_Instance");
+
+                    b.Navigation("DeviceRegistration");
+
+                    b.Navigation("LocalInstance");
                 });
 
             modelBuilder.Entity("Database.Entities.MessageEntity", b =>
