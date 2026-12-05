@@ -320,8 +320,13 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 			.SingleAsync(s => s.MessageId == older.MessageId && s.AccountId == group.Founder.Account.Id);
 		Assert.Equal(SyncSeenReason.OwnSend, state.SeenReason);
 		Assert.NotNull(state.SeenAtUtc);
-		// Seen implies the person holds it: the author's view must not be able to go backwards.
-		Assert.NotNull(state.ReceivedAtUtc);
+		// A LOGICAL Seen is not physical proof of possession: replying says this person read the older
+		// message on some device, never that the server received a durable, key-verified confirmation from
+		// one. Public Received in the sequence space comes only from a real Received receipt or an
+		// OBSERVED Seen ("Received изисква устойчив запис, ключ и успешна криптографска проверка").
+		Assert.Null(state.ReceivedAtUtc);
+		Assert.False(await read.SyncMessageDeviceStates.AsNoTracking()
+			.AnyAsync(s => s.MessageId == older.MessageId && s.AccountId == group.Founder.Account.Id));
 
 		SyncUnreadStateEntity senderUnread = await read.SyncUnreadStates.AsNoTracking()
 			.SingleAsync(u => u.ChatId == group.Chat.Id.ToString() && u.Membership.AccountId == group.Founder.Account.Id);

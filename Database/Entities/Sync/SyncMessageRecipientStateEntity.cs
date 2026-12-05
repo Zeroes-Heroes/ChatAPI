@@ -39,6 +39,12 @@ public class SyncMessageRecipientStateEntity
 
 	public SyncSeenReason? SeenReason { get; set; }
 
+	/// <summary>Commit order of the first public Seen, independent of the reported clock. Zero denotes pre-Seen-receipt marks.</summary>
+	public long? SeenAcceptedSequence { get; set; }
+
+	/// <summary>Original client observation of the first public Seen; null for logical marks.</summary>
+	public DateTime? SeenClientReportedAtUtc { get; set; }
+
 	public virtual SyncMessageEntity Message { get; set; } = null!;
 	public virtual SyncMembershipEntity Membership { get; set; } = null!;
 }

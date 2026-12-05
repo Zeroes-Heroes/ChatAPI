@@ -226,7 +226,7 @@ public sealed class SyncProjection(
 
 		var live = await db.SyncMessageRecipientStates.AsNoTracking()
 			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId))
-			.Select(s => new { s.MessageId, s.AccountId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason })
+			.Select(s => new { s.MessageId, s.AccountId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason, s.SeenAcceptedSequence })
 			.ToListAsync(ct);
 
 		// One canonical state per (message, person), never one per stint row: a public mark is one fact
@@ -237,7 +237,7 @@ public sealed class SyncProjection(
 			.Select(rows =>
 			{
 				PublicRecipientState state = PublicRecipientState.Fold(rows.Select(
-					r => new PublicRecipientState(r.Version, r.ReceivedAtUtc, r.SeenAtUtc, r.SeenReason)));
+					r => new PublicRecipientState(r.Version, r.ReceivedAtUtc, r.SeenAtUtc, r.SeenReason, r.SeenAcceptedSequence)));
 
 				return new MessageRecipientState(
 					rows.Key.MessageId,

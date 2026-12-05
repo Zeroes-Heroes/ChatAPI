@@ -24,9 +24,9 @@ The logical rows are keyed by **MembershipId**, so a rejoin starts a clean logic
 stint's rows stand as the archive's own value. One person can therefore hold several rows for one
 message. What a surface SHOWS is one state per person all the same: the legacy reader takes the furthest
 state that person ever reached (`DescribeAsync`), and the sequence-space reader folds the rows through
-`PublicRecipientState` (earliest Received, first Seen with its reason, summed version — see
-`docs/sync-receipts.md`). Neither picks a row arbitrarily, because a status must not go backwards
-because a newer stint has not repeated an older mark.
+`PublicRecipientState` (earliest Received, the Seen with the lowest `SeenAcceptedSequence` together with
+its reason, summed version — see `docs/sync-receipts.md`). Neither picks a row arbitrarily, because a
+status must not go backwards because a newer stint has not repeated an older mark.
 
 ## What a device reports
 
@@ -70,8 +70,16 @@ because the log is append-only and this path never appends a status below the on
 | `OwnSend` | the first commit of the sender's own new message, for the older incoming messages inside its **current** windows | decremented |
 
 The first accepted transition fixes reason **and** time; a later observation on another device changes
-neither ("Следващите device Seen записи запазват този общ час"). Seen also backfills `ReceivedAtUtc`, so
-an author's view can never go backwards.
+neither ("Следващите device Seen записи запазват този общ час"). In the SEQUENCE space "first" is a
+commit order — `SeenAcceptedSequence`, a chat change sequence — so a late offline observation with an
+earlier clock reading does not displace it either.
+
+**`ReceivedAtUtc` back-fill differs between the two spaces, deliberately.** The LEGACY rows keep their
+historical `ReceivedAtUtc ??= seenAt`. The sequence-space rows do not: there, only physical evidence — a
+`Received` receipt or an `Observed` Seen, both of which come from a device that holds the copy — sets a
+public Received, because "Received изисква устойчив запис, ключ и успешна криптографска проверка". A
+`HistoryShared` or `OwnSend` mark is a logical statement about the PERSON and proves nothing about any
+device, so a v1 message may legitimately read "Seen, never Received" until a real receipt arrives.
 
 `chat-entered` is still the coarse "the chat is open" signal the legacy hub used, now recorded in the
 logical model with a reason — it creates no device row for a message this device never stored. Real

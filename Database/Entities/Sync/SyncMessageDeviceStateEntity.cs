@@ -46,6 +46,9 @@ public class SyncMessageDeviceStateEntity
 
 	public DateTime? ObservedSeenAtUtc { get; set; }
 
+	/// <summary>Original client clock instant, retained even when the selected Seen time falls back to server receipt.</summary>
+	public DateTime? ObservedSeenClientReportedAtUtc { get; set; }
+
 	public virtual SyncMessageEntity Message { get; set; } = null!;
 	public virtual SyncDeviceRegistrationEntity DeviceRegistration { get; set; } = null!;
 	public virtual SyncLocalInstanceEntity LocalInstance { get; set; } = null!;

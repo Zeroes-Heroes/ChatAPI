@@ -1823,6 +1823,9 @@ namespace Database.Migrations
                     b.Property<DateTime?>("ObservedSeenAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("ObservedSeenClientReportedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("ReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -1994,7 +1997,13 @@ namespace Database.Migrations
                     b.Property<DateTime?>("ReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long?>("SeenAcceptedSequence")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime?>("SeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SeenClientReportedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("SeenReason")
@@ -2011,7 +2020,10 @@ namespace Database.Migrations
 
                     b.HasIndex("ChatId", "AccountId", "MembershipId");
 
-                    b.ToTable("SyncMessageRecipientStates", (string)null);
+                    b.ToTable("SyncMessageRecipientStates", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncMessageRecipientStates_SeenOrder", "\"SeenAtUtc\" IS NULL OR (\"SeenAcceptedSequence\" IS NOT NULL AND \"SeenAcceptedSequence\" >= 0)");
+                        });
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncOperationResultEntity", b =>

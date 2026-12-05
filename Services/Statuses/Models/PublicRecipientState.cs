@@ -10,8 +10,8 @@ namespace Services.Statuses.Models;
 ///
 /// More than one contributing row is normal rather than a defect: <c>SyncMessageRecipientStates</c> is
 /// keyed by (MessageId, MembershipId), so a rejoin gives the same person a SECOND stint and a second
-/// row for the same message. The v1 receipt surface does not create one (it writes only while no row of
-/// that person carries a <c>ReceivedAtUtc</c>), but the OwnSend pass is not bound by that guard:
+/// row for the same message. Received-only receipts need no new row once the person has a Received
+/// mark, but Seen can create the current stint's row, as can the OwnSend and HistoryShared paths:
 /// <c>MessageStatusService.SyncRecipientStateAsync</c> resolves - and creates - the CURRENT stint's row
 /// for every older incoming message that send marks Seen, and its "is this already Seen" test is itself
 /// per stint. A rejoined person can therefore legitimately end up with an archive row and a current row
@@ -30,18 +30,28 @@ public readonly record struct PublicRecipientState(
 	long Version,
 	DateTime? ReceivedAtUtc,
 	DateTime? SeenAtUtc,
-	SyncSeenReason? SeenReason)
+	SyncSeenReason? SeenReason,
+	long? SeenAcceptedSequence = null)
 {
 	/// <summary>
-	/// Folds one person's rows for one message. The EARLIEST proof of each fact wins, which is the rule
+	/// Folds one person's rows for one message. The earliest Received and first COMMITTED Seen win, which is the rule
 	/// the status model already states everywhere else: "the first device that proves it owns the
 	/// moment" for Received, and "the first accepted Seen transition fixes reason and time for good" for
 	/// Seen - so a later stint repeating a mark never moves a recorded time, and a person's public state
 	/// never goes backwards because a newer stint has not repeated an older mark.
 	///
-	/// This is a read-side fold over timestamps that are immutable once set. It mutates nothing, it
+	/// SeenAcceptedSequence orders first acceptance even when a later offline observation has an earlier clock time.
+	/// Sequence zero retains the historical timestamp tie-break for marks predating observed Seen.
+	/// This is a read-side fold over facts that are immutable once set. It mutates nothing, it
 	/// invents no Seen (a mark is only taken when it carries its reason), and an empty set folds to the
 	/// explicit "nothing is known" state, which is the same answer the single-row readers gave before.
+	///
+	/// Seen WITHOUT Received is a legitimate v1 answer, not a defect to be papered over. A logical mark
+	/// (HistoryShared, OwnSend) says the person is treated as having read the message; it is no evidence
+	/// that any device of theirs ever stored and verified a copy, and plan/10 makes a durable, key-verified
+	/// write the condition for Received. So the two fields are folded independently and neither is derived
+	/// from the other here. (The LEGACY rows keep their own historical back-fill, which predates this rule
+	/// and is not re-litigated by this fold.)
 	/// </summary>
 	public static PublicRecipientState Fold(IEnumerable<PublicRecipientState> rows)
 	{
@@ -49,6 +59,7 @@ public readonly record struct PublicRecipientState(
 		DateTime? received = null;
 		DateTime? seenAt = null;
 		SyncSeenReason? seenReason = null;
+		long? acceptedSequence = null;
 
 		foreach (PublicRecipientState row in rows)
 		{
@@ -68,17 +79,20 @@ public readonly record struct PublicRecipientState(
 				continue;
 			}
 
+			long candidateSequence = row.SeenAcceptedSequence ?? 0;
 			if (seenAt is null
-				|| candidateAt < seenAt.Value
+				|| candidateSequence < acceptedSequence
+				|| (candidateSequence == acceptedSequence && candidateAt < seenAt.Value)
 				// Equal instants are ordered by the reason's own value, so the answer cannot depend on
 				// the order the rows happened to be read in.
-				|| (candidateAt == seenAt.Value && candidateReason < seenReason!.Value))
+				|| (candidateSequence == acceptedSequence && candidateAt == seenAt.Value && candidateReason < seenReason!.Value))
 			{
 				seenAt = candidateAt;
 				seenReason = candidateReason;
+				acceptedSequence = candidateSequence;
 			}
 		}
 
-		return new PublicRecipientState(version, received, seenAt, seenReason);
+		return new PublicRecipientState(version, received, seenAt, seenReason, acceptedSequence);
 	}
 }

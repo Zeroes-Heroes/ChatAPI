@@ -8,7 +8,9 @@ internal class SyncMessageRecipientStateConfiguration : IEntityTypeConfiguration
 {
 	public void Configure(EntityTypeBuilder<SyncMessageRecipientStateEntity> builder)
 	{
-		builder.ToTable("SyncMessageRecipientStates");
+		builder.ToTable("SyncMessageRecipientStates", table => table.HasCheckConstraint(
+			"CK_SyncMessageRecipientStates_SeenOrder",
+			"\"SeenAtUtc\" IS NULL OR (\"SeenAcceptedSequence\" IS NOT NULL AND \"SeenAcceptedSequence\" >= 0)"));
 
 		builder.HasKey(e => new { e.MessageId, e.MembershipId });
 

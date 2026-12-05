@@ -183,3 +183,56 @@ meaning. Turn the gate off first and let the queue drain.
 
 The migration and model changes were reviewed as source only; no migration, build or test
 was executed for this part.
+
+
+## Observed Seen: acceptance order and original client instants (30 November 2026)
+
+`20261130120000_AddObservedSeen` adds three nullable columns and one CHECK constraint:
+
+- `SyncMessageRecipientStates.SeenAcceptedSequence` (`bigint`) - the chat change sequence the
+  person's FIRST public Seen was accepted at. This, not `SeenAtUtc`, is what orders "first":
+  a second device can deliver a genuinely earlier offline observation hours later, and a
+  `min(SeenAtUtc)` rule would move a public time somebody was already shown backwards.
+- `SyncMessageRecipientStates.SeenClientReportedAtUtc` (`timestamptz`) - the client's own
+  claim for that first Seen, kept even when the server's receipt time was selected instead.
+  Null for the logical reasons (`HistoryShared`, `OwnSend`), which have no observer.
+- `SyncMessageDeviceStates.ObservedSeenClientReportedAtUtc` (`timestamptz`) - the same claim
+  for the private per-copy record, which keeps its own instants independently of the public
+  one.
+- `CK_SyncMessageRecipientStates_SeenOrder`:
+  `"SeenAtUtc" IS NULL OR ("SeenAcceptedSequence" IS NOT NULL AND "SeenAcceptedSequence" >= 0)`.
+
+The migration back-fills `SeenAcceptedSequence = 0` onto every existing Seen row in the same
+migration as the CHECK, so no window exists in which a Seen row has no marker. Zero means
+"accepted before acceptance order was recorded", which is exactly what those rows are: they
+sort ahead of everything accepted afterwards and keep their previous deterministic
+instant/reason tie-break among themselves. **A newly established Seen uses a positive
+sequence** - the allocator never hands out zero (a chat counter starts at
+`SyncSequenceConventions.FirstSequence` = 1) and `ApplyFirstSyncSeenAsync` throws rather than
+record a first mark below it. Copying an existing historical mark onto a later stint
+preserves its zero marker; that is the same canonical fact travelling, not a new acceptance.
+
+The CHECK is the guard against the one real corruption risk. An un-upgraded replica still
+writes Seen rows - `MessageAcceptanceService` (OwnSend) and `ChatMembershipService`
+(HistoryShared) do it outside the receipt surface - and such a row would arrive with a NULL
+marker, be read as the historical zero, and silently outrank every properly ordered mark.
+The database refuses it instead. That is a deliberate trade: a failed write is loud and
+recoverable, a mis-ordered public Seen is neither.
+
+Required order, and it is a **coordinated** one rather than a rolling upgrade:
+
+1. pause mutating traffic - sends, membership changes and receipts, i.e. every writer that
+   can produce a status row;
+2. apply this migration;
+3. upgrade **every** replica that writes statuses, not only the ones serving `sync-receipt`;
+4. resume traffic.
+
+Rolling back loses semantics, not just storage. Without `SeenAcceptedSequence` the surviving
+rows are orderable only by their instants - the precise rule this migration exists to
+replace - so a public mark accepted after a later-delivered earlier observation moves
+backwards on the first read after the rollback. Without the two original-instant columns a
+selected time that fell back to server receipt can no longer be explained at all. If a
+rollback is unavoidable, stop the new writers first and accept both losses explicitly.
+
+The migration, designer and snapshot were hand-written and reviewed as source only; no
+migration, build or test was executed for this part.

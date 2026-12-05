@@ -89,7 +89,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 	public IMessageStatusService Statuses(AppDbContext db, DeliveryOptions? config = null) =>
 		new MessageStatusService(
 			db, Authority(db), new SessionTrustChecker(db, Clock),
-			Options.Create(config ?? DeliveryConfiguration()), Clock);
+			Options.Create(config ?? DeliveryConfiguration()), new SeenTimestampSelector(db), Clock);
 
 	/// <summary>
 	/// Stage 09's relation writer, over the same real trust checker every other mutation uses. The push

@@ -11,17 +11,23 @@ using Services.Sessions.Service;
 using Services.Statuses.Models;
 using Services.Sync.Contracts;
 using Services.Sync.Models;
+using Services.Sync.Service;
+using Services.Extensions;
 using static Services.Sync.Service.SyncWire;
 
 namespace Services.Statuses.Service;
 
 /// <summary>
 /// The v1 (sequence-space) receipt surface: ONE authenticated device reporting what it holds of ONE
-/// message. Part 2 accepts <see cref="ReceiptKind.CiphertextStored"/> and
-/// <see cref="ReceiptKind.Received"/> only - Seen is a one-way door that fixes a time, a reason and an
-/// unread decrement, and <see cref="SyncMessageRecipientStateEntity"/> has no column for the client's
-/// original observation instant yet, so accepting it here would durably record a time the later clock
-/// part could not correct. It is refused explicitly rather than half-applied.
+/// message. All three kinds are accepted here. <see cref="ReceiptKind.Seen"/> is a one-way door - it
+/// fixes a time, a reason and an unread decrement - so it is only opened now that the two things it
+/// needs exist: the part-3 clock rules (<see cref="Services.Sync.Interface.ISeenTimestampSelector"/>,
+/// fed with the hub's OWN ConnectionId rather than anything from the request body) and the columns that
+/// keep the client's original observation instant next to the time the server actually selected.
+///
+/// A Seen receipt MUST carry its observation; everything else must not carry one. The observation is
+/// never trusted on its face: the selector either validates it against committed probe evidence of this
+/// exact device or falls back to the server's receipt time, and the original is persisted either way.
 ///
 /// Everything below is decided from the AUTHENTICATED session and from committed server state. The
 /// request's own operation identity and membership scope are only ever CHECKED against them
@@ -32,10 +38,12 @@ public sealed partial class MessageStatusService
 	/// <summary>
 	/// Accepts one receipt. Idempotent and monotone by construction: a timestamp that is already set is
 	/// never moved, so a repeat answers <see cref="ReceiptDisposition.AlreadyApplied"/> with the same
-	/// StateVersion, and nothing here touches Seen, unread or any frozen archive's public marks.
+	/// StateVersion, a second device's Seen never moves the person's public one, and unread falls at most
+	/// once per message. A FROZEN stint's public marks and unread are never touched by any kind - an
+	/// archive is confirmed privately.
 	/// </summary>
 	public async Task<SyncResult<ReceiptAcceptance>> AcceptSyncReceiptAsync(
-		ClaimsPrincipal caller, ReceiptRequest request, CancellationToken ct = default)
+		ClaimsPrincipal caller, ReceiptRequest request, CancellationToken ct = default, string? receiptConnectionId = null)
 	{
 		if (request is null)
 		{
@@ -73,9 +81,9 @@ public sealed partial class MessageStatusService
 			return SyncResult<ReceiptAcceptance>.Fail(SyncErrorCode.InvalidRequest);
 		}
 
-		if (request.Kind is not (ReceiptKind.CiphertextStored or ReceiptKind.Received)
-			// "Only Seen carries Observation; other receipt kinds require null."
-			|| request.Observation is not null)
+		if (request.Kind == ReceiptKind.Seen
+			? request.Observation is null || !ClockTimestamp.TryParse(request.Observation.ClientObservedAtUtc, out _)
+			: request.Observation is not null)
 		{
 			return SyncResult<ReceiptAcceptance>.Fail(SyncErrorCode.InvalidRequest);
 		}
@@ -87,7 +95,7 @@ public sealed partial class MessageStatusService
 		// exactly one point, in either arrival order.
 		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
 		{
-			result = await ApplyUnderLocksAsync(caller, request, operation, scope, legacyChatId, suppliedRights, ct);
+			result = await ApplyUnderLocksAsync(caller, request, operation, scope, legacyChatId, suppliedRights, receiptConnectionId, ct);
 		}, ct);
 
 		if (!trust.IsTrusted)
@@ -114,7 +122,7 @@ public sealed partial class MessageStatusService
 
 	private async Task<SyncResult<ReceiptAcceptance>> ApplyUnderLocksAsync(
 		ClaimsPrincipal caller, ReceiptRequest request, OperationIdentity operation, MembershipScope scope,
-		int legacyChatId, long suppliedRights, CancellationToken ct)
+		int legacyChatId, long suppliedRights, string? receiptConnectionId, CancellationToken ct)
 	{
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
@@ -195,6 +203,11 @@ public sealed partial class MessageStatusService
 			return Answer(ReceiptDisposition.NotApplicable, null);
 		}
 
+		SeenTimestampDecision? seen = request.Kind == ReceiptKind.Seen
+			? await seenTimestampSelector.SelectAsync(identity.Device, receiptConnectionId,
+				message.CreatedAtUtc, now, request.Observation, ct)
+			: null;
+
 		// ---- private device progress: per registration AND local instance, nobody else's business.
 
 		SyncMessageDeviceStateEntity? state = await db.SyncMessageDeviceStates.SingleOrDefaultAsync(
@@ -222,9 +235,16 @@ public sealed partial class MessageStatusService
 			deviceChanged = true;
 		}
 
-		if (request.Kind == ReceiptKind.Received && state.ReceivedAtUtc is null)
+		if ((request.Kind is ReceiptKind.Received or ReceiptKind.Seen) && state.ReceivedAtUtc is null)
 		{
 			state.ReceivedAtUtc = now;
+			deviceChanged = true;
+		}
+
+		if (seen is not null && state.ObservedSeenAtUtc is null)
+		{
+			state.ObservedSeenAtUtc = seen.SeenAtUtc;
+			state.ObservedSeenClientReportedAtUtc = seen.ClientObservedAtUtc;
 			deviceChanged = true;
 		}
 
@@ -244,44 +264,52 @@ public sealed partial class MessageStatusService
 		// picked on its own.
 
 		bool publicChanged = false;
-		if (request.Kind == ReceiptKind.Received
-			// A FROZEN stint stops here: "Публичните отметки и unread в замразения чат остават
-			// непроменени" - only the private row above moves for an archive.
+		if ((request.Kind is ReceiptKind.Received or ReceiptKind.Seen)
 			&& membership.State == SyncMembershipState.Active
-			// An author is not its own recipient: it is excluded from every proportion
-			// ("Получателите се броят по хора, като подателят е изключен").
 			&& !string.Equals(message.SenderAccountId, identity.AccountContextId, StringComparison.Ordinal))
 		{
 			List<SyncMessageRecipientStateEntity> existing = await db.SyncMessageRecipientStates
-				.Where(s => s.MessageId == message.Id && s.AccountId == identity.AccountContextId)
-				.ToListAsync(ct);
-
-			// "На автора „Изпратено" за даден получател се показва след Received от поне едно негово
-			// устройство" - the first device that proves it owns the moment, whichever stint it reported
-			// under, so a rejoin never reports the same person as received twice.
-			if (!existing.Any(s => s.ReceivedAtUtc is not null))
+				.Where(s => s.MessageId == message.Id && s.AccountId == identity.AccountContextId).ToListAsync(ct);
+			SyncMessageRecipientStateEntity? recipient = existing.FirstOrDefault(s => s.MembershipId == membership.Id);
+			bool needsReceived = !existing.Any(s => s.ReceivedAtUtc is not null);
+			bool needsSeen = seen is not null && recipient?.SeenAtUtc is null;
+			if (needsReceived || needsSeen)
 			{
-				// The NAMED stint's own row if it already has one - an OwnSend mark could have created it
-				// for this very stint - and a new one otherwise. Never another stint's row: an archive's
-				// public mark is immutable, and the reader folds the two anyway.
-				SyncMessageRecipientStateEntity? recipient = existing.FirstOrDefault(s => s.MembershipId == membership.Id);
-				if (recipient is null)
+				recipient ??= await SyncRecipientStateAsync(membership.Id, identity.AccountContextId, message.ChatId, message.Id, ct);
+				long sequence = await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, message.ChatId, ct);
+				// Both kinds that reach here are PHYSICAL evidence from a device that holds the copy: a
+				// Received receipt says so, and an OBSERVED Seen cannot happen without one (the private
+				// rows above record exactly that). This is the only path in the sequence space allowed to
+				// set a public Received - the logical marks (HistoryShared, OwnSend) deliberately do not.
+				recipient.ReceivedAtUtc ??= now;
+				if (needsSeen)
 				{
-					recipient = new SyncMessageRecipientStateEntity(
-						message.Id, message.ChatId, membership.Id, identity.AccountContextId, version: 0);
-					db.SyncMessageRecipientStates.Add(recipient);
+					await ApplyFirstSyncSeenAsync(recipient, seen!.SeenAtUtc, SyncSeenReason.Observed,
+						sequence, seen.ClientObservedAtUtc, ct);
 				}
-
-				recipient.ReceivedAtUtc = now;
 				recipient.Version++;
 				publicChanged = true;
+				queued |= await AppendStatusChangeAsync(message, SyncChangeKind.RecipientState,
+					identity.AccountContextId, now, ct, sequence);
 
-				queued |= await AppendStatusChangeAsync(message, SyncChangeKind.RecipientState, identity.AccountContextId, now, ct);
+				if (needsSeen)
+				{
+					// Recompute queries DB rows: flush the mark inside this transaction first.
+					// Only the named ACTIVE stint reaches this branch; frozen unread stays immutable.
+					await db.SaveChangesAsync(ct);
+					SyncUnreadStateEntity unread = await UnreadStateAsync(membership.Id, message.ChatId, ct);
+					long before = unread.Version;
+					await RecomputeUnreadAsync(access, legacyChatId, caller.Id(), identity.AccountContextId, ct);
+					if (unread.Version != before)
+					{
+						long unreadSequence = await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, message.ChatId, ct);
+						db.SyncChatChanges.Add(new SyncChatChangeEntity(message.ChatId, unreadSequence,
+							SyncChangeKind.Unread, membership.Id, now));
+					}
+				}
 			}
 		}
 
-		// Nothing here touches SeenAtUtc, SeenReason or any unread counter: a Received is not an
-		// observation, and recomputing unread is Seen-only by design.
 		await db.SaveChangesAsync(ct);
 
 		return Answer(
@@ -300,9 +328,9 @@ public sealed partial class MessageStatusService
 	/// </summary>
 	/// <returns>Whether an outbox row was queued, so the caller can wake this replica's publisher.</returns>
 	private async Task<bool> AppendStatusChangeAsync(
-		SyncMessageEntity message, SyncChangeKind kind, string secondaryId, DateTime now, CancellationToken ct)
+		SyncMessageEntity message, SyncChangeKind kind, string secondaryId, DateTime now, CancellationToken ct, long? allocatedSequence = null)
 	{
-		long sequence = await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, message.ChatId, ct);
+		long sequence = allocatedSequence ?? await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, message.ChatId, ct);
 
 		db.SyncChatChanges.Add(new SyncChatChangeEntity(message.ChatId, sequence, kind, message.Id, now)
 		{

@@ -37,6 +37,7 @@ public class FrozenArchiveReconstructionTests(DatabaseFixture fixture)
 		{
 			ReceivedAtUtc = seenAt,
 			SeenAtUtc = seenAt,
+			SeenAcceptedSequence = 0,
 			SeenReason = SyncSeenReason.Observed
 		});
 		db.SyncMessageRecipientStates.Add(new SyncMessageRecipientStateEntity(message1.Id, chat.Id, aliceMembership.Id, alice.Id, version: 1)
@@ -90,6 +91,7 @@ public class FrozenArchiveReconstructionTests(DatabaseFixture fixture)
 		// --- Time passes: live data for the still-active member changes, the chat is renamed, and the journal is pruned. ---
 		SyncMessageRecipientStateEntity liveMessage1State = await db.SyncMessageRecipientStates
 			.SingleAsync(r => r.MessageId == message1.Id && r.MembershipId == aliceMembership.Id);
+		liveMessage1State.SeenAcceptedSequence = 1;
 		liveMessage1State.SeenAtUtc = DateTime.UtcNow; // Alice's archive must NOT reflect this later change.
 		liveMessage1State.SeenReason = SyncSeenReason.Observed;
 

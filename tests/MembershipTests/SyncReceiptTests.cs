@@ -20,7 +20,7 @@ namespace MembershipTests;
 /// <summary>
 /// The v1 receipt surface (docs/sync-receipts.md) against a real PostgreSQL and the real services: a
 /// device proves what IT holds of a v1 message, the person's public mark follows from the first such
-/// proof, a frozen archive moves private progress only, Seen is refused, and the status changes this
+/// proof, a frozen archive moves private progress only, malformed Seen is refused, and the status changes this
 /// produces are delivered by kind - the public one to everyone still entitled to the message, the
 /// private one to the exact SQLite copy that reported it and to nothing else, and nothing at all beyond
 /// a frozen archive's fixed bound.
@@ -120,6 +120,49 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 	{
 		Assert.Equal("sync-change", sent.Event);
 		return JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(sent.Payload), SyncJson)!;
+	}
+
+	// ---------------------------------------------------------------- Seen helpers
+
+	/// <summary>
+	/// A clock pinned to a whole second. The Seen cases below compare EXACT instants, and the wire form
+	/// (<c>RfcTimestamp</c>/<c>ClockTimestamp</c>) carries three fractional digits: an original client
+	/// instant that is parsed back out of a string can only equal what was put in when the source instant
+	/// is already on a millisecond boundary, which <c>DateTimeOffset.UtcNow</c> is not.
+	/// </summary>
+	private MembershipTestContext SeenContext() =>
+		new(fixture, new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero));
+
+	/// <summary>
+	/// One REAL <c>sync-clock-probe</c> exchange for this device on this physical connection, returned as
+	/// the <see cref="ClockSample"/> the device would build from it: the three server-held values exactly
+	/// as answered, plus the one field only the client knows - its own receive time, placed 40 ms after the
+	/// probe so the conservative offset interval is a few tens of milliseconds wide and well inside the
+	/// contract's 60 s bound.
+	/// </summary>
+	private static async Task<ClockSample> ProbeAsync(
+		MembershipTestContext context, AppDbContext db, TestMember device, string connectionId)
+	{
+		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+		ClockProbeService probes = new(db, new Services.Sessions.Service.SessionTrustChecker(db, context.Clock), context.Clock);
+
+		SyncResult<ClockProbeResult> probe = await probes.ProbeAsync(
+			device.Principal,
+			connectionId,
+			new ClockProbeRequest(
+				SyncProtocol.Version,
+				new DeviceContext(device.Account.Id, device.Device.Id, device.Instance.Id),
+				Services.Sessions.RfcTimestamp.Format(now.AddMilliseconds(-20))));
+
+		Assert.True(probe.IsSuccess);
+		ClockProbeResult answer = probe.Value!;
+
+		return new ClockSample(
+			answer.SampleId,
+			answer.ServerReceivedAtUtc,
+			answer.ServerSentAtUtc,
+			answer.ClientSentAtUtc,
+			Services.Sessions.RfcTimestamp.Format(now.AddMilliseconds(40)));
 	}
 
 	// ---------------------------------------------------------------- accepting a receipt
@@ -442,7 +485,7 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task SeenAndObservations_AreRefusedByThisPart()
+	public async Task MalformedSeenAndNonSeenObservations_AreRefused()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -452,13 +495,10 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		SyncMembershipEntity stint = await StintAsync(
 			db, accepted.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
 
-		// Seen fixes a time, a reason and an unread decrement, and the v1 row has no column for the
-		// client's original instant yet: refused explicitly rather than half-applied.
+		// Seen now requires its original observation. Missing observation is malformed.
 		SyncResult<ReceiptAcceptance> seen = await context.Statuses(db).AcceptSyncReceiptAsync(
 			group.Second.Principal,
-			Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Seen,
-				observation: new SeenObservation(
-					Services.Sessions.RfcTimestamp.Format(context.Clock.GetUtcNow().UtcDateTime), false, null, null)));
+			Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Seen));
 
 		Assert.False(seen.IsSuccess);
 		Assert.Equal(SyncErrorCode.InvalidRequest, seen.Failure!.Code);
@@ -736,9 +776,9 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 
 		SyncMembershipEntity rejoined = await StintAsync(db, chatId, group.Second.Account.Id, SyncMembershipState.Active);
 
-		// A send under the NEW stint. OwnSend asks "is this already Seen for THIS stint", which the old
-		// stint's row does not answer, so it writes a SECOND row for the same (message, person) - with a
-		// later time. This is the shape the public readers have to cope with; no receipt is involved.
+		// HistoryShared created the new stint's row during AddMembers and copied the first accepted mark.
+		// A subsequent OwnSend must leave that mark unchanged. Public readers still fold the two stint
+		// rows into one person's status; no receipt is involved.
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		await SendAsync(context, db, group.Second, group.Chat.Id, clientOperationId: "op-own-2", text: "mine again");
 
@@ -747,7 +787,8 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 
 		SyncMessageRecipientStateEntity archiveRow = Assert.Single(rows, r => r.MembershipId == archived.Id);
 		SyncMessageRecipientStateEntity currentRow = Assert.Single(rows, r => r.MembershipId == rejoined.Id);
-		Assert.True(archiveRow.SeenAtUtc < currentRow.SeenAtUtc);
+		Assert.Equal(archiveRow.SeenAtUtc, currentRow.SeenAtUtc);
+		Assert.Equal(archiveRow.SeenAcceptedSequence, currentRow.SeenAcceptedSequence);
 
 		long head = (await db.SyncChatSequenceCounters.AsNoTracking().SingleAsync(c => c.ChatId == chatId)).NextChangeSequence - 1;
 		SyncScopeContext scope = new(chatId, rejoined.Id, rejoined.RightsVersion, head, false, rejoined.Id);
@@ -759,7 +800,11 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		// return first. A person's public status must not jump forward because a newer stint repeated an
 		// older mark.
 		Assert.NotNull(state);
-		Assert.Equal(Services.Sessions.RfcTimestamp.Format(archiveRow.ReceivedAtUtc!.Value), state.ReceivedAtUtc);
+		// OwnSend is a LOGICAL mark: nobody's device ever confirmed holding this message, so the public
+		// Received stays absent on both rows and in the fold. Seen without Received is the honest answer.
+		Assert.Null(archiveRow.ReceivedAtUtc);
+		Assert.Null(currentRow.ReceivedAtUtc);
+		Assert.Null(state.ReceivedAtUtc);
 		Assert.NotNull(state.Seen);
 		Assert.Equal(SeenReason.OwnSend, state.Seen.Reason);
 		Assert.Equal(Services.Sessions.RfcTimestamp.Format(archiveRow.SeenAtUtc!.Value), state.Seen.SeenAtUtc);
@@ -792,7 +837,7 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 				&& s.MessageId == incoming.Message.MessageId
 				&& s.RecipientAccountId == group.Second.Account.Id);
 
-		Assert.Equal(archiveRow.ReceivedAtUtc, snapshot.ReceivedAtUtc);
+		Assert.Null(snapshot.ReceivedAtUtc);
 		Assert.Equal(archiveRow.SeenAtUtc, snapshot.SeenAtUtc);
 		Assert.Equal(SyncSeenReason.OwnSend, snapshot.SeenReason);
 
@@ -904,5 +949,394 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		await using AppDbContext consumer = context.CreateContext();
 		Assert.True((await context.Delivery(consumer).DeliverAsync(mismatched)).IsUnprocessable);
 		Assert.Empty(context.Hub.Sent);
+	}
+
+	[Fact]
+	public async Task SeenFallback_PreservesOriginal_AndDecrementsUnreadExactlyOnce()
+	{
+		MembershipTestContext context = SeenContext();
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		Accepted first = await SendAsync(context, db, group.Founder, group.Chat.Id, "seen-first");
+		context.Clock.Advance(TimeSpan.FromSeconds(1));
+		Accepted second = await SendAsync(context, db, group.Founder, group.Chat.Id, "seen-second");
+
+		SyncMembershipEntity stint = await StintAsync(db, first.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
+		SyncUnreadStateEntity before = await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id);
+		Assert.Equal(2, before.Count);
+
+		// An offline observation citing NO evidence at all: unprovable, so the server's own receipt time is
+		// what everyone is shown - and the client's claim is still recorded, separately, so a disputed time
+		// can be explained later.
+		DateTime original = context.Clock.GetUtcNow().UtcDateTime;
+		context.Clock.Advance(TimeSpan.FromMinutes(5));
+		DateTime received = context.Clock.GetUtcNow().UtcDateTime;
+
+		ReceiptRequest receipt = Receipt(group.Second, stint, first.Message.MessageId, ReceiptKind.Seen,
+			observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(original), WasOffline: true, null, null));
+
+		SyncResult<ReceiptAcceptance> applied = await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Second.Principal, receipt, receiptConnectionId: "conn-seen");
+
+		Assert.True(applied.IsSuccess);
+		Assert.Equal(ReceiptDisposition.Applied, applied.Value!.Result.Disposition);
+
+		// An observation is evidence that this copy HOLDS the message, so the two earlier private steps are
+		// back-filled rather than left looking like a device that observed something it never stored.
+		SyncMessageDeviceStateEntity device = (await DeviceStateAsync(db, first.Message.MessageId, group.Second))!;
+		Assert.Equal(received, device.ObservedSeenAtUtc);
+		Assert.Equal(original, device.ObservedSeenClientReportedAtUtc);
+		Assert.NotNull(device.ReceivedAtUtc);
+		Assert.NotNull(device.CiphertextStoredAtUtc);
+
+		SyncMessageRecipientStateEntity person = Assert.Single(await RecipientStatesAsync(db, first.Message.MessageId, group.Second));
+		Assert.Equal(received, person.SeenAtUtc);
+		Assert.Equal(original, person.SeenClientReportedAtUtc);
+		Assert.Equal(SyncSeenReason.Observed, person.SeenReason);
+		// A real acceptance position, never the historical zero the migration back-fills onto pre-existing
+		// logical marks.
+		Assert.True(person.SeenAcceptedSequence > 0);
+		// An OBSERVED Seen is physical proof, so this path - unlike the logical ones - does set Received.
+		Assert.NotNull(person.ReceivedAtUtc);
+
+		SyncUnreadStateEntity unread = await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id);
+		Assert.Equal(1, unread.Count);
+		Assert.Equal(second.Message.MessageId, unread.OldestUnreadMessageId);
+		Assert.Equal(second.Message.MessageId, unread.LatestUnreadMessageId);
+
+		long version = unread.Version;
+		int journalCount = await db.SyncChatChanges.CountAsync(c => c.ChatId == stint.ChatId);
+
+		// The retry after a lost answer, five minutes later: no second decrement, no new journal position
+		// and no revision of either recorded instant.
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		SyncResult<ReceiptAcceptance> repeat = await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Second.Principal, receipt, receiptConnectionId: "conn-seen");
+
+		Assert.Equal(ReceiptDisposition.AlreadyApplied, repeat.Value!.Result.Disposition);
+		Assert.Equal(version, (await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id)).Version);
+		Assert.Equal(journalCount, await db.SyncChatChanges.CountAsync(c => c.ChatId == stint.ChatId));
+		Assert.Equal(original, (await DeviceStateAsync(db, first.Message.MessageId, group.Second))!.ObservedSeenClientReportedAtUtc);
+
+		// The unread movement owes its own journal position, keyed by the stint whose counter moved.
+		Assert.Contains(await db.SyncChatChanges.AsNoTracking().Where(c => c.ChatId == stint.ChatId).ToListAsync(),
+			c => c.Kind == SyncChangeKind.Unread && c.ReferenceId == stint.Id);
+	}
+
+	[Fact]
+	public async Task SeenOnItsOwnConnection_TakesTheClientsTime_AndAnotherConnectionFallsBack()
+	{
+		MembershipTestContext context = SeenContext();
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		Accepted first = await SendAsync(context, db, group.Founder, group.Chat.Id, "online-first");
+		Accepted second = await SendAsync(context, db, group.Founder, group.Chat.Id, "online-second");
+		SyncMembershipEntity stint = await StintAsync(db, first.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
+
+		// A real probe of this exact device, answered on the physical connection "conn-online".
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		DateTime probedAt = context.Clock.GetUtcNow().UtcDateTime;
+		ClockSample sample = await ProbeAsync(context, db, group.Second, "conn-online");
+
+		// Inside the message's lifetime, after the probe's own client receive time, and EARLIER than the
+		// server's receipt of the receipt below - which is the whole point of trusting the device's clock.
+		DateTime observed = probedAt.AddMilliseconds(100);
+		context.Clock.Advance(TimeSpan.FromMinutes(5));
+
+		SyncResult<ReceiptAcceptance> online = await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Second.Principal,
+			Receipt(group.Second, stint, first.Message.MessageId, ReceiptKind.Seen,
+				observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(observed), WasOffline: false, sample, null)),
+			receiptConnectionId: "conn-online");
+
+		Assert.Equal(ReceiptDisposition.Applied, online.Value!.Result.Disposition);
+
+		SyncMessageRecipientStateEntity accepted = Assert.Single(await RecipientStatesAsync(db, first.Message.MessageId, group.Second));
+		Assert.Equal(observed, accepted.SeenAtUtc);
+		Assert.Equal(observed, accepted.SeenClientReportedAtUtc);
+
+		// The SAME observation and the SAME probe, reported over a different physical connection. An online
+		// proof belongs to the transport it was taken on, and the connection id comes from the hub rather
+		// than from anything the device can set, so this one falls back to the server's receipt time while
+		// still keeping the original.
+		DateTime fallbackAt = context.Clock.GetUtcNow().UtcDateTime;
+		SyncResult<ReceiptAcceptance> elsewhere = await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Second.Principal,
+			Receipt(group.Second, stint, second.Message.MessageId, ReceiptKind.Seen, clientOperationId: "rcpt-elsewhere",
+				observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(observed), WasOffline: false, sample, null)),
+			receiptConnectionId: "conn-somewhere-else");
+
+		Assert.Equal(ReceiptDisposition.Applied, elsewhere.Value!.Result.Disposition);
+
+		SyncMessageRecipientStateEntity fellBack = Assert.Single(await RecipientStatesAsync(db, second.Message.MessageId, group.Second));
+		Assert.Equal(fallbackAt, fellBack.SeenAtUtc);
+		Assert.Equal(observed, fellBack.SeenClientReportedAtUtc);
+
+		// Both messages are read now, and each decremented the counter exactly once.
+		Assert.Equal(0, (await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id)).Count);
+	}
+
+	[Fact]
+	public async Task ASecondDevicesLaterSeenWithAnEarlierClock_NeverMovesThePublicMark()
+	{
+		MembershipTestContext context = SeenContext();
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember otherCopy = await context.AddDeviceAsync(db, group.Second);
+
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		SyncMembershipEntity stint = await StintAsync(db, accepted.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
+
+		// The SECOND copy takes its probe first - it was the one looking at the chat, while the first copy
+		// was offline - and the observation it will report is that early moment.
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		DateTime probedAt = context.Clock.GetUtcNow().UtcDateTime;
+		ClockSample sample = await ProbeAsync(context, db, otherCopy, "conn-other-copy");
+		DateTime earlyObservation = probedAt.AddMilliseconds(100);
+
+		// But the FIRST copy's unprovable report arrives first, so the server's receipt time is what the
+		// author is shown.
+		context.Clock.Advance(TimeSpan.FromMinutes(5));
+		DateTime publicSeenAt = context.Clock.GetUtcNow().UtcDateTime;
+		DateTime firstOriginal = publicSeenAt.AddMinutes(-1);
+
+		Assert.Equal(
+			ReceiptDisposition.Applied,
+			(await context.Statuses(db).AcceptSyncReceiptAsync(
+				group.Second.Principal,
+				Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Seen,
+					observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(firstOriginal), WasOffline: true, null, null)),
+				receiptConnectionId: "conn-first-copy")).Value!.Result.Disposition);
+
+		SyncMessageRecipientStateEntity fixedMark = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
+		Assert.Equal(publicSeenAt, fixedMark.SeenAtUtc);
+		long acceptanceOrder = fixedMark.SeenAcceptedSequence!.Value;
+		long unreadVersion = (await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id)).Version;
+		int publicChanges = (await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState)).Count;
+
+		// Now the second copy reports its genuinely EARLIER, fully provable observation. This is the case a
+		// min(SeenAtUtc) rule would get wrong: the author would watch a time they were already shown jump
+		// six minutes backwards, and a rejoin would then inherit the moved value forever.
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		SyncResult<ReceiptAcceptance> late = await context.Statuses(db).AcceptSyncReceiptAsync(
+			otherCopy.Principal,
+			Receipt(otherCopy, stint, accepted.Message.MessageId, ReceiptKind.Seen, clientOperationId: "rcpt-other-copy",
+				observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(earlyObservation), WasOffline: false, sample, null)),
+			receiptConnectionId: "conn-other-copy");
+
+		// Applied: this copy's own private progress really did move.
+		Assert.Equal(ReceiptDisposition.Applied, late.Value!.Result.Disposition);
+
+		SyncMessageRecipientStateEntity afterwards = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
+		Assert.Equal(publicSeenAt, afterwards.SeenAtUtc);
+		Assert.Equal(firstOriginal, afterwards.SeenClientReportedAtUtc);
+		Assert.Equal(SyncSeenReason.Observed, afterwards.SeenReason);
+		Assert.Equal(acceptanceOrder, afterwards.SeenAcceptedSequence);
+
+		// The second copy's own row keeps its own truth - including the earlier instant it really observed,
+		// which is exactly why the private and public records are separate rows.
+		SyncMessageDeviceStateEntity secondCopy = (await DeviceStateAsync(db, accepted.Message.MessageId, otherCopy))!;
+		Assert.Equal(earlyObservation, secondCopy.ObservedSeenAtUtc);
+		Assert.Equal(earlyObservation, secondCopy.ObservedSeenClientReportedAtUtc);
+		Assert.NotEqual(secondCopy.LocalInstanceId, (await DeviceStateAsync(db, accepted.Message.MessageId, group.Second))!.LocalInstanceId);
+
+		// And nothing public happened a second time: no further unread movement and no further public
+		// status change to deliver.
+		Assert.Equal(unreadVersion, (await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id)).Version);
+		Assert.Equal(publicChanges, (await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState)).Count);
+	}
+
+	[Fact]
+	public async Task LaterDeviceSeen_AndOwnSend_PreserveFirstPublicTimeAndOriginal()
+	{
+		MembershipTestContext context = SeenContext();
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+
+		SyncMembershipEntity stint = await StintAsync(db, accepted.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
+
+		context.Clock.Advance(TimeSpan.FromMinutes(2));
+		DateTime firstOriginal = context.Clock.GetUtcNow().UtcDateTime;
+		ReceiptRequest first = Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Seen,
+			observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(firstOriginal), WasOffline: false, null, null));
+
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Second.Principal, first, receiptConnectionId: "conn-1")).IsSuccess);
+
+		SyncMessageRecipientStateEntity recorded = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
+
+		// A changed observation on retry cannot revise either the original or the chosen time: the door is
+		// one-way, and the answer is the idempotent twin of the first.
+		context.Clock.Advance(TimeSpan.FromMinutes(2));
+		ReceiptRequest late = first with { Observation = first.Observation! with {
+			ClientObservedAtUtc = Services.Sessions.RfcTimestamp.Format(firstOriginal.AddMinutes(-1)) } };
+
+		Assert.Equal(
+			ReceiptDisposition.AlreadyApplied,
+			(await context.Statuses(db).AcceptSyncReceiptAsync(
+				group.Second.Principal, late, receiptConnectionId: "conn-1")).Value!.Result.Disposition);
+
+		// And the OwnSend pass, which runs for the SAME stint, finds the mark already there and leaves
+		// every field of it alone - including the reason, which must stay Observed rather than becoming the
+		// weaker OwnSend.
+		await SendAsync(context, db, group.Second, group.Chat.Id, "own-after-observed");
+
+		SyncMessageRecipientStateEntity current = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
+		Assert.Equal(recorded.SeenAtUtc, current.SeenAtUtc);
+		Assert.Equal(recorded.SeenAcceptedSequence, current.SeenAcceptedSequence);
+		Assert.Equal(firstOriginal, current.SeenClientReportedAtUtc);
+		Assert.Equal(SyncSeenReason.Observed, current.SeenReason);
+	}
+
+	[Fact]
+	public async Task FrozenSeen_UpdatesPrivateEvidenceOnly_AndNeverEmitsArchiveStatus()
+	{
+		MembershipTestContext context = SeenContext();
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Third.LegacyUserId)).IsSuccess);
+
+		SyncMembershipEntity frozen = await StintAsync(db, accepted.Message.ChatId, group.Third.Account.Id, SyncMembershipState.Frozen);
+		SyncUnreadStateEntity before = await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == frozen.Id);
+		long bound = (await db.SyncMembershipMetadataSnapshots.AsNoTracking()
+			.SingleAsync(s => s.MembershipId == frozen.Id)).CapturedAtChangeSequence;
+
+		// Reading an archive is legitimate and privately recorded - that is what the archive is FOR - but
+		// "Публичните отметки и unread в замразения чат остават непроменени".
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Third.Principal,
+			Receipt(group.Third, frozen, accepted.Message.MessageId, ReceiptKind.Seen,
+				observation: new SeenObservation(
+					Services.Sessions.RfcTimestamp.Format(context.Clock.GetUtcNow().UtcDateTime), WasOffline: true, null, null)),
+			receiptConnectionId: "conn-archive")).IsSuccess);
+
+		Assert.NotNull((await DeviceStateAsync(db, accepted.Message.MessageId, group.Third))!.ObservedSeenAtUtc);
+		Assert.Empty(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Third));
+
+		SyncUnreadStateEntity after = await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == frozen.Id);
+		Assert.Equal(before.Count, after.Count);
+		Assert.Equal(before.Version, after.Version);
+		Assert.Equal(
+			bound,
+			(await db.SyncMembershipMetadataSnapshots.AsNoTracking()
+				.SingleAsync(s => s.MembershipId == frozen.Id)).CapturedAtChangeSequence);
+
+		// The private change sits above the archive's fixed bound, so not even the reporting copy is
+		// addressed: the task is consumed as a no-op rather than failing.
+		context.Hub.Sent.Clear();
+		SyncOutboxEntity row = Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.DeviceState));
+		Assert.Empty(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState));
+		Assert.Equal(0, (await context.Delivery(db).DeliverAsync(TaskFor(row))).DeviceSends);
+		Assert.Empty(context.Hub.Sent);
+	}
+
+	[Fact]
+	public async Task V1OnlySharedHistory_IsSeenWithoutUnread_AndKeepsFirstMarkAcrossRejoin()
+	{
+		MembershipTestContext context = SeenContext();
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		// A chat whose only message is a v1 one: the legacy half of the share has NOTHING to mark, so this
+		// case also pins that the sequence-space half runs independently rather than behind it.
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		Assert.Empty(await db.Messages.AsNoTracking().Where(m => m.ChatId == group.Chat.Id).ToListAsync());
+
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.LastTenDays, 0))).IsSuccess);
+
+		SyncMembershipEntity firstStint = await StintAsync(db, accepted.Message.ChatId, group.Outsider.Account.Id, SyncMembershipState.Active);
+		SyncMessageRecipientStateEntity first = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Outsider));
+
+		Assert.Equal(SyncSeenReason.HistoryShared, first.SeenReason);
+		Assert.True(first.SeenAcceptedSequence > 0);
+		Assert.Null(first.SeenClientReportedAtUtc);
+
+		// Sharing is a RIGHTS decision, not evidence: no device of the added member has confirmed anything,
+		// so there is no public Received and no device row at all until a real receipt arrives.
+		Assert.Null(first.ReceivedAtUtc);
+		Assert.Null(await DeviceStateAsync(db, accepted.Message.MessageId, group.Outsider));
+
+		// "без unread и известия за ново входящо" - the new stint's counter starts at zero and this must
+		// not move it in either direction.
+		Assert.False(await db.SyncUnreadStates.AnyAsync(u => u.MembershipId == firstStint.Id && u.Count != 0));
+
+		// The member's device then really does download and verify the message. THAT is what sets the
+		// public Received - and it leaves the Seen fact it found exactly as it was.
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.Equal(
+			ReceiptDisposition.Applied,
+			(await context.Statuses(db).AcceptSyncReceiptAsync(
+				group.Outsider.Principal,
+				Receipt(group.Outsider, firstStint, accepted.Message.MessageId, ReceiptKind.Received)))
+				.Value!.Result.Disposition);
+
+		SyncMessageRecipientStateEntity confirmed = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Outsider));
+		Assert.NotNull(confirmed.ReceivedAtUtc);
+		Assert.Equal(first.SeenAtUtc, confirmed.SeenAtUtc);
+		Assert.Equal(first.SeenAcceptedSequence, confirmed.SeenAcceptedSequence);
+		Assert.Equal(SyncSeenReason.HistoryShared, confirmed.SeenReason);
+
+		// Removed and re-added over an overlapping period: the second stint gets its own row, and that row
+		// carries the CANONICAL first mark rather than today's instant.
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Outsider.LegacyUserId)).IsSuccess);
+
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.LastTenDays, 0))).IsSuccess);
+
+		List<SyncMessageRecipientStateEntity> all = await RecipientStatesAsync(db, accepted.Message.MessageId, group.Outsider);
+		Assert.Equal(2, all.Count);
+		Assert.All(all, row =>
+		{
+			Assert.Equal(first.SeenAtUtc, row.SeenAtUtc);
+			Assert.Equal(first.SeenAcceptedSequence, row.SeenAcceptedSequence);
+			Assert.Equal(first.SeenReason, row.SeenReason);
+		});
+
+		// The new stint's own row is a Seen the rejoin COPIED, not a possession it inherited: Received is
+		// per-stint evidence and the new stint has none of its own yet.
+		Assert.Null(Assert.Single(all, row => row.MembershipId != firstStint.Id).ReceivedAtUtc);
+	}
+
+	[Fact]
+	public void PublicFold_ChoosesFirstCommit_NotEarlierOfflineClock()
+	{
+		DateTime first = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+
+		// The accepted mark, and a row whose Seen instant is an hour EARLIER but which was committed later.
+		// Ordering by instant would hand the public answer to the straggler.
+		PublicRecipientState accepted = new(1, first, first, SyncSeenReason.Observed, 20);
+		PublicRecipientState lateOlder = new(1, first, first.AddHours(-1), SyncSeenReason.Observed, 30);
+
+		PublicRecipientState folded = PublicRecipientState.Fold([lateOlder, accepted]);
+		Assert.Equal(first, folded.SeenAtUtc);
+		Assert.Equal(20, folded.SeenAcceptedSequence);
+		// Row order is not an input.
+		Assert.Equal(folded, PublicRecipientState.Fold([accepted, lateOlder]));
+
+		// Sequence zero is what the migration back-fills onto marks written before acceptance order
+		// existed, and it means "older than anything accepted since", which is exactly what they are.
+		PublicRecipientState historical = new(1, first, first.AddHours(-2), SyncSeenReason.OwnSend, 0);
+		Assert.Equal(SyncSeenReason.OwnSend, PublicRecipientState.Fold([accepted, historical]).SeenReason);
+
+		// Seen and Received are folded independently: a logical mark carries no Received, and the fold must
+		// not invent one from the Seen instant it does carry.
+		PublicRecipientState logical = new(1, null, first, SyncSeenReason.HistoryShared, 5);
+		PublicRecipientState logicalOnly = PublicRecipientState.Fold([logical]);
+		Assert.Equal(first, logicalOnly.SeenAtUtc);
+		Assert.Null(logicalOnly.ReceivedAtUtc);
 	}
 }

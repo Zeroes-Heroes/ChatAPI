@@ -625,9 +625,9 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	/// and the connection id is read here, from the hub context, never from the request body, because the
 	/// offline rule is "a probe from before the drop and a probe from a different transport after it".
 	///
-	/// The client fills its own receive time in locally to form the existing <c>ClockSample</c>. Nothing
-	/// about this exchange accepts a Seen or writes a status: <c>sync-receipt</c> still refuses
-	/// <see cref="ReceiptKind.Seen"/>, and <see cref="ISeenTimestampSelector"/> stays unwired until part 4.
+	/// The client fills its own receive time in locally to form the existing <c>ClockSample</c>. This
+	/// exchange itself still writes no status: it only mints the evidence that <c>sync-receipt</c> resolves
+	/// a <see cref="ReceiptKind.Seen"/> observation against, through <see cref="ISeenTimestampSelector"/>.
 	/// </summary>
 	[HubMethodName("sync-clock-probe")]
 	public async Task<string?> SyncClockProbe(string requestJson)
@@ -664,9 +664,15 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	/// anything is parsed.
 	///
 	/// Every rule (what a scope authorizes, idempotence, a frozen archive updating private progress only,
-	/// a terminal NotApplicable, the refusal of Seen) lives in <see cref="IMessageStatusService"/>. This
-	/// method enforces the transport limit, hands the request over and answers strictly AFTER the commit -
-	/// so a device that receives an answer knows the state it describes is durable.
+	/// a terminal NotApplicable, how a Seen observation is timed) lives in
+	/// <see cref="IMessageStatusService"/>. This method enforces the transport limit, hands the request
+	/// over and answers strictly AFTER the commit - so a device that receives an answer knows the state it
+	/// describes is durable.
+	///
+	/// The ONE thing it contributes to the Seen decision is this invocation's own
+	/// <see cref="HubCallerContext.ConnectionId"/>: the physical connection is what makes an online clock
+	/// probe usable evidence, and it must come from the hub context rather than from the request body,
+	/// which a device could set to any value.
 	/// </summary>
 	[HubMethodName("sync-receipt")]
 	public async Task<string?> SyncReceipt(string requestJson)
@@ -695,7 +701,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 		Services.Sync.Models.SyncResult<ReceiptAcceptance> result = await serviceProvider
 			.GetRequiredService<IMessageStatusService>()
-			.AcceptSyncReceiptAsync(user, request!, Context.ConnectionAborted);
+			.AcceptSyncReceiptAsync(user, request!, Context.ConnectionAborted, receiptConnectionId: Context.ConnectionId);
 
 		if (result.Failure is SyncFailure failure)
 		{

@@ -19,6 +19,7 @@ using Services.Sessions.Service;
 using Services.Statuses.Interface;
 using Services.Statuses.Models;
 using Services.Sync.Contracts;
+using Services.Sync.Interface;
 using Services.Utilities;
 
 namespace Services.Statuses.Service;
@@ -33,7 +34,7 @@ namespace Services.Statuses.Service;
 /// </summary>
 public sealed partial class MessageStatusService(
 	AppDbContext db, IChatAccessAuthority accessAuthority, ISessionTrustChecker trustChecker,
-	IOptions<DeliveryOptions> delivery, TimeProvider timeProvider)
+	IOptions<DeliveryOptions> delivery, ISeenTimestampSelector seenTimestampSelector, TimeProvider timeProvider)
 	: IMessageStatusService
 {
 	/// <summary>docs/sync-contract-v1.md: "Receipt batches cap at both 50 and 32768 bytes." The byte cap is the hub's own transport limit.</summary>
@@ -242,10 +243,15 @@ public sealed partial class MessageStatusService(
 				continue;
 			}
 
-			state.SeenAtUtc = message.CreatedAtUtc;
-			state.SeenReason = SyncSeenReason.OwnSend;
-			// Seen implies the person has the message - the same monotonicity the legacy rows keep.
-			state.ReceivedAtUtc ??= message.CreatedAtUtc;
+			// The acceptance marker is this send's OWN change sequence: allocated a moment ago under the
+			// same chat lock, so it orders correctly against every other logical writer without a second
+			// allocation per marked message.
+			await ApplyFirstSyncSeenAsync(state, message.CreatedAtUtc, SyncSeenReason.OwnSend,
+				message.ChangeSequence, null, ct);
+			// Deliberately NO ReceivedAtUtc: replying is proof that this person READ the older message on
+			// some device, not proof that the server ever got a durable, key-verified copy confirmation
+			// from one. "Received изисква устойчив запис, ключ и успешна криптографска проверка" - only a
+			// real Received receipt, or an OBSERVED Seen, may set the public Received.
 			state.Version++;
 			markedMessageIds.Add(earlier.Id);
 		}

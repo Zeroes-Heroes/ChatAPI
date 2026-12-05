@@ -4,11 +4,12 @@
 receipt kinds and refused `Seen`, because fixing a logical Seen time needs clock rules that did not exist
 and a column for the client's original instant that `SyncMessageRecipientStates` still does not have.
 
-This part builds the clock rules and the evidence they run on. **It does not accept a `Seen`.**
-`sync-receipt` refuses that kind exactly as before, nothing writes `SeenAtUtc`/`SeenReason`, and no unread
-counter moves. What ships here is a wired probe exchange whose rows are real from day one, plus a pure
-selector that part 4 calls from the one place it belongs — the Seen acceptance, under the locks it
-already holds.
+This part builds the clock rules and the evidence they run on: a wired probe exchange whose rows are real
+from day one, plus a pure selector. Part 3 itself accepted no `Seen` and moved no unread counter.
+
+**Part 4a has since wired the selector** into the one place it belongs — the Seen acceptance in
+`MessageStatusService`, under the locks it already holds, with the hub's own `ConnectionId`. The
+sections below describe the decision; `docs/sync-receipts.md` describes what is then done with it.
 
 ## The exchange
 
@@ -107,8 +108,9 @@ client instant **separately**, and the fallback reason when the original was not
 | **offline**: two reliable probes from **two different physical connections**, with `before.clientReceivedAtUtc ≤ observed ≤ after.clientSentAtUtc` and a server timeline that runs `before → after → receipt` | the client's observation |
 | anything else | server receipt time |
 
-In every branch after the value parsed, the original client instant is preserved in the decision — part 4
-persists it next to the accepted Seen, so a disputed time can always be explained.
+In every branch after the value parsed, the original client instant is preserved in the decision — part
+4a persists it next to the accepted Seen (`SeenClientReportedAtUtc`, `ObservedSeenClientReportedAtUtc`),
+so a disputed time can always be explained.
 
 Two consequences worth stating as decisions rather than leaving to be discovered:
 
@@ -131,12 +133,13 @@ Two consequences worth stating as decisions rather than leaving to be discovered
   fall through. The blast radius is a wrong Seen *display* time — never a wrong unread count and never an
   access decision. The client's monotonic-vs-wall comparison is a one-way invalidation signal: it can
   prove that a jump happened, never that none did, and it does not survive a restart.
-- **The selector has no production caller yet.** It is registered, tested and ready; part 4 wires it into
-  the one call site in Seen acceptance. That is the smallest inert surface available without opening the
-  one-way Seen door against a visibility layer that does not exist.
-- **`SyncMessageRecipientStates` still has no original-client-time column.** Its legacy twin
-  (`SyncLegacyMessageRecipientStateEntity.SeenClientReportedAtUtc`) has one; the sequence-space column
-  belongs to the migration that first writes it, which is part 4's.
+- **The selector's one production caller is the Seen acceptance** (part 4a). It decides a TIME and
+  nothing else: a fallback changes what instant is recorded, never whether the receipt applies, whether
+  unread moves, or what a device may read.
+- **`SyncMessageRecipientStates` has its original-client-time column as of part 4a**
+  (`20261130120000_AddObservedSeen`), alongside the acceptance marker that orders first acceptance; the
+  device rows gained `ObservedSeenClientReportedAtUtc` in the same migration. Its legacy twin
+  (`SyncLegacyMessageRecipientStateEntity.SeenClientReportedAtUtc`) already had one.
 - The additive probe contract is recorded in both repositories' `docs/sync-contract-v1.md`.
   Client types live in `src/Types/Sync/Statuses.ts`.
 

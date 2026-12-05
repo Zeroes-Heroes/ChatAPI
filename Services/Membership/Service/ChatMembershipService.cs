@@ -510,6 +510,17 @@ public sealed class ChatMembershipService(
 			.Where(m => windows.Any(w => m.CreatedAt >= w.FromUtc && m.CreatedAt <= w.ThroughUtc))
 			.Select(m => m.Id)];
 
+		// The v1 half must run even when the legacy message list is empty. These exact ids come from
+		// the same authorized windows; the new stint/grants are still in the change tracker here.
+		var syncCandidates = await db.SyncMessages.AsNoTracking()
+			.Where(m => m.ChatId == context.Chat.Id && m.SenderAccountId != accountId
+				&& m.CreatedAtUtc >= earliest && m.CreatedAtUtc <= latest)
+			.Select(m => new { m.Id, m.CreatedAtUtc }).ToListAsync(ct);
+		string[] sharedSync = [.. syncCandidates
+			.Where(m => windows.Any(w => m.CreatedAtUtc >= w.FromUtc && m.CreatedAtUtc <= w.ThroughUtc))
+			.Select(m => m.Id)];
+		await statuses.MarkSyncHistorySharedSeenAsync(stint.Id, accountId, context.Chat.Id, context.Now, sharedSync, ct);
+
 		return await statuses.MarkHistorySharedSeenAsync(
 			stint.Id, accountId, context.LegacyChat.Id, targetLegacyUserId, context.Now, shared, ct);
 	}
@@ -808,7 +819,7 @@ public sealed class ChatMembershipService(
 				PublicRecipientState state = PublicRecipientState.Fold(live
 					.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal)
 						&& string.Equals(s.AccountId, recipient, StringComparison.Ordinal))
-					.Select(s => new PublicRecipientState(s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason)));
+					.Select(s => new PublicRecipientState(s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason, s.SeenAcceptedSequence)));
 
 				db.SyncMembershipMessageStatusSnapshots.Add(
 					new SyncMembershipMessageStatusSnapshotEntity(stint.Id, context.Chat.Id, message.Id, recipient)
