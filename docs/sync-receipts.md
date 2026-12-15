@@ -296,6 +296,85 @@ the rollback. Dropping `SeenClientReportedAtUtc`/`ObservedSeenClientReportedAtUt
 originals, so a selected time that fell back can no longer be explained at all. If a rollback is
 unavoidable, stop the new writers first and accept both losses explicitly.
 
+### Part 4d: additive PROVENANCE, no new rule
+
+The client's local unread overlay (ChatAppClient `docs/unread-reconciliation.md`) has to decide, for one
+message it read locally, whether the authoritative count it is holding still includes it. That question
+is a comparison of two positions in the chat's change stream — where the message ARRIVED and where this
+stint's row stopped counting it — against the position the count accounts for. Nothing in the contract
+could answer it, so part 4d states those facts. None of them decides anything, all are nullable, and no
+canonical Seen behaviour (first accepted mark, its instant, its reason, OwnSend, HistoryShared, frozen
+archives) changes.
+
+| Field | Where | What it is, exactly |
+| --- | --- | --- |
+| `UnreadState.AccountedThroughSequence` | `SyncProjection.UnreadAsync`, from `SyncUnreadStates.AccountedThroughChangeSequence` | the chat change position this count ACCOUNTS FOR — **exactly**, in both directions: every change-stream commit at or below it is in the count, and no commit above it is |
+| `MessageRecipientState.ScopeSeen` | `SyncProjection.RecipientStatesAsync` (live scope, caller's own account) | `{MembershipId, Seen, CommittedSequence, Version, NeverCounted}` — this stint's own transition, independent row version, and whether its actual transition was shared history that never entered unread |
+| `MessageDelivery.ScopeSeen` | `SyncProjection.DescribeMessagesAsync` (history + delta) and `LiveDeliveryService.DeliverMessageAsync`, per RECIPIENT | the same statement, carried BY the message, because a brand-new incoming message has no recipient row and therefore no `RecipientState` change of its own. Null for the sender's own copy and for a frozen scope. No new journal entry: it rides on the message change that already exists |
+| `ReceiptResult.UnreadVersion` | `MessageStatusService.AcceptSyncReceiptAsync` | the accepting transaction's own read of `SyncUnreadStates.Version` for the named stint, stated only for a `Seen` receipt whose stint row really carries a Seen at the end of it |
+| *(no field)* the message's ARRIVAL position | `SyncMessage.Version` | already published: the message's own `ChangeSequence`, allocated by the transaction that also incremented every eligible recipient's counter |
+
+`AccountedThroughChangeSequence` is written by every writer of the counter row, inside its own
+transaction, while it already holds the chat's `SyncChatSequenceCounters` row — so `NextChangeSequence - 1`
+there is exact in both directions. A live read taken *after* the row (the earlier draft of this feature)
+is only an UPPER bound, and the position a change is DELIVERED at is only a LOWER one; each leaves an
+interval in which the reader can decide neither "still counted" nor "already excluded", and guessing
+inside that interval is precisely how a read message reappears as unread, or a count drops twice. A write
+that changes only the LEGACY half of the count raises it too, and legitimately: legacy messages have no
+change-stream position at all, so the statement stays true.
+
+`AccountedThroughUnreadVersion` binds the marker to the counter version written in the same transaction.
+The projection exposes `AccountedThroughSequence` only when that binding equals the current `Version`.
+An old replica may retain an already non-null marker while updating the counter, but it increments the
+counter version and therefore makes the marker unknown to new readers. A subsequent upgraded writer
+records a fresh marker and binding together. Null is not silently replaced with a stream position.
+
+`ScopeSeen` exists because the fold in `Seen` is one fact per (message, person) and a rejoined person
+holds several per-stint rows: a mark on an archive's row says nothing about whether the LIVE stint's
+counter still counts the message. It is three-valued on purpose — absent (this page says nothing about
+any one stint), `Seen: false` (that row carries no mark, a positive statement the fold cannot make), and
+`Seen: true` with the transition position. `CommittedSequence` is deliberately **not**
+`SeenAcceptedSequence`: that column is the person's canonical first mark and `ApplyFirstSyncSeenAsync`
+copies it forward onto later stints' rows, so for a copied mark it names a transaction that never touched
+this stint and always sits below the real transition — a reader using it would retire a local effect
+before the count had actually dropped. `Seen: true` with a null position (a row written before this
+provenance existed) means "cannot be proved" and must not be read as either answer.
+
+`ScopeSeen.Version` is the own stint row's version, **not** the sum used by the public fold. Store this
+provenance independently by membership and message; another stint's public fold must not replace it.
+An incoming permitted message with no own recipient row gets explicit `Seen:false, Version:"0"`.
+`NeverCounted` comes from `SeenScopeNeverCounted`, recorded from the actual transition reason before
+any canonical reason is copied. Thus a rejoin may publicly show the original OwnSend/Observed reason
+while correctly stating `NeverCounted:true` for the newly shared stint. Historical unknown transitions
+retain null. No sender is synthesized as its own recipient.
+
+`MessageDelivery.ScopeSeen` closes the arrival gap the recipient-state carrier structurally cannot:
+until someone reports something about a message there is no recipient row to describe, so a device that
+reads a just-arrived message would have no statement to decide its own contribution against. It is
+resolved per recipient from the same projection, so a live event, a history page and a delta page make
+the identical statement, and it is never emitted for the sender's own copy (no own recipient row exists,
+and inventing one would describe the sender as its own recipient) or for a frozen scope. It is server
+metadata delivered BESIDE the signed package, never inside it — a client stores it even when the body
+fails verification, decryption or key storage, because a fact about the counter does not depend on being
+able to read the text.
+
+Full history emits these authorized status changes even if the corresponding encrypted body cannot
+be delivered because its author/protected key is missing or corrupt. The message payload is omitted,
+but its status group still participates in the existing bounded page assembly. Delta resolution already
+delivers status independently; a delta message whose body cannot be delivered carries no delivery-borne
+proof. A cached body may still exist. Later Seen transitions have separate RecipientState journal
+entries unaffected by body delivery, and missing own-stint proof remains undecidable on the client.
+A client must also track the actual reconstruction epoch/completion; an old numeric applied-through position
+alone does not establish current metadata coverage.
+
+**Migration**: `20261211120000_AddUnreadReconciliationProvenance` adds four nullable columns and has a
+matching target-model designer and model snapshot. Apply schema before new application replicas.
+No backfill invents historic transition positions. Mixed writers are conservative through the explicit
+counter-version binding above, not through an assumption that old writers clear unknown columns.
+An unknown marker or transition cannot prove a new local subtraction; previously coherent client
+state must be preserved while coverage/provenance is recovered. These changes and their regression
+tests were reviewed as source only; no migration or executable checks were run for this portion.
+
 ## Known consequence: the chat stream has private holes
 
 **Stated explicitly so it is a recorded decision, not a surprise.** `SyncChatChanges` is ONE sequence

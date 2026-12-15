@@ -82,5 +82,8 @@ public sealed record MessageDelivery(
     MessageEnvelope Message,
     MessageKeyGrant Key,
     AuthorVerificationKey AuthorVerificationKey,
-    MembershipScope Scope);
+    MembershipScope Scope,
+    // Recipient-specific own-stint proof, also needed on first live/delta arrival before any receipt.
+    // Not part of the signed message package; validated and stored independently as server metadata.
+    ScopeSeenProvenance? ScopeSeen = null);
 

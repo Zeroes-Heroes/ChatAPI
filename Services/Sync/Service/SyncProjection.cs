@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Database.Context;
 using Database.Entities.Sync;
 using Database.Enums.Sync;
+using Database.Sequencing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Services.Authorship.Interface;
@@ -90,9 +91,9 @@ public sealed class SyncProjection(
 
 		// A delta page reports a status change as its own journal entry at its own position, so only a
 		// full restoration carries the statuses alongside the message they belong to.
-		ILookup<string, MessageRecipientState> recipientStates = includeStatuses
-			? await RecipientStatesAsync(scope, ids, ct)
-			: EmptyLookup<MessageRecipientState>();
+		// Even delta Message deliveries carry the caller's own scope proof. Other public statuses remain
+		// separate journal entries there; full history additionally carries their complete status groups.
+		ILookup<string, MessageRecipientState> recipientStates = await RecipientStatesAsync(scope, ids, ct);
 
 		ILookup<string, MessageDeviceState> deviceStates = includeStatuses
 			? await DeviceStatesAsync(caller.Device, ids, ct)
@@ -103,6 +104,19 @@ public sealed class SyncProjection(
 
 		foreach (SyncMessageEntity message in messages)
 		{
+			// These messages were already selected through this scope's grants. Status metadata remains
+			// authorized even when this device cannot receive the encrypted body/key. A full history cursor
+			// must not claim coverage while silently dropping an unread exclusion with a corrupt key.
+			List<SyncChange> changes = [];
+			if (includeStatuses)
+			{
+				changes.AddRange(recipientStates[message.Id]
+					.Select(state => SyncChangeFactory.RecipientState(scope, state, message.ChangeSequence)));
+			}
+			changes.AddRange(deviceStates[message.Id]
+				.Select(state => SyncChangeFactory.DeviceState(scope, state, message.ChangeSequence)));
+			groups.Add(new MessageGroup(message.MessageSequence, changes));
+
 			AuthorKeyReference reference = new(
 				message.SenderAccountId, message.ChatId, message.AuthorKeyId, message.AuthorKeyVersion);
 
@@ -137,16 +151,10 @@ public sealed class SyncProjection(
 			{
 				continue;
 			}
+			delivery = delivery with { ScopeSeen = recipientStates[message.Id]
+				.Select(s => s.ScopeSeen).FirstOrDefault(s => s is not null) };
 
-			// The statuses of a message are reported at the message's own position: a page carries whole
-			// messages, so a device never holds a status whose body it has not been given.
-			List<SyncChange> changes = [SyncChangeFactory.Message(scope, delivery, message.ChangeSequence)];
-			changes.AddRange(recipientStates[message.Id]
-				.Select(state => SyncChangeFactory.RecipientState(scope, state, message.ChangeSequence)));
-			changes.AddRange(deviceStates[message.Id]
-				.Select(state => SyncChangeFactory.DeviceState(scope, state, message.ChangeSequence)));
-
-			groups.Add(new MessageGroup(message.MessageSequence, changes));
+			changes.Insert(0, SyncChangeFactory.Message(scope, delivery, message.ChangeSequence));
 		}
 
 		return groups;
@@ -201,6 +209,11 @@ public sealed class SyncProjection(
 	/// through <see cref="PublicRecipientState"/> - the same fold the frozen capture uses. The frozen
 	/// branch needs no fold: a snapshot is keyed by (membership, message, recipient) and the scope names
 	/// one membership.
+	///
+	/// Part 4d adds ONE record beside that fold rather than changing it:
+	/// <see cref="MessageRecipientState.ScopeSeen"/>, what the SCOPE's own stint row says. It is the
+	/// per-membership provenance a device's local unread effect needs and the fold structurally cannot
+	/// carry; nothing about which mark is shown, or when, changes.
 	/// </summary>
 	private async Task<ILookup<string, MessageRecipientState>> RecipientStatesAsync(
 		SyncScopeContext scope, string[] messageIds, CancellationToken ct)
@@ -226,27 +239,92 @@ public sealed class SyncProjection(
 
 		var live = await db.SyncMessageRecipientStates.AsNoTracking()
 			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId))
-			.Select(s => new { s.MessageId, s.AccountId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason, s.SeenAcceptedSequence })
+			.Select(s => new
+			{
+				s.MessageId, s.AccountId, s.MembershipId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason,
+				s.SeenAcceptedSequence, s.SeenScopeSequence, s.SeenScopeNeverCounted,
+			})
 			.ToListAsync(ct);
+
+		// Part 4d: whose per-stint row this page may speak about - the scope's own stint belongs to
+		// exactly one account, and that is the only account whose row-level detail this caller is
+		// entitled to (and the only one it has any use for). One keyed read per page.
+		string? scopeAccountId = await db.SyncMemberships.AsNoTracking()
+			.Where(m => m.Id == scope.MembershipId)
+			.Select(m => m.AccountId)
+			.FirstOrDefaultAsync(ct);
 
 		// One canonical state per (message, person), never one per stint row: a public mark is one fact
 		// about one person, and emitting the rows of a rejoined person separately would let a surface
 		// show the same person twice - with the second record contradicting the first.
-		return live
+		List<MessageRecipientState> result = live
 			.GroupBy(s => (s.MessageId, s.AccountId))
 			.Select(rows =>
 			{
 				PublicRecipientState state = PublicRecipientState.Fold(rows.Select(
 					r => new PublicRecipientState(r.Version, r.ReceivedAtUtc, r.SeenAtUtc, r.SeenReason, r.SeenAcceptedSequence)));
 
+				// Part 4d: the one PER-STINT fact a reader cannot derive from the fold above - what THIS
+				// scope's OWN row says. Stated only when the server is really speaking about that row:
+				// a live (non-frozen) scope, and the caller's own account, so it is never somebody
+				// else's per-stint detail and never an archive's view of a chat that moved on. Present
+				// with a null sequence is the meaningful answer "that row carries no mark", which is
+				// what lets a reader tell it apart from "nobody said"; absent is always the second.
+				//
+				// The sequence is the row's OWN transition (SeenScopeSequence), never the canonical
+				// SeenAcceptedSequence, which ApplyFirstSyncSeenAsync copies forward from an older
+				// stint and which therefore names a transaction that never touched this one. A mark
+				// without its reason is not a usable mark, and a pre-provenance row has no transition
+				// to state - both answer a null sequence. See ScopeSeenProvenance.
+				bool ownScope = scopeAccountId is not null
+					&& string.Equals(rows.Key.AccountId, scopeAccountId, StringComparison.Ordinal);
+				var ownRow = !ownScope
+					? null
+					: rows.FirstOrDefault(r =>
+						string.Equals(r.MembershipId, scope.MembershipId, StringComparison.Ordinal));
+				// A mark without its reason is not a usable mark, which is the same pair rule the fold
+				// applies - so "this row carries a Seen" is decided exactly as it is everywhere else.
+				bool ownSeen = ownRow is not null && ownRow.SeenAtUtc is not null && ownRow.SeenReason is not null;
+
 				return new MessageRecipientState(
 					rows.Key.MessageId,
 					rows.Key.AccountId,
 					Seq(state.Version),
 					state.ReceivedAtUtc is DateTime received ? RfcTimestamp.Format(received) : null,
-					Seen(state.SeenAtUtc, state.SeenReason));
+					Seen(state.SeenAtUtc, state.SeenReason),
+					ownScope
+						? new ScopeSeenProvenance(
+							scope.MembershipId,
+							ownSeen,
+							ownSeen && ownRow!.SeenScopeSequence is long transition
+								&& transition >= SyncSequenceConventions.FirstSequence
+								? Seq(transition)
+								: null,
+							Seq(ownRow?.Version ?? 0),
+							ownSeen ? ownRow!.SeenScopeNeverCounted : false)
+						: null);
 			})
-			.ToLookup(s => s.MessageId, StringComparer.Ordinal);
+			.ToList();
+
+		// New unread messages need not yet have any recipient-state row. State absence in a complete
+		// history page is useful evidence only when explicitly scoped; never synthesize a sender as its
+		// own recipient. The bounded query uses the already-authorized message ids supplied to this method.
+		if (scopeAccountId is not null)
+		{
+			HashSet<string> stated = result.Where(s => s.ScopeSeen is not null)
+				.Select(s => s.MessageId).ToHashSet(StringComparer.Ordinal);
+			List<string> incoming = await db.SyncMessages.AsNoTracking()
+				.Where(m => m.ChatId == scope.ChatId && messageIds.Contains(m.Id)
+					&& m.SenderAccountId != scopeAccountId)
+				.Select(m => m.Id).ToListAsync(ct);
+			foreach (string messageId in incoming.Where(id => !stated.Contains(id)))
+			{
+				result.Add(new MessageRecipientState(messageId, scopeAccountId, "0", null, null,
+					new ScopeSeenProvenance(scope.MembershipId, false, null, "0", false)));
+			}
+		}
+
+		return result.ToLookup(s => s.MessageId, StringComparer.Ordinal);
 	}
 
 	/// <summary>
@@ -422,6 +500,19 @@ public sealed class SyncProjection(
 	/// <summary>
 	/// This stint's unread counter. A stint that has never been incremented has no row; the answer is
 	/// then an explicit zero at version 0, because a catalog entry always states the count it knows.
+	///
+	/// Part 4d: the count is also given its PROVENANCE, and it is carried ON THE ROW rather than derived
+	/// here. Every writer of that row records, inside its own transaction and while holding the chat's
+	/// counter row, the chat change position its value accounts for
+	/// (<c>SyncUnreadStateEntity.AccountedThroughChangeSequence</c>). Reading the chat's live maximum
+	/// here instead would give only an UPPER bound - the count could be older than it - and the position
+	/// the change is delivered at gives only a LOWER one; both leave an interval in which a reader can
+	/// decide neither "still counted" nor "already excluded". The stored marker is exact in both
+	/// directions, which is the whole point (see the contract comment and the client's
+	/// docs/unread-reconciliation.md).
+	///
+	/// A stint that has never been written has no row and therefore no marker: an explicit zero at
+	/// version 0 with "unknown" provenance, which a reader answers by publishing no overlay.
 	/// </summary>
 	public async Task<UnreadState> UnreadAsync(SyncScopeContext scope, CancellationToken ct)
 	{
@@ -434,6 +525,8 @@ public sealed class SyncProjection(
 				u.OldestUnreadMessageId,
 				u.LatestUnreadMessageId,
 				u.LatestUnreadCreatedAtUtc,
+				u.AccountedThroughChangeSequence,
+				u.AccountedThroughUnreadVersion,
 				u.Membership.AccountId,
 			})
 			.FirstOrDefaultAsync(ct);
@@ -451,7 +544,9 @@ public sealed class SyncProjection(
 			Seq(row?.Count ?? 0),
 			row?.OldestUnreadMessageId,
 			row?.LatestUnreadMessageId,
-			row?.LatestUnreadCreatedAtUtc is DateTime latest ? RfcTimestamp.Format(latest) : null);
+			row?.LatestUnreadCreatedAtUtc is DateTime latest ? RfcTimestamp.Format(latest) : null,
+			row?.AccountedThroughChangeSequence is long accounted
+				&& row.AccountedThroughUnreadVersion == row.Version ? Seq(accounted) : null);
 	}
 
 	/// <summary>

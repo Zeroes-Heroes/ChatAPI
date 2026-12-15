@@ -47,6 +47,35 @@ public class SyncUnreadStateEntity
 
 	public int? LatestUnreadLegacyMessageId { get; set; }
 
+	/// <summary>
+	/// Part 4d: the chat change position this <see cref="Count"/> ACCOUNTS FOR - exactly, in both
+	/// directions. Every writer of this row runs under the chat's own counter row (taken by
+	/// <c>LockChatAndAuthorizeAsync</c> or by the sequence allocator itself), so it records the chat's
+	/// highest COMMITTED change position as it stands inside that transaction. Positions are handed out
+	/// strictly serially under that lock, which makes both halves true: every change-stream commit at or
+	/// below this position had already committed when the count was computed, and no commit above it
+	/// had.
+	///
+	/// That exactness is the point. A device's local unread effect turns on one question - "does the
+	/// count I am holding still include the message I read?" - and the answer is a comparison of two
+	/// positions in this one space: the message's own <c>ChangeSequence</c> (its arrival) and its
+	/// stint row's <c>SeenScopeSequence</c> (its exclusion). A freshness BOUND, in either direction,
+	/// leaves an interval in which neither answer can be given; an exact marker leaves none.
+	///
+	/// A write that changes only the LEGACY half of the count updates it too, and legitimately: legacy
+	/// messages have no change-stream position at all, so "accounts for every change-stream commit at or
+	/// below this one" stays exactly true. Null means "stated by nobody" - a row written before this
+	/// column existed - and a reader must treat that as unknown, never as zero.
+	/// </summary>
+	public long? AccountedThroughChangeSequence { get; set; }
+
+	/// <summary>
+	/// Version of this counter for which the marker was written. An older replica updates Version but
+	/// does not know these columns, so its write invalidates provenance rather than preserving a stale
+	/// non-null marker. Readers expose the marker only when this equals Version.
+	/// </summary>
+	public long? AccountedThroughUnreadVersion { get; set; }
+
 	public virtual SyncMembershipEntity Membership { get; set; } = null!;
 	public virtual SyncMessageEntity? OldestUnreadMessage { get; set; }
 	public virtual SyncMessageEntity? LatestUnreadMessage { get; set; }

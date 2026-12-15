@@ -789,6 +789,9 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		SyncMessageRecipientStateEntity currentRow = Assert.Single(rows, r => r.MembershipId == rejoined.Id);
 		Assert.Equal(archiveRow.SeenAtUtc, currentRow.SeenAtUtc);
 		Assert.Equal(archiveRow.SeenAcceptedSequence, currentRow.SeenAcceptedSequence);
+		Assert.True(currentRow.SeenScopeSequence > archiveRow.SeenScopeSequence);
+		Assert.False(archiveRow.SeenScopeNeverCounted);
+		Assert.True(currentRow.SeenScopeNeverCounted);
 
 		long head = (await db.SyncChatSequenceCounters.AsNoTracking().SingleAsync(c => c.ChatId == chatId)).NextChangeSequence - 1;
 		SyncScopeContext scope = new(chatId, rejoined.Id, rejoined.RightsVersion, head, false, rejoined.Id);
@@ -812,6 +815,12 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		// The sum of the contributing rows: monotone, because every row only increments and none is ever
 		// deleted - a maximum would have swallowed the second row's change.
 		Assert.Equal((archiveRow.Version + currentRow.Version).ToString(), state.Version);
+		Assert.NotNull(state.ScopeSeen);
+		Assert.Equal(rejoined.Id, state.ScopeSeen.MembershipId);
+		Assert.Equal(currentRow.Version.ToString(), state.ScopeSeen.Version);
+		Assert.Equal(currentRow.SeenScopeSequence!.Value.ToString(), state.ScopeSeen.CommittedSequence);
+		// The canonical reason is OwnSend, but THIS stint obtained the message through HistoryShared.
+		Assert.True(state.ScopeSeen.NeverCounted);
 
 		// And a PAGE describes the person once, not once per stint row.
 		SyncCallerIdentity caller = (await SyncCallerIdentity.ResolveAsync(db, group.Founder.Principal, default))!;

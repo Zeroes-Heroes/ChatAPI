@@ -150,6 +150,11 @@ public sealed class LiveDeliveryService(
 			foreach (Audience recipient in audience)
 			{
 				MembershipScope scope = recipient.Scope.Scope;
+				ScopeSeenProvenance? scopeSeen = recipient.Scope.IsFrozen
+					|| string.Equals(recipient.AccountContextId, message.SenderAccountId, StringComparison.Ordinal)
+					? null
+					: (await projection.RecipientStateAsync(recipient.Scope, message.Id,
+						recipient.AccountContextId, ct))?.ScopeSeen;
 				string payload = WriteEvent(
 					recipient,
 					new SyncChange(
@@ -158,7 +163,7 @@ public sealed class LiveDeliveryService(
 						scope,
 						ChangeKind.Message,
 						Chat: null,
-						Message: new MessageDelivery(envelope, grant, verificationKey, scope),
+						Message: new MessageDelivery(envelope, grant, verificationKey, scope, scopeSeen),
 						RecipientState: null,
 						DeviceState: null,
 						Unread: null,

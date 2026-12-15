@@ -2009,6 +2009,12 @@ namespace Database.Migrations
                     b.Property<int?>("SeenReason")
                         .HasColumnType("integer");
 
+                    b.Property<long?>("SeenScopeSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool?>("SeenScopeNeverCounted")
+                        .HasColumnType("boolean");
+
                     b.Property<long>("Version")
                         .HasColumnType("bigint");
 
@@ -2144,6 +2150,12 @@ namespace Database.Migrations
                     b.Property<string>("MembershipId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<long?>("AccountedThroughChangeSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("AccountedThroughUnreadVersion")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("ChatId")
                         .IsRequired()

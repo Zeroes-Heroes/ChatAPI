@@ -200,7 +200,13 @@ public sealed partial class MessageStatusService(
 			state.OldestUnreadMessageId ??= message.Id;
 			state.LatestUnreadMessageId = message.Id;
 			state.LatestUnreadCreatedAtUtc = message.CreatedAtUtc;
+			// Part 4d: this transaction has already allocated the message's own ChangeSequence, so the
+			// marker lands at or above it - which is precisely the fact a reader needs to know that this
+			// count includes this message ("arrival position <= marker"), and the reason the arrival
+			// position needs no field of its own: it IS the message's published version.
+			state.AccountedThroughChangeSequence = await CommittedChangeSequenceAsync(message.ChatId, ct);
 			state.Version++;
+			state.AccountedThroughUnreadVersion = state.Version;
 			unreadChanged.Add(stintId);
 		}
 
@@ -878,7 +884,35 @@ public sealed partial class MessageStatusService(
 		state.OldestUnreadMessageId = oldestSync;
 		state.LatestUnreadMessageId = latestSync;
 		state.LatestUnreadCreatedAtUtc = latestAt;
+		state.AccountedThroughChangeSequence = await CommittedChangeSequenceAsync(chatId, ct);
 		state.Version++;
+		state.AccountedThroughUnreadVersion = state.Version;
+	}
+
+	/// <summary>
+	/// Part 4d: the chat's highest COMMITTED change position as this transaction sees it - the exact
+	/// marker <see cref="SyncUnreadStateEntity.AccountedThroughChangeSequence"/> records.
+	///
+	/// Correct only because of where it is called from: every writer of an unread row already holds the
+	/// chat's <c>SyncChatSequenceCounters</c> row (taken <c>FOR UPDATE</c> by
+	/// <see cref="IChatAccessAuthority.LockChatAndAuthorizeAsync"/>, or by the allocator itself), so no
+	/// other transaction can hold an uncommitted allocation at this moment, and this transaction's own
+	/// allocations are included. <c>NextChangeSequence - 1</c> is therefore literally "every position at
+	/// or below this one has committed, and none above it exists".
+	///
+	/// <c>AsNoTracking</c> on purpose: the allocator updates this row through a raw command on the same
+	/// transaction, which a tracked entity would not reflect.
+	/// </summary>
+	private async Task<long?> CommittedChangeSequenceAsync(string chatId, CancellationToken ct)
+	{
+		long? next = await db.SyncChatSequenceCounters.AsNoTracking()
+			.Where(c => c.ChatId == chatId)
+			.Select(c => (long?)c.NextChangeSequence)
+			.FirstOrDefaultAsync(ct);
+
+		// A chat with no counter row cannot happen for a chat that has a membership; "unknown" is the
+		// honest answer rather than a number nobody vouches for.
+		return next is long value ? Math.Max(value - 1, 0) : null;
 	}
 
 	/// <summary>
@@ -894,7 +928,14 @@ public sealed partial class MessageStatusService(
 		state.OldestUnreadLegacyMessageId ??= message.Id;
 		state.LatestUnreadLegacyMessageId = message.Id;
 		state.LatestUnreadCreatedAtUtc = message.CreatedAt;
+		// Part 4d. A legacy message has no change-stream position of its own, and that is exactly why the
+		// marker still moves here: the statement it makes is about the CHANGE STREAM ("this count accounts
+		// for every change-stream commit at or below this position"), and raising it over a legacy
+		// increment keeps that statement true rather than leaving it understated - which is the direction
+		// that would let a reader keep subtracting a reading the server had already subtracted.
+		state.AccountedThroughChangeSequence = await CommittedChangeSequenceAsync(chatId, ct);
 		state.Version++;
+		state.AccountedThroughUnreadVersion = state.Version;
 	}
 
 	/// <summary>

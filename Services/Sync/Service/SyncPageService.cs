@@ -477,7 +477,8 @@ public sealed class SyncPageService(
 				IReadOnlyList<SyncProjection.MessageGroup> described = await projection.DescribeMessagesAsync(
 					scope, [message], context.Caller!, includeStatuses: false, ct);
 
-				return described.Count == 0 ? null : described[0].Changes[0];
+				return described.Count == 0 ? null
+					: described[0].Changes.FirstOrDefault(c => c.Kind == ChangeKind.Message);
 			}
 
 			case SyncChangeKind.RecipientState:

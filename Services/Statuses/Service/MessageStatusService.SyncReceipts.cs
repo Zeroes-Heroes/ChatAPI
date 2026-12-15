@@ -126,7 +126,8 @@ public sealed partial class MessageStatusService
 	{
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
-		SyncResult<ReceiptAcceptance> Answer(ReceiptDisposition disposition, long? stateVersion, bool queued = false) =>
+		SyncResult<ReceiptAcceptance> Answer(
+			ReceiptDisposition disposition, long? stateVersion, bool queued = false, long? unreadVersion = null) =>
 			SyncResult<ReceiptAcceptance>.Ok(new ReceiptAcceptance(
 				new ReceiptResult(
 					operation,
@@ -134,7 +135,10 @@ public sealed partial class MessageStatusService
 					disposition,
 					// "Applied/AlreadyApplied have StateVersion, NotApplicable has null."
 					stateVersion is long version ? Seq(version) : null,
-					RfcTimestamp.Format(now)),
+					RfcTimestamp.Format(now),
+					// Part 4d: stated ONLY where it is true - see the contract comment on
+					// ReceiptResult.UnreadVersion. Every early return above leaves it null.
+					unreadVersion is long counter ? Seq(counter) : null),
 				queued));
 
 		SyncCallerIdentity? identity = await SyncCallerIdentity.ResolveAsync(db, caller, ct);
@@ -264,6 +268,11 @@ public sealed partial class MessageStatusService
 		// picked on its own.
 
 		bool publicChanged = false;
+		// Whether the NAMED stint's own row really carries a Seen at the end of this transaction - the
+		// precondition of everything ReceiptResult.UnreadVersion claims. Set from the row itself, never
+		// inferred from the disposition: AlreadyApplied is the ordinary case where an earlier commit (this
+		// device's retry, another device, OwnSend, a share) put it there.
+		bool stintSeen = false;
 		if ((request.Kind is ReceiptKind.Received or ReceiptKind.Seen)
 			&& membership.State == SyncMembershipState.Active
 			&& !string.Equals(message.SenderAccountId, identity.AccountContextId, StringComparison.Ordinal))
@@ -308,16 +317,37 @@ public sealed partial class MessageStatusService
 					}
 				}
 			}
+
+			// Only a Seen receipt may be answered with an unread version: ReceiptResult.UnreadVersion is
+			// defined as "null for any other kind", and a Received receipt that happens to land on an
+			// already-marked row must not quietly start stating one.
+			stintSeen = request.Kind == ReceiptKind.Seen && recipient?.SeenAtUtc is not null;
 		}
 
 		await db.SaveChangesAsync(ct);
+
+		// Part 4d. Read, never created: a stint with no counter row has nothing to state, and answering
+		// zero there would be a number nobody vouches for. Taken AFTER the recomputation above, so the
+		// version named is the one that already accounts for the mark this transaction leaves behind -
+		// which is the whole of what the client's retirement proof rests on. The change tracker is asked
+		// first for the same reason every other row helper here does: the row may have been created or
+		// updated a moment ago by this very transaction.
+		long? unreadVersion = null;
+		if (stintSeen)
+		{
+			SyncUnreadStateEntity? counter =
+				db.SyncUnreadStates.Local.FirstOrDefault(u => u.MembershipId == membership.Id)
+				?? await db.SyncUnreadStates.FirstOrDefaultAsync(u => u.MembershipId == membership.Id, ct);
+			unreadVersion = counter?.Version;
+		}
 
 		return Answer(
 			deviceChanged || publicChanged ? ReceiptDisposition.Applied : ReceiptDisposition.AlreadyApplied,
 			// The version of the row this device actually owns - monotone per (message, registration,
 			// instance), which is what makes a retried receipt answer the same number.
 			state.Version,
-			queued);
+			queued,
+			unreadVersion);
 	}
 
 	/// <summary>

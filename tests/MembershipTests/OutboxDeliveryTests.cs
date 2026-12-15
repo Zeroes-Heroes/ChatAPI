@@ -337,6 +337,51 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Assert.Equal("live delivery", Encoding.UTF8.GetString(plaintext));
 	}
 
+	/// <summary>
+	/// Part 4d (plan/continuation-04d-visible-seen-unread.md): a brand-new incoming message has no
+	/// recipient-state row and therefore no <c>RecipientState</c> change of its own, so the ONLY place a
+	/// device can learn "this stint's row has not stopped counting it" at arrival time is the delivery
+	/// itself. It is stated per RECIPIENT - never once for the whole audience - and never for the sender,
+	/// whose own send was never in their own count.
+	/// </summary>
+	[Fact]
+	public async Task Delivery_CarriesTheRecipientsOwnStintProof_AndNeverTheSendersOwn()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id, text: "new and unread");
+
+		context.Hub.Sent.Clear();
+		await using AppDbContext consumer = context.CreateContext();
+		await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
+
+		LiveEvent toRecipient = EventOf(Assert.Single(context.Hub.Sent,
+			s => s.Audience.Single() == $"sync-device:{group.Second.Device.Id}"));
+		ScopeSeenProvenance proof = Assert.IsType<ScopeSeenProvenance>(toRecipient.Change.Message!.ScopeSeen);
+
+		// The RECIPIENT's own live stint, stating a row that does not exist yet: "no mark of mine", at
+		// version zero, with no transition to place. That is a positive statement, and it is what the
+		// person-wide fold structurally cannot give.
+		Assert.Equal(toRecipient.Change.Position.MembershipId, proof.MembershipId);
+		Assert.False(proof.Seen);
+		Assert.Equal("0", proof.Version);
+		Assert.Null(proof.CommittedSequence);
+		Assert.False(proof.NeverCounted);
+
+		// The author's own copy carries none: there is no recipient row of theirs to speak about, and
+		// synthesizing one would describe the sender as its own recipient.
+		LiveEvent toAuthor = EventOf(Assert.Single(context.Hub.Sent,
+			s => s.Audience.Single() == $"sync-device:{group.Founder.Device.Id}"));
+		Assert.Null(toAuthor.Change.Message!.ScopeSeen);
+
+		// Each recipient is told about THEIR OWN stint, never about somebody else's.
+		LiveEvent toThird = EventOf(Assert.Single(context.Hub.Sent,
+			s => s.Audience.Single() == $"sync-device:{group.Third.Device.Id}"));
+		Assert.Equal(toThird.Change.Position.MembershipId, toThird.Change.Message!.ScopeSeen!.MembershipId);
+		Assert.NotEqual(proof.MembershipId, toThird.Change.Message!.ScopeSeen!.MembershipId);
+	}
+
 	[Fact]
 	public async Task Delivery_ReachesEveryOtherDeviceOfTheAuthorToo()
 	{

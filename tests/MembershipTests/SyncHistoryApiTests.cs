@@ -276,6 +276,169 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 	// ---------------------------------------------------------------- history pages
 
 	[Fact]
+	public async Task UnreadProvenance_OldWriterAfterNewWriter_InvalidatesMarkerUntilNewWrite()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "counted");
+		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == sent.Message.ChatId && m.AccountId == group.Second.Account.Id && m.State == SyncMembershipState.Active);
+		SyncUnreadStateEntity before = await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id);
+		SyncScopeContext scope = new(sent.Message.ChatId, stint.Id, stint.RightsVersion, long.MaxValue, false, stint.Id);
+		Assert.Equal(before.Version, before.AccountedThroughUnreadVersion);
+		Assert.NotNull((await context.Projection(db).UnreadAsync(scope, default)).AccountedThroughSequence);
+
+		// Exactly the columns a replica predating the migration writes: it cannot clear new properties.
+		await using (AppDbContext oldWriter = context.CreateContext())
+		{
+			await oldWriter.SyncUnreadStates.Where(u => u.MembershipId == stint.Id).ExecuteUpdateAsync(set => set
+				.SetProperty(u => u.Count, u => u.Count + 1)
+				.SetProperty(u => u.Version, u => u.Version + 1));
+		}
+		UnreadState stale = await context.Projection(db).UnreadAsync(scope, default);
+		Assert.Equal((before.Count + 1).ToString(), stale.Count);
+		Assert.Null(stale.AccountedThroughSequence);
+		SyncUnreadStateEntity old = await db.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id);
+		Assert.Equal(before.AccountedThroughChangeSequence, old.AccountedThroughChangeSequence);
+		Assert.NotEqual(old.Version, old.AccountedThroughUnreadVersion);
+
+		await using AppDbContext newWriter = context.CreateContext();
+		await SendAsync(context, newWriter, group.Founder, group.Chat.Id, "new writer resumes");
+		SyncUnreadStateEntity restored = await newWriter.SyncUnreadStates.AsNoTracking().SingleAsync(u => u.MembershipId == stint.Id);
+		Assert.Equal(restored.Version, restored.AccountedThroughUnreadVersion);
+		Assert.NotNull((await context.Projection(newWriter).UnreadAsync(scope, default)).AccountedThroughSequence);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task HistoryPage_MissingOrCorruptMessageKey_StillDeliversOwnUnreadExclusion(bool corrupt)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "retained on an older local copy");
+		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == sent.Message.ChatId && m.AccountId == group.Second.Account.Id && m.State == SyncMembershipState.Active);
+		ReceiptRequest request = new(SyncProtocol.Version,
+			new OperationIdentity(new DeviceContext(group.Second.Account.Id, group.Second.Device.Id, group.Second.Instance.Id), "seen-before-key-loss"),
+			new MembershipScope(stint.ChatId, stint.Id, stint.RightsVersion.ToString()), sent.Message.MessageId,
+			ReceiptKind.Seen, new SeenObservation(Services.Sessions.RfcTimestamp.Format(context.Clock.GetUtcNow().UtcDateTime), true, null, null));
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(group.Second.Principal, request)).IsSuccess);
+		SyncMessageRecipientStateEntity expected = await db.SyncMessageRecipientStates.AsNoTracking().SingleAsync(r =>
+			r.MessageId == sent.Message.MessageId && r.MembershipId == stint.Id);
+
+		if (corrupt)
+		{
+			SyncMessageKeyEntity key = await db.SyncMessageKeys.SingleAsync(k => k.MessageId == sent.Message.MessageId);
+			byte[] tag = key.Tag.ToArray();
+			tag[0] ^= 0x80;
+			key.Tag = tag;
+			await db.SaveChangesAsync();
+		}
+		else
+		{
+			await db.SyncMessageKeys.Where(k => k.MessageId == sent.Message.MessageId).ExecuteDeleteAsync();
+		}
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, "history-without-crypto");
+		SyncBoundary boundary = Assert.Single(await AllBoundariesAsync(context, db, group.Second, handshake),
+			b => b.Scope!.ChatId == sent.Message.ChatId);
+		SyncResult<SyncPage> page = await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal,
+			new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
+		Assert.Null(page.Failure);
+		Assert.True(page.Value!.Complete);
+		Assert.DoesNotContain(page.Value.Changes, c => c.Kind == ChangeKind.Message);
+		MessageRecipientState own = Assert.Single(page.Value.Changes.Where(c => c.Kind == ChangeKind.RecipientState)
+			.Select(c => c.RecipientState!), r => r.RecipientAccountContextId == group.Second.Account.Id);
+		Assert.NotNull(own.ScopeSeen);
+		Assert.True(own.ScopeSeen.Seen);
+		Assert.Equal(expected.SeenScopeSequence!.Value.ToString(), own.ScopeSeen.CommittedSequence);
+		Assert.Equal(expected.Version.ToString(), own.ScopeSeen.Version);
+		Assert.False(own.ScopeSeen.NeverCounted);
+	}
+
+	[Fact]
+	public async Task NewIncomingHistory_StatesOwnUnseenVersionZero_WithoutInventingSenderRecipient()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "unseen");
+		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == sent.Message.ChatId && m.AccountId == group.Second.Account.Id && m.State == SyncMembershipState.Active);
+		SyncScopeContext scope = new(sent.Message.ChatId, stint.Id, stint.RightsVersion, long.MaxValue, false, stint.Id);
+		MessageRecipientState? own = await context.Projection(db).RecipientStateAsync(scope,
+			sent.Message.MessageId, group.Second.Account.Id, default);
+		Assert.NotNull(own?.ScopeSeen);
+		Assert.False(own.ScopeSeen.Seen);
+		Assert.Equal("0", own.ScopeSeen.Version);
+		Assert.Null(own.ScopeSeen.CommittedSequence);
+		Assert.Null(await context.Projection(db).RecipientStateAsync(scope, sent.Message.MessageId, group.Founder.Account.Id, default));
+	}
+
+	/// <summary>
+	/// Part 4d: the same per-recipient own-stint proof live delivery carries (see
+	/// <c>OutboxDeliveryTests.Delivery_CarriesTheRecipientsOwnStintProof_AndNeverTheSendersOwn</c>) also
+	/// travels on BOTH HTTP surfaces, so a device that was offline when the message arrived can decide a
+	/// reading of it without waiting for some later status page. The delta surface resolves it without
+	/// any extra journal entry - it rides on the message change that already exists.
+	/// </summary>
+	[Fact]
+	public async Task MessageDelivery_CarriesTheOwnStintProof_OnHistoryAndOnDelta()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "unread on arrival");
+		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == sent.Message.ChatId && m.AccountId == group.Second.Account.Id && m.State == SyncMembershipState.Active);
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, "conn-own-proof");
+		SyncBoundary boundary = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Second, handshake), b => b.Scope!.ChatId == sent.Message.ChatId);
+
+		SyncResult<SyncPage> history = await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal,
+			new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
+		Assert.Null(history.Failure);
+		MessageDelivery fromHistory = Assert.Single(history.Value!.Changes, c => c.Kind == ChangeKind.Message).Message!;
+		Assert.NotNull(fromHistory.ScopeSeen);
+		Assert.Equal(stint.Id, fromHistory.ScopeSeen.MembershipId);
+		Assert.False(fromHistory.ScopeSeen.Seen);
+		Assert.Equal("0", fromHistory.ScopeSeen.Version);
+		Assert.Null(fromHistory.ScopeSeen.CommittedSequence);
+
+		// The same statement on the delta surface, where the status group is NOT emitted beside the body.
+		SyncResult<SyncPage> delta = await context.SyncPages(db).ReadDeltaAsync(group.Second.Principal,
+			new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
+		Assert.Null(delta.Failure);
+		MessageDelivery fromDelta = Assert.Single(delta.Value!.Changes, c => c.Kind == ChangeKind.Message).Message!;
+		Assert.Equal(fromHistory.ScopeSeen, fromDelta.ScopeSeen);
+		// No extra journal entry was invented to carry it: the delta's own status fan-out is unchanged.
+		Assert.DoesNotContain(delta.Value.Changes,
+			c => c.Kind == ChangeKind.RecipientState && c.RecipientState!.MessageId == sent.Message.MessageId);
+
+		// Once this stint really marks it, the SAME carrier states the transition instead - and names the
+		// row's own position, not the person's canonical acceptance marker.
+		ReceiptRequest request = new(SyncProtocol.Version,
+			new OperationIdentity(new DeviceContext(group.Second.Account.Id, group.Second.Device.Id, group.Second.Instance.Id), "seen-own-proof"),
+			new MembershipScope(stint.ChatId, stint.Id, stint.RightsVersion.ToString()), sent.Message.MessageId,
+			ReceiptKind.Seen, new SeenObservation(Services.Sessions.RfcTimestamp.Format(context.Clock.GetUtcNow().UtcDateTime), true, null, null));
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(group.Second.Principal, request)).IsSuccess);
+		SyncMessageRecipientStateEntity row = await db.SyncMessageRecipientStates.AsNoTracking().SingleAsync(r =>
+			r.MessageId == sent.Message.MessageId && r.MembershipId == stint.Id);
+
+		SyncResult<SyncPage> marked = await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal,
+			new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
+		Assert.Null(marked.Failure);
+		ScopeSeenProvenance proof = Assert.Single(marked.Value!.Changes, c => c.Kind == ChangeKind.Message).Message!.ScopeSeen!;
+		Assert.True(proof.Seen);
+		Assert.Equal(row.SeenScopeSequence!.Value.ToString(), proof.CommittedSequence);
+		Assert.Equal(row.Version.ToString(), proof.Version);
+		Assert.False(proof.NeverCounted);
+	}
+
+	[Fact]
 	public async Task HistoryPage_DeliversTheWholeEncryptedMessage_WithAKeyThatDecryptsAndAnAuthorKeyThatVerifies()
 	{
 		MembershipTestContext context = new(fixture);

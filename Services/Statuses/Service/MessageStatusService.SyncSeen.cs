@@ -79,6 +79,15 @@ public sealed partial class MessageStatusService
 		state.SeenReason = first?.SeenReason ?? reason;
 		state.SeenAcceptedSequence = first is null ? acceptedSequence : first.SeenAcceptedSequence ?? 0;
 		state.SeenClientReportedAtUtc = first is null ? originalAt : first.SeenClientReportedAtUtc;
+		// Part 4d, and deliberately NOT copied: this is THIS row's own transition, the position allocated
+		// by the transaction that is writing it right now. The canonical fields above are one fact about a
+		// PERSON and travel from stint to stint; this one is a fact about this STINT's row, and it is the
+		// only thing that says from which committed position onwards this stint's counter stopped counting
+		// the message. Every caller passes a position its own transaction allocated under the chat lock
+		// (the receipt's fresh sequence, the share's fresh sequence, the send's own ChangeSequence), so a
+		// counter value that accounts for that position necessarily already excludes this message.
+		state.SeenScopeSequence = acceptedSequence;
+		state.SeenScopeNeverCounted = reason == SyncSeenReason.HistoryShared;
 	}
 
 	/// <summary>
