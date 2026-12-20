@@ -357,13 +357,14 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 
 		// First tick: the cleanup call never completes within the real (not test-configurable)
 		// DbOperationTimeout, so it is abandoned and its Task is kept for a later tick to observe.
-		// Started outside xUnit's synchronization context so the abandoned Task's continuation runs inline
-		// in SetException below, instead of being posted and racing the second tick's IsCompleted check.
+		// Both this tick and SetException below run on the thread pool, outside xUnit's synchronization
+		// context: the abandoned Task's continuation captures no context and may only be inlined where none
+		// is current, so it completes inside SetException instead of racing the second tick's IsCompleted check.
 		await Task.Run(() => service.RunOneMaintenanceTickAsync(CancellationToken.None));
 		Assert.Equal(1, cleanup.Invocations);
 
 		// The abandoned operation now actually completes, but FAULTED.
-		cleanup.Completion.SetException(new InvalidOperationException("simulated late cleanup failure"));
+		await Task.Run(() => cleanup.Completion.SetException(new InvalidOperationException("simulated late cleanup failure")));
 
 		// A second tick finds the abandoned Task completed and must log its fault before discarding it.
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);

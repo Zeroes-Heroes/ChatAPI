@@ -12,21 +12,23 @@ public class DatabaseFixture : IDisposable
 {
 	public string ConnectionString { get; }
 
-	public DatabaseFixture() : this("MEMBERSHIPTESTS_PG_DB", "chatapp_plan07_membership_test")
+	public DatabaseFixture() : this(MembershipDatabase)
 	{
 	}
 
-	protected DatabaseFixture(string databaseVariable, string defaultDatabase)
+	protected DatabaseFixture(string database)
 	{
 		string host = Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_PG_HOST") ?? "127.0.0.1";
 		string port = Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_PG_PORT") ?? "55437";
 		string username = Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_PG_USER") ?? "postgres";
-		string database = Environment.GetEnvironmentVariable(databaseVariable) ?? defaultDatabase;
 		ConnectionString = $"Host={host};Port={port};Username={username};Database={database}";
 
 		using AppDbContext migrateContext = CreateContext();
 		migrateContext.Database.Migrate();
 	}
+
+	protected static string MembershipDatabase =>
+		Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_PG_DB") ?? "chatapp_plan07_membership_test";
 
 	public AppDbContext CreateContext()
 	{
@@ -50,7 +52,8 @@ public sealed class DatabaseCollection : ICollectionFixture<DatabaseFixture>
 /// For tests whose code under test purges every chat's and account's rows: their own database, so the
 /// purge reaches no other test's fixture rows.
 /// </summary>
-public sealed class RetentionDatabaseFixture() : DatabaseFixture("MEMBERSHIPTESTS_RETENTION_PG_DB", "chatapp_plan07_membership_retention_test");
+public sealed class RetentionDatabaseFixture() : DatabaseFixture(
+	Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_RETENTION_PG_DB") ?? $"{MembershipDatabase}_retention");
 
 [CollectionDefinition(Name)]
 public sealed class RetentionDatabaseCollection : ICollectionFixture<RetentionDatabaseFixture>
