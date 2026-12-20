@@ -41,9 +41,17 @@ public class ReplayPayloadCleanupServiceTests(DatabaseFixture fixture)
 		await db.SaveChangesAsync();
 
 		ReplayPayloadCleanupService cleanup = new();
-		// The purge is global: on a reused database, earlier runs' rows whose windows have since passed
-		// are purged too, so only a lower bound holds for the count.
-		int purged = await cleanup.PurgeExpiredAsync(db, now, batchSize: 500);
+		// The purge is global and one batch is an unordered LIMIT: on a reused database, earlier runs'
+		// rows whose windows have since passed are purged too, so it drains to 0 and only a lower bound
+		// holds for the count.
+		int purged = 0;
+		int purgedThisCall;
+		do
+		{
+			purgedThisCall = await cleanup.PurgeExpiredAsync(db, now, batchSize: 500);
+			purged += purgedThisCall;
+		}
+		while (purgedThisCall > 0);
 		Assert.True(purged >= 1);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
