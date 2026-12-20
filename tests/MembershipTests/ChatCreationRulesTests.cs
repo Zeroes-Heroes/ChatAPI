@@ -13,6 +13,7 @@ using Services.Extensions;
 using Services.Hubs;
 using Services.NotificationDispatch.Interface;
 using Services.Utilities;
+using Services.Utilities.Statics;
 using Xunit;
 
 namespace MembershipTests;
@@ -136,6 +137,35 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 		SyncChatEntity projected = await harness.Db.SyncChats.AsNoTracking().SingleAsync(c => c.Id == chat.Id.ToString());
 		Assert.Equal(SyncChatKind.Group, projected.Kind);
 		Assert.Equal(3, await harness.Db.SyncMemberships.CountAsync(m => m.ChatId == projected.Id));
+	}
+
+	[Fact]
+	public async Task CreateChat_AwaitsTheChatCreatedBroadcast_BeforeItCompletes()
+	{
+		using Harness harness = CreateHarness();
+		TestMember creator = await harness.Context.CreateMemberAsync(harness.Db);
+		TestMember friend = await harness.Context.CreateMemberAsync(harness.Db);
+		await MembershipTestContext.BefriendAsync(harness.Db, creator.LegacyUserId, friend.LegacyUserId);
+		harness.Context.Hub.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+		CreateChatRequest request = new() { UserIds = [creator.LegacyUserId, friend.LegacyUserId], ChatName = "" };
+		Task<Result> creation = harness.Chats.CreateChat(request, creator.LegacyUserId, creator.Principal);
+
+		using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+		while (!harness.Context.Hub.Sent.ToArray().Any(e => e.Event == LiveEvents.ChatCreated))
+		{
+			Assert.False(creation.IsCompleted, "CreateChat completed without sending ChatCreated.");
+			await Task.Delay(10, timeout.Token);
+		}
+
+		Assert.False(creation.IsCompleted);
+		Assert.Empty(harness.Push.NewChats);
+
+		harness.Context.Hub.SendGate.SetResult();
+		Result result = await creation;
+
+		Assert.True(result.IsSuccess);
+		Assert.Single(harness.Push.NewChats);
 	}
 
 	private Harness CreateHarness()

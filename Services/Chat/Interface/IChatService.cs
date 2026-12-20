@@ -12,5 +12,5 @@ public interface IChatService
 	Task<Result> CreateChat(CreateChatRequest createChatRequestModel, int chatCreatorId, ClaimsPrincipal actingUser);
 	/// <param name="actingUser">The caller's own principal - its AccountContextId decides both the fresh-start legacy boundary and the membership rights, through the one shared check (<see cref="Services.Membership.Interface.IChatAccessAuthority"/>); a user id alone cannot.</param>
 	Task<Result<GetChatsResponse[]>> GetChats(int userId, ClaimsPrincipal actingUser);
-	void SendEventChatCreated(ChatCreatedEvent chatCreatedEventModel);
+	Task SendEventChatCreated(ChatCreatedEvent chatCreatedEventModel);
 }

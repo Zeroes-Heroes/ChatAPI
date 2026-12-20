@@ -355,29 +355,32 @@ internal sealed class RecordingHubContext : IHubContext<BaseHub>
 {
 	public List<SentEvent> Sent { get; } = [];
 
-	public IHubClients Clients => new RecordingClients(Sent);
+	/// <summary>When set, every send stays pending until this completes, so a test can tell whether the caller awaited it.</summary>
+	public TaskCompletionSource? SendGate { get; set; }
+
+	public IHubClients Clients => new RecordingClients(this);
 
 	public IGroupManager Groups => throw new NotSupportedException();
 
-	private sealed class RecordingClients(List<SentEvent> sent) : IHubClients
+	private sealed class RecordingClients(RecordingHubContext hub) : IHubClients
 	{
-		public IClientProxy All => new RecordingProxy(sent, []);
-		public IClientProxy AllExcept(IReadOnlyList<string> excludedConnectionIds) => new RecordingProxy(sent, []);
-		public IClientProxy Client(string connectionId) => new RecordingProxy(sent, [connectionId]);
-		public IClientProxy Clients(IReadOnlyList<string> connectionIds) => new RecordingProxy(sent, connectionIds);
-		public IClientProxy Group(string groupName) => new RecordingProxy(sent, [groupName]);
-		public IClientProxy GroupExcept(string groupName, IReadOnlyList<string> excludedConnectionIds) => new RecordingProxy(sent, []);
-		public IClientProxy Groups(IReadOnlyList<string> groupNames) => new RecordingProxy(sent, groupNames);
-		public IClientProxy User(string userId) => new RecordingProxy(sent, [userId]);
-		public IClientProxy Users(IReadOnlyList<string> userIds) => new RecordingProxy(sent, userIds);
+		public IClientProxy All => new RecordingProxy(hub, []);
+		public IClientProxy AllExcept(IReadOnlyList<string> excludedConnectionIds) => new RecordingProxy(hub, []);
+		public IClientProxy Client(string connectionId) => new RecordingProxy(hub, [connectionId]);
+		public IClientProxy Clients(IReadOnlyList<string> connectionIds) => new RecordingProxy(hub, connectionIds);
+		public IClientProxy Group(string groupName) => new RecordingProxy(hub, [groupName]);
+		public IClientProxy GroupExcept(string groupName, IReadOnlyList<string> excludedConnectionIds) => new RecordingProxy(hub, []);
+		public IClientProxy Groups(IReadOnlyList<string> groupNames) => new RecordingProxy(hub, groupNames);
+		public IClientProxy User(string userId) => new RecordingProxy(hub, [userId]);
+		public IClientProxy Users(IReadOnlyList<string> userIds) => new RecordingProxy(hub, userIds);
 	}
 
-	private sealed class RecordingProxy(List<SentEvent> sent, IReadOnlyList<string> audience) : IClientProxy
+	private sealed class RecordingProxy(RecordingHubContext hub, IReadOnlyList<string> audience) : IClientProxy
 	{
 		public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default)
 		{
-			sent.Add(new SentEvent(method, args.Length > 0 ? args[0] : null, audience));
-			return Task.CompletedTask;
+			hub.Sent.Add(new SentEvent(method, args.Length > 0 ? args[0] : null, audience));
+			return hub.SendGate?.Task ?? Task.CompletedTask;
 		}
 	}
 }

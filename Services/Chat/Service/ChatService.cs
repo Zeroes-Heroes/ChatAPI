@@ -79,7 +79,7 @@ internal class ChatService(
 		}
 
 		ChatCreatedEvent chatCreatedEvent = new(chatEntity!.Id, chatEntity.Name, chatEntity.Users.Select(u => u.Id).ToArray());
-		SendEventChatCreated(chatCreatedEvent);
+		await SendEventChatCreated(chatCreatedEvent);
 
 		try
 		{
@@ -174,8 +174,6 @@ internal class ChatService(
 		return Result<GetChatsResponse[]>.Success([.. chatsResponse]);
 	}
 
-	public void SendEventChatCreated(ChatCreatedEvent chatCreatedEvent)
-	{
+	public Task SendEventChatCreated(ChatCreatedEvent chatCreatedEvent) =>
 		hubContext.Clients.GetUsersByIds(chatCreatedEvent.UserIds).SendAsync(ChatCreated, chatCreatedEvent);
-	}
 }
