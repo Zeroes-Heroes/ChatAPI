@@ -17,7 +17,7 @@ namespace SessionTests;
 public class ReplayPayloadCleanupServiceTests(DatabaseFixture fixture)
 {
 	private static SyncRefreshTokenRotationEntity NewRotation(string sessionId, string operationId, DateTime replayExpiresAtUtc) =>
-		new(sessionId, operationId, [1, 2, 3], [4, 5, 6], DateTime.UtcNow, replayExpiresAtUtc, [9, 9, 9])
+		new(sessionId, operationId, [1, 2, 3], [4, 5, 6], replayExpiresAtUtc.AddMinutes(-5), replayExpiresAtUtc, [9, 9, 9])
 		{
 			ProtectedReplayNonce = [1],
 			ProtectedReplayTag = [2],
@@ -41,8 +41,10 @@ public class ReplayPayloadCleanupServiceTests(DatabaseFixture fixture)
 		await db.SaveChangesAsync();
 
 		ReplayPayloadCleanupService cleanup = new();
+		// The purge is global: on a reused database, earlier runs' rows whose windows have since passed
+		// are purged too, so only a lower bound holds for the count.
 		int purged = await cleanup.PurgeExpiredAsync(db, now, batchSize: 500);
-		Assert.Equal(1, purged);
+		Assert.True(purged >= 1);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		var reloadedExpired = await verifyDb.SyncRefreshTokenRotations.AsNoTracking()
@@ -89,7 +91,9 @@ public class ReplayPayloadCleanupServiceTests(DatabaseFixture fixture)
 			remaining += purgedThisCall;
 		}
 		while (purgedThisCall > 0);
-		Assert.Equal(3, remaining); // the other 3 of the original 5, in however many bounded batches it took.
+		Assert.True(remaining >= 3); // the other 3 of the original 5 (plus any earlier runs' expired rows), in bounded batches.
+		Assert.False(await db.SyncRefreshTokenRotations.AsNoTracking()
+			.AnyAsync(r => r.SessionId == session.Id && r.ProtectedReplayPayload != null));
 
 		// A further call finds nothing left eligible - purging is idempotent, not an error, on an
 		// already-fully-purged backlog.

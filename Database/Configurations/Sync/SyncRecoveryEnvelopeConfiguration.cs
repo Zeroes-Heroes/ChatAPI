@@ -49,6 +49,10 @@ internal class SyncRecoveryEnvelopeConfiguration : IEntityTypeConfiguration<Sync
 			.HasConstraintName("FK_SyncRecoveryEnvelopes_AccountId_SyncAccounts_Id")
 			.OnDelete(DeleteBehavior.Restrict);
 
+		builder
+			.HasIndex(e => new { e.AccountId, e.CreatedByDeviceRegistrationId })
+			.HasDatabaseName("IX_SyncRecoveryEnvelopes_AccountId_CreatedByDeviceRegistrationId");
+
 		// The uploading device must belong to the same account - same composite-FK discipline as
 		// SyncDeviceChallenges. Restrict (not Cascade): losing the device that happened to upload an
 		// envelope must never delete the envelope a recovering device still needs.

@@ -49,6 +49,10 @@ internal class SyncAuthorKeyEscrowConfiguration : IEntityTypeConfiguration<SyncA
 			.OnDelete(DeleteBehavior.Restrict);
 
 		builder
+			.HasIndex(e => new { e.AccountId, e.CreatedByDeviceRegistrationId })
+			.HasDatabaseName("IX_SyncAuthorKeyEscrows_AccountId_CreatedBy");
+
+		builder
 			.HasOne<SyncDeviceRegistrationEntity>()
 			.WithMany()
 			.HasForeignKey(e => new { e.AccountId, e.CreatedByDeviceRegistrationId })

@@ -80,9 +80,9 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task CurrentCalendarDay_UsesTheAddersOwnTimeZone_NotTheServersMidnight()
 	{
-		// 01:00 UTC. For a device at UTC+03:00 the local day started at 01:00 UTC (04:00 local); for a
-		// device at UTC-05:00 the same local day started at 05:00 UTC the PREVIOUS day - i.e. the two
-		// devices must produce different boundaries from the same server instant.
+		// 01:00 UTC. For a device at UTC+03:00 (04:00 local) the local day started at 21:00 UTC the
+		// previous day; for a device at UTC-05:00 (20:00 local, the previous day) it started at 05:00 UTC
+		// the previous day - i.e. the two devices must produce different boundaries from the same instant.
 		MembershipTestContext context = new(fixture, new DateTimeOffset(2026, 6, 15, 1, 0, 0, TimeSpan.Zero));
 		await using AppDbContext db = context.CreateContext();
 
@@ -90,8 +90,8 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 		Group behind = await Group.CreateAsync(context, db);
 
 		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
-		MessageEntity lateYesterday = await MembershipTestContext.SendLegacyAsync(db, ahead.Chat, ahead.Founder.LegacyUserId, "late", now.AddHours(-3));
-		MessageEntity lateYesterdayBehind = await MembershipTestContext.SendLegacyAsync(db, behind.Chat, behind.Founder.LegacyUserId, "late", now.AddHours(-3));
+		MessageEntity lateYesterday = await MembershipTestContext.SendLegacyAsync(db, ahead.Chat, ahead.Founder.LegacyUserId, "late", now.AddHours(-5));
+		MessageEntity lateYesterdayBehind = await MembershipTestContext.SendLegacyAsync(db, behind.Chat, behind.Founder.LegacyUserId, "late", now.AddHours(-5));
 
 		Assert.True((await context.Membership(db).AddMembersAsync(
 			ahead.Founder.Principal, ahead.Chat.Id, [ahead.Outsider.LegacyUserId],
@@ -100,7 +100,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 			behind.Founder.Principal, behind.Chat.Id, [behind.Outsider.LegacyUserId],
 			new SharedHistorySelection(SyncSharedHistoryPeriod.CurrentCalendarDay, -300))).IsSuccess);
 
-		// UTC+03:00: the local day began at 01:00 UTC, so a message from 22:00 UTC yesterday is outside it.
+		// UTC+03:00: the local day began at 21:00 UTC yesterday, so a message from 20:00 UTC yesterday is outside it.
 		ChatAccess aheadAccess = await context.Authority(db).GetAsync(ahead.Outsider.Principal, ahead.Chat.Id);
 		Assert.False(aheadAccess.PermitsMessageAt(lateYesterday.CreatedAt));
 
@@ -215,7 +215,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 			new SharedHistorySelection(SyncSharedHistoryPeriod.LastTenDays, 0));
 
 		Assert.False(refused.IsSuccess);
-		Assert.Empty(await db.SyncMembershipSharedHistoryWindows.AsNoTracking().ToListAsync());
+		Assert.Empty(await db.SyncMembershipSharedHistoryWindows.AsNoTracking().Where(w => w.Membership.ChatId == group.Chat.Id.ToString()).ToListAsync());
 		Assert.Empty(await db.MessagesStatus.AsNoTracking().Where(s => s.MessageId == existing.Id).ToListAsync());
 	}
 

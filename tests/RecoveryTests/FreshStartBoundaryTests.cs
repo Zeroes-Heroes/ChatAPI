@@ -195,7 +195,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		});
 
 		// The writer commits its chat first; the fresh start is still blocked on the device/session locks.
-		ChatEntity racingChat = new("racing chat", [user]);
+		ChatEntity racingChat = new("racing chat", [await writerDb.Users.SingleAsync(u => u.Id == user.Id)]);
 		writerDb.Chats.Add(racingChat);
 		await writerDb.SaveChangesAsync();
 		await writerTx.CommitAsync();

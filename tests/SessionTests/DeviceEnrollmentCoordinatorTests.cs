@@ -94,9 +94,10 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		WireContracts.DeviceChallenge challengeA = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev"), "key-a", spkiA, localInstanceId);
 		await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challengeA, keyA), null);
 
-		var (spkiB, _) = TestData.NewDeviceKey();
+		var (spkiB, keyB) = TestData.NewDeviceKey();
+		WireContracts.DeviceChallenge challengeB = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev"), "key-b", spkiB, localInstanceId);
 		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() =>
-			coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev"), "key-b", spkiB, localInstanceId));
+			coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challengeB, keyB), null));
 	}
 
 	[Fact]

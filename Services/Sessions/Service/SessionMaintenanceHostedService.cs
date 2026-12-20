@@ -247,7 +247,7 @@ public sealed class SessionMaintenanceHostedService(
 		}
 	}
 
-	private static Task<Dictionary<string, LiveConnectionDbRow>> RunRevalidationQueryAsync(AsyncServiceScope scope, string[] sessionIds, CancellationToken ct)
+	private static async Task<Dictionary<string, LiveConnectionDbRow>> RunRevalidationQueryAsync(AsyncServiceScope scope, string[] sessionIds, CancellationToken ct)
 	{
 		AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
@@ -255,7 +255,7 @@ public sealed class SessionMaintenanceHostedService(
 		// small, and this still stays a single round trip regardless of its size. ONE correlated subquery
 		// carrying both device fields together (not two separate FirstOrDefault() subqueries) keeps this a
 		// single round trip per device, not two.
-		return db.SyncDeviceSessions.AsNoTracking()
+		return await db.SyncDeviceSessions.AsNoTracking()
 			.Where(s => sessionIds.Contains(s.Id))
 			.Select(s => new LiveConnectionDbRow(
 				s.Id,

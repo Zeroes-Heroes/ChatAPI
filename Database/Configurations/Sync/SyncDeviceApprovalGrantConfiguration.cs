@@ -56,6 +56,14 @@ internal class SyncDeviceApprovalGrantConfiguration : IEntityTypeConfiguration<S
 			.HasConstraintName("FK_SyncDeviceApprovalGrants_ChallengeId_SyncDeviceChallenges_Id")
 			.OnDelete(DeleteBehavior.Cascade);
 
+		builder
+			.HasIndex(e => new { e.AccountId, e.PendingDeviceRegistrationId })
+			.HasDatabaseName("IX_SyncDeviceApprovalGrants_AccountId_PendingDeviceRegistrationId");
+
+		builder
+			.HasIndex(e => new { e.AccountId, e.ApprovingDeviceRegistrationId })
+			.HasDatabaseName("IX_SyncDeviceApprovalGrants_AccountId_ApprovingDeviceRegistrationId");
+
 		// Both devices must belong to the same account as the grant.
 		builder
 			.HasOne<SyncDeviceRegistrationEntity>()

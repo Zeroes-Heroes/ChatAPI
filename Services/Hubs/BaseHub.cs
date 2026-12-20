@@ -67,7 +67,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 {
 	public async override Task OnConnectedAsync()
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 		ISessionTrustChecker trustChecker = serviceProvider.GetRequiredService<ISessionTrustChecker>();
@@ -187,7 +187,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 	public async override Task OnDisconnectedAsync(Exception? exception)
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 
@@ -223,7 +223,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("send-message")]
 	public async Task SendMessage(SendMessage sendMessageEvent)
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		AppDbContext dbContext = serviceProvider.GetRequiredService<AppDbContext>();
 		INotificationDispatch notificationDispatch = serviceProvider.GetRequiredService<INotificationDispatch>();
@@ -398,7 +398,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("message-receipt")]
 	public async Task<MessageReceiptBatchResult?> ReportMessageReceipts(MessageReceiptBatch batch)
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 
 		ClaimsPrincipal? user = Context.User;
@@ -501,7 +501,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		Result<Services.Authorship.Models.AuthorKeyRegistration> result = await scope.ServiceProvider
 			.GetRequiredService<IAuthorKeyRegistry>()
 			.RegisterAsync(user, request.Reference, spki, Context.ConnectionAborted);
@@ -547,7 +547,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		Result<AcceptanceOutcome> result = await serviceProvider
 			.GetRequiredService<IMessageAcceptanceService>()
@@ -604,7 +604,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		Result<AcceptanceOutcome> result = await scope.ServiceProvider
 			.GetRequiredService<IMessageAcceptanceService>()
 			.QueryAsync(user, query!, Context.ConnectionAborted);
@@ -768,7 +768,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryGroups.ForInstance(handshakeInstanceId));
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		Services.Sync.Models.SyncResult<SyncHandshakeResponse> result = await scope.ServiceProvider
 			.GetRequiredService<ISyncSessionService>()
 			.HandshakeAsync(user, Context.ConnectionId, request!, Context.ConnectionAborted);
@@ -794,7 +794,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		Services.Sync.Models.SyncResult<SyncBoundaryPage> result = await scope.ServiceProvider
 			.GetRequiredService<ISyncSessionService>()
 			.GetBoundaryPageAsync(user, request!, Context.ConnectionAborted);
@@ -822,7 +822,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		Services.Sync.Models.SyncResult<SyncPositionBatchResult> result = await scope.ServiceProvider
 			.GetRequiredService<ISyncSessionService>()
 			.ExchangePositionsAsync(user, Context.ConnectionId, batch!, Context.ConnectionAborted);
@@ -844,7 +844,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		Services.Sync.Models.SyncResult<SyncReadiness> result = await scope.ServiceProvider
 			.GetRequiredService<ISyncSessionService>()
 			.GetReadinessAsync(user, Context.ConnectionId, syncSessionId, Context.ConnectionAborted);
@@ -896,7 +896,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("chat-entered")]
 	public async Task ChatEntered(ChatEnteredEvent chatEnteredEvent)
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 
@@ -955,7 +955,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("chat-exited")]
 	public async Task ChatExited(ChatExitedEvent chatExitedEvent)
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 		ClaimsPrincipal? user = Context.User;
@@ -973,7 +973,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("message-status-update-received")]
 	public async Task MessageStatusUpdateReceived(MessageStatusUpdateConfirmation messageStatusUpdateConfirmation)
 	{
-		IServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		AppDbContext dbContext = serviceProvider.GetRequiredService<AppDbContext>();
 

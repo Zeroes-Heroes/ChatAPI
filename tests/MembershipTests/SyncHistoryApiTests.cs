@@ -195,6 +195,7 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		await using AppDbContext db = context.CreateContext();
 		TestMember owner = await context.CreateMemberAsync(db);
 		TestMember partner = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, owner.LegacyUserId, partner.LegacyUserId);
 
 		// Three chats of the same person: the middle one receives the newest unread message.
 		List<ChatEntity> chats = [];
@@ -1031,8 +1032,8 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 
 		// Far past the retention horizon, but a live session of this chat has acknowledged nothing: the
 		// journal stays exactly where it is.
-		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, $"conn-retention-{Guid.NewGuid():N}");
 		context.Clock.Advance(TimeSpan.FromDays(40));
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, $"conn-retention-{Guid.NewGuid():N}");
 
 		// Swept repeatedly on purpose: one sweep is a BOUNDED portion of the streams over the horizon, and
 		// this durable test database holds other suites' chats too - so the chat under test is only

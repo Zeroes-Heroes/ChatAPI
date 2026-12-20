@@ -15,7 +15,11 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 {
 	private static (RefreshTokenService Service, FakeTimeProvider Clock, FakeSessionRevocationNotifier Notifier) MakeService(TestMasterSecretDirectory dir)
 	{
-		dir.WriteVersion("v1");
+		// Services sharing one directory must share one master secret, like replicas mounting the same one.
+		if (!File.Exists(Path.Combine(dir.Path, "v1.key")))
+		{
+			dir.WriteVersion("v1");
+		}
 		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
 		SessionTokenIssuer issuer = new(Options.Create(new AppSettings { TokenIssuer = "test-issuer", TokenAudience = "test-audience", TokenSigningKey = new string('k', 64) }));
 		AesGcmReplayPayloadProtector protector = new(new Services.Keys.Service.FileMasterSecretProvider(dir.OptionsFor("v1")));
@@ -213,15 +217,12 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task Rotate_ConcurrentDifferentOperations_OnlyOneCanWinWithTheSameOldToken()
 	{
-		// Two different operation ids both presenting the SAME current token concurrently: exactly one
-		// may win the rotation (it becomes the new current token); the other must find the token no
-		// longer current and, since this is its first and only presentation of that hash this race
-		// never recorded it as "superseded" under a *third* operation, must be rejected as
-		// ReauthenticationRequired, not misclassified as reuse (reuse requires the hash to already
-		// appear in this session's own rotation history, which a genuinely concurrent loser never gets
-		// the chance to create).
+		// Two different operation ids presenting the SAME current token concurrently: exactly one wins
+		// the rotation. The loser runs after the winner's rotation row recorded that token as superseded,
+		// so it is reuse under a different operation ID, which revokes the family
+		// (docs/sync-contract-v1.md, "Sessions, enrollment and key protection").
 		using var dir = new TestMasterSecretDirectory();
-		var (serviceA, _, _) = MakeService(dir);
+		var (serviceA, _, notifierA) = MakeService(dir);
 		var (serviceB, _, notifierB) = MakeService(dir);
 
 		await using AppDbContext seedDb = fixture.CreateContext();
@@ -239,14 +240,14 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 		RefreshSessionResult[] results = await Task.WhenAll(taskA, taskB);
 
 		Assert.Equal(1, results.Count(r => r.Outcome == RefreshOutcome.Rotated));
-		Assert.Equal(1, results.Count(r => r.Outcome == RefreshOutcome.ReauthenticationRequired));
+		RefreshSessionResult loser = Assert.Single(results, r => r.Outcome == RefreshOutcome.ReplayDetected);
+		Assert.Null(loser.Tokens);
+		Assert.Single(notifierA.Calls.Concat(notifierB.Calls), c => c.SessionId == session.Id);
 
-		// The session must still be usable (not revoked) - this was a benign race, not an attack -
-		// and must never have been reported as a reuse/family-revocation to either caller's notifier.
-		Assert.Empty(notifierB.Calls);
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		var reloaded = await verifyDb.SyncDeviceSessions.SingleAsync(s => s.Id == session.Id);
-		Assert.Null(reloaded.EndedAtUtc);
+		Assert.NotNull(reloaded.EndedAtUtc);
+		Assert.Null(reloaded.CurrentRefreshTokenHash);
 	}
 
 	[Fact]

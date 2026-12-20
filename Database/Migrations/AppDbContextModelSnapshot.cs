@@ -17,7 +17,7 @@ namespace Database.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.7")
+                .HasAnnotation("ProductVersion", "8.0.6")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -241,16 +241,18 @@ namespace Database.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<bool>("RevocationBarrierActive")
-                        .HasColumnType("boolean");
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.HasKey("Id");
-
-                    b.HasIndex("PreviousAccountId");
 
                     b.HasIndex("LegacyUserId")
                         .IsUnique()
                         .HasDatabaseName("IX_SyncAccounts_LegacyUserId_Active")
                         .HasFilter("\"EndedAtUtc\" IS NULL");
+
+                    b.HasIndex("PreviousAccountId");
 
                     b.HasIndex("LegacyUserId", "FreshStartOperationId")
                         .IsUnique()
@@ -263,444 +265,70 @@ namespace Database.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncCatalogEntryEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncArchiveDeviceDeliveryEntity", b =>
                 {
-                    b.Property<string>("AccountId")
+                    b.Property<string>("MembershipId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
-
-                    b.Property<long>("CatalogSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("ChatId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("Kind")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime>("OccurredAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("ReferenceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.HasKey("AccountId", "CatalogSequence");
-
-                    b.HasIndex("ChatId");
-
-                    b.HasIndex("AccountId", "ChatId");
-
-                    b.ToTable("SyncCatalogEntries", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncCatalogEntries_CatalogSequence_Positive", "\"CatalogSequence\" > 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncChatChangeEntity", b =>
-                {
-                    b.Property<string>("ChatId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<long>("ChangeSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<int>("Kind")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("MembershipEventKind")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime>("OccurredAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("ReferenceId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("SecondaryId")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)");
-
-                    b.HasKey("ChatId", "ChangeSequence");
-
-                    b.ToTable("SyncChatChanges", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncChatChanges_ChangeSequence_Positive", "\"ChangeSequence\" > 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncChatEntity", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<int>("Kind")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("Name")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.HasKey("Id");
-
-                    b.ToTable("SyncChats", (string)null);
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncChatSequenceCounterEntity", b =>
-                {
-                    b.Property<string>("ChatId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<long>("NextChangeSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("NextMessageSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("PrunedThroughChangeSequence")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("ChatId");
-
-                    b.ToTable("SyncChatSequenceCounters", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncChatSequenceCounters_NextChangeSequence_Positive", "\"NextChangeSequence\" > 0");
-
-                            t.HasCheckConstraint("CK_SyncChatSequenceCounters_NextMessageSequence_Positive", "\"NextMessageSequence\" > 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceRegistrationEntity", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ApprovedByDeviceRegistrationId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<bool>("IsFirstDevice")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("KeyId")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<byte[]>("PublicKeySpki")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<DateTime?>("RevokedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<int>("TrustState")
-                        .HasColumnType("integer");
-
-                    b.Property<long>("TrustVersion")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("Id");
-
-                    b.HasAlternateKey("AccountId", "Id")
-                        .HasName("AK_SyncDeviceRegistrations_AccountId_Id");
-
-                    b.HasIndex("AccountId")
-                        .IsUnique()
-                        .HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_FirstDevice")
-                        .HasFilter("\"IsFirstDevice\" = TRUE");
-
-                    b.HasIndex("AccountId", "ApprovedByDeviceRegistrationId")
-                        .HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_ApprovedByDeviceRegistrationId");
-
-                    b.ToTable("SyncDeviceRegistrations", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncDeviceRegistrations_RevokedAtUtc_RequiresRevokedState", "(\"TrustState\" = 2 AND \"RevokedAtUtc\" IS NOT NULL) OR (\"TrustState\" != 2 AND \"RevokedAtUtc\" IS NULL)");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceChallengeEntity", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("ConsumedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("DeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("KeyId")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("LocalInstanceId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<byte[]>("Nonce")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<int>("Purpose")
+                    b.Property<int>("LegacyMessageId")
                         .HasColumnType("integer");
 
-                    b.Property<byte[]>("PublicKeySpki")
-                        .IsRequired()
-                        .HasColumnType("bytea");
+                    b.Property<DateTime>("StoredAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("RefreshOperationId")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)");
+                    b.HasKey("MembershipId", "LocalInstanceId", "LegacyMessageId");
 
-                    b.Property<string>("SessionId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                    b.HasIndex("LegacyMessageId");
 
-                    b.HasKey("Id");
+                    b.HasIndex("LocalInstanceId");
 
-                    b.HasIndex("AccountId", "DeviceRegistrationId")
-                        .HasDatabaseName("IX_SyncDeviceChallenges_AccountId_DeviceRegistrationId");
-
-                    b.HasIndex("Id", "ConsumedAtUtc")
-                        .HasDatabaseName("IX_SyncDeviceChallenges_Id_ConsumedAtUtc");
-
-                    b.HasIndex("Nonce")
-                        .IsUnique()
-                        .HasDatabaseName("IX_SyncDeviceChallenges_Nonce");
-
-                    b.ToTable("SyncDeviceChallenges", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncDeviceChallenges_ConsumedNotBeforeCreated", "\"ConsumedAtUtc\" IS NULL OR \"ConsumedAtUtc\" >= \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncDeviceChallenges_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncDeviceChallenges_LocalInstanceMatchesPurpose", "(\"Purpose\" = 2 AND \"LocalInstanceId\" IS NULL) OR (\"Purpose\" != 2 AND \"LocalInstanceId\" IS NOT NULL)");
-
-                            t.HasCheckConstraint("CK_SyncDeviceChallenges_SessionBindingFieldsMatchPurpose", "(\"Purpose\" = 2 AND \"SessionId\" IS NOT NULL AND \"RefreshOperationId\" IS NOT NULL) OR (\"Purpose\" != 2 AND \"SessionId\" IS NULL AND \"RefreshOperationId\" IS NULL)");
-                        });
+                    b.ToTable("SyncArchiveDeviceDeliveries", (string)null);
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceSessionEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncAuthorKeyEntity", b =>
                 {
-                    b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
                     b.Property<string>("AccountId")
-                        .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<byte[]>("CurrentRefreshTokenHash")
-                        .HasColumnType("bytea");
-
-                    b.Property<string>("DeviceRegistrationId")
-                        .IsRequired()
+                    b.Property<string>("ChatId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<DateTime?>("EndedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("LastRotationAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("LastRotationOperationId")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)");
-
-                    b.Property<string>("LocalInstanceId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("RefreshTokenExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<long>("TrustVersionAtIssuance")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("Id");
-
-                    b.HasAlternateKey("AccountId", "Id")
-                        .HasName("AK_SyncDeviceSessions_AccountId_Id");
-
-                    b.HasIndex("AccountId", "DeviceRegistrationId")
-                        .HasDatabaseName("IX_SyncDeviceSessions_AccountId_DeviceRegistrationId");
-
-                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId")
-                        .HasDatabaseName("IX_SyncDeviceSessions_DeviceRegistrationId_LocalInstanceId");
-
-                    b.ToTable("SyncDeviceSessions", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncDeviceSessions_EndedNotBeforeCreated", "\"EndedAtUtc\" IS NULL OR \"EndedAtUtc\" >= \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncDeviceSessions_RefreshHashRequiresExpiry", "(\"CurrentRefreshTokenHash\" IS NULL) = (\"RefreshTokenExpiresAtUtc\" IS NULL)");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncRefreshTokenRotationEntity", b =>
-                {
-                    b.Property<string>("SessionId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("RefreshOperationId")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<byte[]>("NewRefreshTokenHash")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<byte[]>("OldRefreshTokenHash")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<string>("ProtectedReplayMasterKeyVersion")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<byte[]>("ProtectedReplayNonce")
-                        .HasColumnType("bytea");
-
-                    b.Property<byte[]>("ProtectedReplayPayload")
-                        .HasColumnType("bytea");
-
-                    b.Property<byte[]>("ProtectedReplayTag")
-                        .HasColumnType("bytea");
-
-                    b.Property<DateTime>("ReplayExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("SessionId", "RefreshOperationId");
-
-                    b.HasIndex("SessionId", "NewRefreshTokenHash")
-                        .HasDatabaseName("IX_SyncRefreshTokenRotations_SessionId_NewHash");
-
-                    b.HasIndex("SessionId", "OldRefreshTokenHash")
-                        .HasDatabaseName("IX_SyncRefreshTokenRotations_SessionId_OldHash");
-
-                    b.ToTable("SyncRefreshTokenRotations", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncRefreshTokenRotations_ReplayExpiresNotBeforeCreated", "\"ReplayExpiresAtUtc\" >= \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncRefreshTokenRotations_ReplayPayloadFieldsTogether", "(\"ProtectedReplayPayload\" IS NULL AND \"ProtectedReplayNonce\" IS NULL AND \"ProtectedReplayTag\" IS NULL AND \"ProtectedReplayMasterKeyVersion\" IS NULL) OR (\"ProtectedReplayPayload\" IS NOT NULL AND \"ProtectedReplayNonce\" IS NOT NULL AND \"ProtectedReplayTag\" IS NOT NULL AND \"ProtectedReplayMasterKeyVersion\" IS NOT NULL)");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceApprovalGrantEntity", b =>
-                {
-                    b.Property<string>("ChallengeId")
+                    b.Property<string>("AuthorKeyId")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ApprovingDeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ApprovingSessionId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("ConsumedAtUtc")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<string>("AuthorKeyVersion")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTime>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("PendingDeviceRegistrationId")
+                    b.Property<string>("RegisteredByDeviceRegistrationId")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<string>("PendingKeyId")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<string>("PendingLocalInstanceId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<byte[]>("PendingPublicKeySpki")
+                    b.Property<byte[]>("Spki")
                         .IsRequired()
                         .HasColumnType("bytea");
 
-                    b.Property<byte[]>("Signature")
-                        .IsRequired()
-                        .HasColumnType("bytea");
+                    b.HasKey("AccountId", "ChatId", "AuthorKeyId", "AuthorKeyVersion");
 
-                    b.HasKey("ChallengeId");
+                    b.HasIndex("AccountId", "RegisteredByDeviceRegistrationId");
 
-                    b.HasIndex("AccountId", "ApprovingDeviceRegistrationId");
+                    b.HasIndex("ChatId", "AccountId");
 
-                    b.HasIndex("AccountId", "PendingDeviceRegistrationId");
-
-                    b.HasIndex("ChallengeId", "ConsumedAtUtc")
-                        .HasDatabaseName("IX_SyncDeviceApprovalGrants_ChallengeId_ConsumedAtUtc");
-
-                    b.ToTable("SyncDeviceApprovalGrants", null, t =>
+                    b.ToTable("SyncAuthorKeys", null, t =>
                         {
-                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_ApproverIsNotRequester", "\"ApprovingDeviceRegistrationId\" <> \"PendingDeviceRegistrationId\"");
-
-                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_ConsumedNotBeforeCreated", "\"ConsumedAtUtc\" IS NULL OR \"ConsumedAtUtc\" >= \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_SignatureLength", "octet_length(\"Signature\") = 64");
+                            t.HasCheckConstraint("CK_SyncAuthorKeys_SpkiLength", "octet_length(\"Spki\") = 91");
                         });
                 });
 
@@ -829,6 +457,536 @@ namespace Database.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncCatalogEntryEntity", b =>
+                {
+                    b.Property<string>("AccountId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("CatalogSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ChatId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReferenceId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("AccountId", "CatalogSequence");
+
+                    b.HasIndex("ChatId");
+
+                    b.HasIndex("AccountId", "ChatId");
+
+                    b.ToTable("SyncCatalogEntries", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncCatalogEntries_CatalogSequence_Positive", "\"CatalogSequence\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncChatChangeEntity", b =>
+                {
+                    b.Property<string>("ChatId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("ChangeSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MembershipEventKind")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReferenceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("SecondaryId")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.HasKey("ChatId", "ChangeSequence");
+
+                    b.ToTable("SyncChatChanges", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncChatChanges_ChangeSequence_Positive", "\"ChangeSequence\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncChatEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("SyncChats", (string)null);
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncChatSequenceCounterEntity", b =>
+                {
+                    b.Property<string>("ChatId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("NextChangeSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("NextMessageSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("PrunedThroughChangeSequence")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("ChatId");
+
+                    b.ToTable("SyncChatSequenceCounters", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncChatSequenceCounters_NextChangeSequence_Positive", "\"NextChangeSequence\" > 0");
+
+                            t.HasCheckConstraint("CK_SyncChatSequenceCounters_NextMessageSequence_Positive", "\"NextMessageSequence\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncClockSampleEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ClientSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("LocalInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ServerReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ServerSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId", "DeviceRegistrationId");
+
+                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId");
+
+                    b.ToTable("SyncClockSamples", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncClockSamples_ServerOrder", "\"ServerSentAtUtc\" >= \"ServerReceivedAtUtc\"");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncCursorEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ChatId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Forward")
+                        .HasColumnType("boolean");
+
+                    b.Property<long>("FromSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("IsTerminal")
+                        .HasColumnType("boolean");
+
+                    b.Property<long?>("IssuedThroughSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("LocalInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("MembershipId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("NextCursorId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("RightsVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SnapshotId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("StreamKind")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Surface")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SyncSessionId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("UpperBoundSequence")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SyncSessionId", "ExpiresAtUtc")
+                        .HasDatabaseName("IX_SyncCursors_SyncSessionId_ExpiresAtUtc");
+
+                    b.ToTable("SyncCursors", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncCursors_ChatScope_Complete", "(\"ChatId\" IS NULL) = (\"MembershipId\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_SyncCursors_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncCursors_FromSequence_NonNegative", "\"FromSequence\" >= 0");
+
+                            t.HasCheckConstraint("CK_SyncCursors_IssuedThrough_WithinBound", "\"IssuedThroughSequence\" IS NULL OR \"IssuedThroughSequence\" <= \"UpperBoundSequence\"");
+
+                            t.HasCheckConstraint("CK_SyncCursors_StreamKind_Scope", "(\"StreamKind\" = 1) = (\"ChatId\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_SyncCursors_Terminal_HasNoNext", "NOT \"IsTerminal\" OR \"NextCursorId\" IS NULL");
+
+                            t.HasCheckConstraint("CK_SyncCursors_UpperBound_NonNegative", "\"UpperBoundSequence\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceApprovalGrantEntity", b =>
+                {
+                    b.Property<string>("ChallengeId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ApprovingDeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ApprovingSessionId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PendingDeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("PendingKeyId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("PendingLocalInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<byte[]>("PendingPublicKeySpki")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("Signature")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("ChallengeId");
+
+                    b.HasIndex("AccountId", "ApprovingDeviceRegistrationId")
+                        .HasDatabaseName("IX_SyncDeviceApprovalGrants_AccountId_ApprovingDeviceRegistrationId");
+
+                    b.HasIndex("AccountId", "PendingDeviceRegistrationId")
+                        .HasDatabaseName("IX_SyncDeviceApprovalGrants_AccountId_PendingDeviceRegistrationId");
+
+                    b.HasIndex("ChallengeId", "ConsumedAtUtc")
+                        .HasDatabaseName("IX_SyncDeviceApprovalGrants_ChallengeId_ConsumedAtUtc");
+
+                    b.ToTable("SyncDeviceApprovalGrants", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_ApproverIsNotRequester", "\"ApprovingDeviceRegistrationId\" <> \"PendingDeviceRegistrationId\"");
+
+                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_ConsumedNotBeforeCreated", "\"ConsumedAtUtc\" IS NULL OR \"ConsumedAtUtc\" >= \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncDeviceApprovalGrants_SignatureLength", "octet_length(\"Signature\") = 64");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceChallengeEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("KeyId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("LocalInstanceId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<byte[]>("Nonce")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("PublicKeySpki")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<int>("Purpose")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RefreshOperationId")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Nonce")
+                        .IsUnique()
+                        .HasDatabaseName("IX_SyncDeviceChallenges_Nonce");
+
+                    b.HasIndex("AccountId", "DeviceRegistrationId");
+
+                    b.HasIndex("Id", "ConsumedAtUtc")
+                        .HasDatabaseName("IX_SyncDeviceChallenges_Id_ConsumedAtUtc");
+
+                    b.ToTable("SyncDeviceChallenges", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncDeviceChallenges_ConsumedNotBeforeCreated", "\"ConsumedAtUtc\" IS NULL OR \"ConsumedAtUtc\" >= \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncDeviceChallenges_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncDeviceChallenges_LocalInstanceMatchesPurpose", "(\"Purpose\" = 2 AND \"LocalInstanceId\" IS NULL) OR (\"Purpose\" != 2 AND \"LocalInstanceId\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_SyncDeviceChallenges_SessionBindingFieldsMatchPurpose", "(\"Purpose\" = 2 AND \"SessionId\" IS NOT NULL AND \"RefreshOperationId\" IS NOT NULL) OR (\"Purpose\" != 2 AND \"SessionId\" IS NULL AND \"RefreshOperationId\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceRegistrationEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ApprovedByDeviceRegistrationId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsFirstDevice")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("KeyId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<byte[]>("PublicKeySpki")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("TrustState")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("TrustVersion")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasAlternateKey("AccountId", "Id")
+                        .HasName("AK_SyncDeviceRegistrations_AccountId_Id");
+
+                    b.HasIndex("AccountId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_FirstDevice")
+                        .HasFilter("\"IsFirstDevice\" = TRUE");
+
+                    b.HasIndex("AccountId", "ApprovedByDeviceRegistrationId")
+                        .HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_ApprovedByDeviceRegistrationId");
+
+                    b.ToTable("SyncDeviceRegistrations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncDeviceRegistrations_RevokedAtUtc_RequiresRevokedState", "(\"TrustState\" = 2 AND \"RevokedAtUtc\" IS NOT NULL) OR (\"TrustState\" != 2 AND \"RevokedAtUtc\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceSessionEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("CurrentRefreshTokenHash")
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("EndedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastRotationAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastRotationOperationId")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("LocalInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("RefreshTokenExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("TrustVersionAtIssuance")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasAlternateKey("AccountId", "Id")
+                        .HasName("AK_SyncDeviceSessions_AccountId_Id");
+
+                    b.HasIndex("AccountId", "DeviceRegistrationId");
+
+                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId");
+
+                    b.ToTable("SyncDeviceSessions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncDeviceSessions_EndedNotBeforeCreated", "\"EndedAtUtc\" IS NULL OR \"EndedAtUtc\" >= \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncDeviceSessions_RefreshHashRequiresExpiry", "(\"CurrentRefreshTokenHash\" IS NULL) = (\"RefreshTokenExpiresAtUtc\" IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncLegacyContextExclusionEntity", b =>
                 {
                     b.Property<string>("AccountId")
@@ -848,95 +1006,110 @@ namespace Database.Migrations
                     b.ToTable("SyncLegacyContextExclusions", (string)null);
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageDeviceStateEntity", b =>
                 {
-                    b.Property<string>("AccountId")
+                    b.Property<string>("LocalInstanceId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<long>("RecoveryVersion")
+                    b.Property<int>("LegacyMessageId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ChatId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("CiphertextStoredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("MembershipId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("ObservedSeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Version")
                         .HasColumnType("bigint");
 
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
+                    b.HasKey("LocalInstanceId", "LegacyMessageId");
 
-                    b.Property<string>("CreatedByDeviceRegistrationId")
+                    b.HasIndex("LegacyMessageId");
+
+                    b.HasIndex("AccountId", "DeviceRegistrationId")
+                        .HasDatabaseName("IX_SyncLegacyMsgDeviceStates_AccountId_DeviceRegistrationId");
+
+                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId")
+                        .HasDatabaseName("IX_SyncLegacyMsgDeviceStates_DeviceRegistrationId_InstanceId");
+
+                    b.HasIndex("ChatId", "AccountId", "MembershipId")
+                        .HasDatabaseName("IX_SyncLegacyMsgDeviceStates_ChatId_AccountId_MembershipId");
+
+                    b.ToTable("SyncLegacyMessageDeviceStates", (string)null);
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageRecipientStateEntity", b =>
+                {
+                    b.Property<string>("MembershipId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("LegacyMessageId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AccountId")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<string>("FormatVersion")
+                    b.Property<string>("ChatId")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
-                    b.Property<int>("Iterations")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("KdfAlgorithm")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<int>("KdfVersion")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("MasterKeyVersion")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
-
-                    b.Property<int>("MemoryKiB")
-                        .HasColumnType("integer");
-
-                    b.Property<byte[]>("Nonce")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<int>("Parallelism")
-                        .HasColumnType("integer");
-
-                    b.Property<byte[]>("ProtectedEnvelope")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<byte[]>("Salt")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<byte[]>("Tag")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<byte[]>("VerificationSpki")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<DateTime?>("ConfirmedAtUtc")
+                    b.Property<DateTime?>("ReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("AccountId", "RecoveryVersion");
+                    b.Property<DateTime?>("SeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
-                    b.HasIndex("AccountId", "ConfirmedAtUtc")
-                        .HasDatabaseName("IX_SyncRecoveryEnvelopes_AccountId_ConfirmedAtUtc");
+                    b.Property<DateTime?>("SeenClientReportedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
-                    b.HasIndex("AccountId", "CreatedByDeviceRegistrationId");
+                    b.Property<int?>("SeenReason")
+                        .HasColumnType("integer");
 
-                    b.ToTable("SyncRecoveryEnvelopes", null, t =>
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("MembershipId", "LegacyMessageId");
+
+                    b.HasIndex("LegacyMessageId");
+
+                    b.HasIndex("ChatId", "LegacyMessageId")
+                        .HasDatabaseName("IX_SyncLegacyMessageRecipientStates_ChatId_LegacyMessageId");
+
+                    b.HasIndex("ChatId", "AccountId", "MembershipId")
+                        .HasDatabaseName("IX_SyncLegacyMsgRecipientStates_ChatId_AccountId_MembershipId");
+
+                    b.ToTable("SyncLegacyMessageRecipientStates", null, t =>
                         {
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_ConfirmedNotBeforeCreated", "\"ConfirmedAtUtc\" IS NULL OR \"ConfirmedAtUtc\" >= \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_KdfVersion", "\"KdfVersion\" = 19");
-
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_NonceLength", "octet_length(\"Nonce\") = 12");
-
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_RecoveryVersionPositive", "\"RecoveryVersion\" >= 1");
-
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_ResourceBounds", "\"MemoryKiB\" BETWEEN 8192 AND 1048576 AND \"Iterations\" BETWEEN 1 AND 10 AND \"Parallelism\" BETWEEN 1 AND 4");
-
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_SaltLength", "octet_length(\"Salt\") = 16");
-
-                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_TagLength", "octet_length(\"Tag\") = 16");
+                            t.HasCheckConstraint("CK_SyncLegacyMessageRecipientStates_SeenPair", "(\"SeenAtUtc\" IS NULL) = (\"SeenReason\" IS NULL)");
                         });
                 });
 
@@ -1100,598 +1273,6 @@ namespace Database.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncMembershipSharedHistoryWindowEntity", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
-
-                    b.Property<DateTime>("FromUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<long>("GrantedAtChangeSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<DateTime>("GrantedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("MembershipId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("SelectedPeriod")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime>("ThroughUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("MembershipId", "FromUtc")
-                        .IsUnique();
-
-                    b.ToTable("SyncMembershipSharedHistoryWindows", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncMembershipSharedHistoryWindows_GrantedAtChangeSequence_Positive", "\"GrantedAtChangeSequence\" > 0");
-
-                            t.HasCheckConstraint("CK_SyncMembershipSharedHistoryWindows_Range_Valid", "\"ThroughUtc\" >= \"FromUtc\"");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncArchiveDeviceDeliveryEntity", b =>
-                {
-                    b.Property<string>("MembershipId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("LegacyMessageId")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime>("StoredAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("MembershipId", "LocalInstanceId", "LegacyMessageId");
-
-                    b.HasIndex("LegacyMessageId");
-
-                    b.HasIndex("LocalInstanceId");
-
-                    b.ToTable("SyncArchiveDeviceDeliveries", (string)null);
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncPersonalBlockEntity", b =>
-                {
-                    b.Property<int>("BlockerUserId")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("SubjectUserId")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("LiftedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("BlockerUserId", "SubjectUserId");
-
-                    b.HasIndex("SubjectUserId", "BlockerUserId");
-
-                    b.ToTable("SyncPersonalBlocks", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncPersonalBlocks_NotSelf", "\"BlockerUserId\" <> \"SubjectUserId\"");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageRecipientStateEntity", b =>
-                {
-                    b.Property<string>("MembershipId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("LegacyMessageId")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ChatId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("ReceivedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("SeenAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("SeenClientReportedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<int?>("SeenReason")
-                        .HasColumnType("integer");
-
-                    b.Property<long>("Version")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("MembershipId", "LegacyMessageId");
-
-                    b.HasIndex("LegacyMessageId");
-
-                    b.HasIndex("ChatId", "LegacyMessageId")
-                        .HasDatabaseName("IX_SyncLegacyMessageRecipientStates_ChatId_LegacyMessageId");
-
-                    b.HasIndex("ChatId", "AccountId", "MembershipId")
-                        .HasDatabaseName("IX_SyncLegacyMsgRecipientStates_ChatId_AccountId_MembershipId");
-
-                    b.ToTable("SyncLegacyMessageRecipientStates", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncLegacyMessageRecipientStates_SeenPair", "(\"SeenAtUtc\" IS NULL) = (\"SeenReason\" IS NULL)");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageDeviceStateEntity", b =>
-                {
-                    b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("LegacyMessageId")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ChatId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("CiphertextStoredAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("DeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("MembershipId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("ObservedSeenAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("ReceivedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<long>("Version")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("LocalInstanceId", "LegacyMessageId");
-
-                    b.HasIndex("LegacyMessageId");
-
-                    b.HasIndex("AccountId", "DeviceRegistrationId")
-                        .HasDatabaseName("IX_SyncLegacyMsgDeviceStates_AccountId_DeviceRegistrationId");
-
-                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId")
-                        .HasDatabaseName("IX_SyncLegacyMsgDeviceStates_DeviceRegistrationId_InstanceId");
-
-                    b.HasIndex("ChatId", "AccountId", "MembershipId")
-                        .HasDatabaseName("IX_SyncLegacyMsgDeviceStates_ChatId_AccountId_MembershipId");
-
-                    b.ToTable("SyncLegacyMessageDeviceStates", (string)null);
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncAuthorKeyEntity", b =>
-                {
-                    b.Property<string>("AccountId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ChatId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("AuthorKeyId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<string>("AuthorKeyVersion")
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("RegisteredByDeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<byte[]>("Spki")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.HasKey("AccountId", "ChatId", "AuthorKeyId", "AuthorKeyVersion");
-
-                    b.HasIndex("ChatId", "AccountId");
-
-                    b.HasIndex("AccountId", "RegisteredByDeviceRegistrationId");
-
-                    b.ToTable("SyncAuthorKeys", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncAuthorKeys_SpkiLength", "octet_length(\"Spki\") = 91");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncSessionEntity", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("BoundaryCount")
-                        .HasColumnType("integer");
-
-                    b.Property<long?>("CatalogAcknowledgedSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("CatalogThroughSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<long?>("CatalogUploadedSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("ConnectionId")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("DeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("DeviceSessionId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime?>("EndedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("LocalInstanceId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("Mode")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime?>("ResumeCompletedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<long>("RightsVersion")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("SnapshotId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("AccountId", "DeviceRegistrationId")
-                        .HasDatabaseName("IX_SyncSessions_AccountId_DeviceRegistrationId");
-
-                    b.HasIndex("AccountId", "DeviceSessionId")
-                        .HasDatabaseName("IX_SyncSessions_AccountId_DeviceSessionId");
-
-                    b.HasIndex("AccountId", "LocalInstanceId", "CreatedAtUtc")
-                        .HasDatabaseName("IX_SyncSessions_AccountId_LocalInstanceId_CreatedAtUtc");
-
-                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId")
-                        .HasDatabaseName("IX_SyncSessions_DeviceRegistrationId_LocalInstanceId");
-
-                    b.HasIndex("DeviceSessionId", "ConnectionId")
-                        .HasDatabaseName("IX_SyncSessions_DeviceSessionId_ConnectionId");
-
-                    b.ToTable("SyncSessions", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncSessions_BoundaryCount_NonNegative", "\"BoundaryCount\" >= 0");
-
-                            t.HasCheckConstraint("CK_SyncSessions_CatalogAcknowledged_WithinBoundary", "\"CatalogAcknowledgedSequence\" IS NULL OR \"CatalogAcknowledgedSequence\" <= \"CatalogThroughSequence\"");
-
-                            t.HasCheckConstraint("CK_SyncSessions_CatalogThroughSequence_NonNegative", "\"CatalogThroughSequence\" >= 0");
-
-                            t.HasCheckConstraint("CK_SyncSessions_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncSessions_RightsVersion_NonNegative", "\"RightsVersion\" >= 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncSessionBoundaryEntity", b =>
-                {
-                    b.Property<string>("SyncSessionId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("Ordinal")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime?>("AcknowledgedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<long?>("AcknowledgedSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("ChatId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<bool>("IsFrozen")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("MembershipId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int?>("PriorityRank")
-                        .HasColumnType("integer");
-
-                    b.Property<long>("RightsVersion")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("ThroughChangeSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<long?>("UploadedSequence")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("SyncSessionId", "Ordinal");
-
-                    b.HasIndex("ChatId")
-                        .HasDatabaseName("IX_SyncSessionBoundaries_ChatId");
-
-                    b.HasIndex("ChatId", "MembershipId")
-                        .HasDatabaseName("IX_SyncSessionBoundaries_ChatId_MembershipId");
-
-                    b.HasIndex("SyncSessionId", "ChatId", "MembershipId")
-                        .IsUnique()
-                        .HasDatabaseName("IX_SyncSessionBoundaries_SyncSessionId_ChatId_MembershipId");
-
-                    b.ToTable("SyncSessionBoundaries", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncSessionBoundaries_AcknowledgedTime", "(\"AcknowledgedSequence\" IS NULL) = (\"AcknowledgedAtUtc\" IS NULL)");
-
-                            t.HasCheckConstraint("CK_SyncSessionBoundaries_Acknowledged_WithinBoundary", "\"AcknowledgedSequence\" IS NULL OR \"AcknowledgedSequence\" <= \"ThroughChangeSequence\"");
-
-                            t.HasCheckConstraint("CK_SyncSessionBoundaries_Ordinal_NonNegative", "\"Ordinal\" >= 0");
-
-                            t.HasCheckConstraint("CK_SyncSessionBoundaries_PriorityRank_Range", "\"PriorityRank\" IS NULL OR (\"PriorityRank\" >= 1 AND \"PriorityRank\" <= 10)");
-
-                            t.HasCheckConstraint("CK_SyncSessionBoundaries_Through_NonNegative", "\"ThroughChangeSequence\" >= 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncCursorEntity", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ChatId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("DeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<bool>("Forward")
-                        .HasColumnType("boolean");
-
-                    b.Property<long>("FromSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<bool>("IsTerminal")
-                        .HasColumnType("boolean");
-
-                    b.Property<long?>("IssuedThroughSequence")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("LocalInstanceId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("MembershipId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("NextCursorId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<long>("RightsVersion")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("SnapshotId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int>("StreamKind")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("Surface")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("SyncSessionId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<long>("UpperBoundSequence")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("SyncSessionId", "ExpiresAtUtc")
-                        .HasDatabaseName("IX_SyncCursors_SyncSessionId_ExpiresAtUtc");
-
-                    b.ToTable("SyncCursors", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncCursors_ChatScope_Complete", "(\"ChatId\" IS NULL) = (\"MembershipId\" IS NULL)");
-
-                            t.HasCheckConstraint("CK_SyncCursors_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
-
-                            t.HasCheckConstraint("CK_SyncCursors_FromSequence_NonNegative", "\"FromSequence\" >= 0");
-
-                            t.HasCheckConstraint("CK_SyncCursors_IssuedThrough_WithinBound", "\"IssuedThroughSequence\" IS NULL OR \"IssuedThroughSequence\" <= \"UpperBoundSequence\"");
-
-                            t.HasCheckConstraint("CK_SyncCursors_StreamKind_Scope", "(\"StreamKind\" = 1) = (\"ChatId\" IS NOT NULL)");
-
-                            t.HasCheckConstraint("CK_SyncCursors_Terminal_HasNoNext", "NOT \"IsTerminal\" OR \"NextCursorId\" IS NULL");
-
-                            t.HasCheckConstraint("CK_SyncCursors_UpperBound_NonNegative", "\"UpperBoundSequence\" >= 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncPositionExchangeEntity", b =>
-                {
-                    b.Property<string>("SyncSessionId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ExchangeId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<int>("BatchIndex")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("ConnectionId")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<bool>("Final")
-                        .HasColumnType("boolean");
-
-                    b.Property<int>("Kind")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("RequestDigest")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("ResultJson")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<long>("RightsVersion")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("SyncSessionId", "ExchangeId", "BatchIndex");
-
-                    b.ToTable("SyncPositionExchanges", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncPositionExchanges_BatchIndex_NonNegative", "\"BatchIndex\" >= 0");
-                        });
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncClockSampleEntity", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("AccountId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("ClientSentAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("ConnectionId")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("DeviceRegistrationId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("LocalInstanceId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTime>("ServerReceivedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime>("ServerSentAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("AccountId", "DeviceRegistrationId");
-
-                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId");
-
-                    b.ToTable("SyncClockSamples", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_SyncClockSamples_ServerOrder", "\"ServerSentAtUtc\" >= \"ServerReceivedAtUtc\"");
-                        });
-                });
-
             modelBuilder.Entity("Database.Entities.Sync.SyncMembershipMessageStatusSnapshotEntity", b =>
                 {
                     b.Property<string>("MembershipId")
@@ -1786,6 +1367,47 @@ namespace Database.Migrations
                     b.HasIndex("ChatId", "ParticipantMembershipIdAtSnapshot");
 
                     b.ToTable("SyncMembershipMetadataSnapshotMembers", (string)null);
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncMembershipSharedHistoryWindowEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("FromUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("GrantedAtChangeSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("GrantedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MembershipId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("SelectedPeriod")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ThroughUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MembershipId", "FromUtc")
+                        .IsUnique();
+
+                    b.ToTable("SyncMembershipSharedHistoryWindows", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncMembershipSharedHistoryWindows_GrantedAtChangeSequence_Positive", "\"GrantedAtChangeSequence\" > 0");
+
+                            t.HasCheckConstraint("CK_SyncMembershipSharedHistoryWindows_Range_Valid", "\"ThroughUtc\" >= \"FromUtc\"");
+                        });
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncMessageDeviceStateEntity", b =>
@@ -1969,7 +1591,8 @@ namespace Database.Migrations
                     b.HasKey("MessageId");
 
                     b.HasIndex("ChatId", "MessageId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasDatabaseName("IX_SyncMessageKeys_ChatId_MessageId");
 
                     b.ToTable("SyncMessageKeys", (string)null);
                 });
@@ -2009,11 +1632,11 @@ namespace Database.Migrations
                     b.Property<int?>("SeenReason")
                         .HasColumnType("integer");
 
-                    b.Property<long?>("SeenScopeSequence")
-                        .HasColumnType("bigint");
-
                     b.Property<bool?>("SeenScopeNeverCounted")
                         .HasColumnType("boolean");
+
+                    b.Property<long?>("SeenScopeSequence")
+                        .HasColumnType("bigint");
 
                     b.Property<long>("Version")
                         .HasColumnType("bigint");
@@ -2145,6 +1768,382 @@ namespace Database.Migrations
                     b.ToTable("SyncOutbox", (string)null);
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncPersonalBlockEntity", b =>
+                {
+                    b.Property<int>("BlockerUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SubjectUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LiftedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("BlockerUserId", "SubjectUserId");
+
+                    b.HasIndex("SubjectUserId", "BlockerUserId");
+
+                    b.ToTable("SyncPersonalBlocks", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncPersonalBlocks_NotSelf", "\"BlockerUserId\" <> \"SubjectUserId\"");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncPositionExchangeEntity", b =>
+                {
+                    b.Property<string>("SyncSessionId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ExchangeId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<int>("BatchIndex")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Final")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RequestDigest")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ResultJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("RightsVersion")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("SyncSessionId", "ExchangeId", "BatchIndex");
+
+                    b.ToTable("SyncPositionExchanges", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncPositionExchanges_BatchIndex_NonNegative", "\"BatchIndex\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", b =>
+                {
+                    b.Property<string>("AccountId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("RecoveryVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedByDeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("FormatVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("Iterations")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("KdfAlgorithm")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<int>("KdfVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MasterKeyVersion")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<int>("MemoryKiB")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Nonce")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<int>("Parallelism")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("ProtectedEnvelope")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("Salt")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("Tag")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("VerificationSpki")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("AccountId", "RecoveryVersion");
+
+                    b.HasIndex("AccountId", "ConfirmedAtUtc")
+                        .HasDatabaseName("IX_SyncRecoveryEnvelopes_AccountId_ConfirmedAtUtc");
+
+                    b.HasIndex("AccountId", "CreatedByDeviceRegistrationId")
+                        .HasDatabaseName("IX_SyncRecoveryEnvelopes_AccountId_CreatedByDeviceRegistrationId");
+
+                    b.ToTable("SyncRecoveryEnvelopes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_ConfirmedNotBeforeCreated", "\"ConfirmedAtUtc\" IS NULL OR \"ConfirmedAtUtc\" >= \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_KdfVersion", "\"KdfVersion\" = 19");
+
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_NonceLength", "octet_length(\"Nonce\") = 12");
+
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_RecoveryVersionPositive", "\"RecoveryVersion\" >= 1");
+
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_ResourceBounds", "\"MemoryKiB\" BETWEEN 8192 AND 1048576 AND \"Iterations\" BETWEEN 1 AND 10 AND \"Parallelism\" BETWEEN 1 AND 4");
+
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_SaltLength", "octet_length(\"Salt\") = 16");
+
+                            t.HasCheckConstraint("CK_SyncRecoveryEnvelopes_TagLength", "octet_length(\"Tag\") = 16");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncRefreshTokenRotationEntity", b =>
+                {
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("RefreshOperationId")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("NewRefreshTokenHash")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("OldRefreshTokenHash")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("ProtectedReplayMasterKeyVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<byte[]>("ProtectedReplayNonce")
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("ProtectedReplayPayload")
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("ProtectedReplayTag")
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime>("ReplayExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("SessionId", "RefreshOperationId");
+
+                    b.HasIndex("SessionId", "NewRefreshTokenHash")
+                        .HasDatabaseName("IX_SyncRefreshTokenRotations_SessionId_NewHash");
+
+                    b.HasIndex("SessionId", "OldRefreshTokenHash")
+                        .HasDatabaseName("IX_SyncRefreshTokenRotations_SessionId_OldHash");
+
+                    b.ToTable("SyncRefreshTokenRotations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncRefreshTokenRotations_ReplayExpiresNotBeforeCreated", "\"ReplayExpiresAtUtc\" >= \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncRefreshTokenRotations_ReplayPayloadFieldsTogether", "(\"ProtectedReplayPayload\" IS NULL AND \"ProtectedReplayNonce\" IS NULL AND \"ProtectedReplayTag\" IS NULL AND \"ProtectedReplayMasterKeyVersion\" IS NULL) OR (\"ProtectedReplayPayload\" IS NOT NULL AND \"ProtectedReplayNonce\" IS NOT NULL AND \"ProtectedReplayTag\" IS NOT NULL AND \"ProtectedReplayMasterKeyVersion\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncSessionBoundaryEntity", b =>
+                {
+                    b.Property<string>("SyncSessionId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("Ordinal")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("AcknowledgedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("AcknowledgedSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ChatId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("IsFrozen")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MembershipId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int?>("PriorityRank")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("RightsVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("ThroughChangeSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("UploadedSequence")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("SyncSessionId", "Ordinal");
+
+                    b.HasIndex("ChatId")
+                        .HasDatabaseName("IX_SyncSessionBoundaries_ChatId");
+
+                    b.HasIndex("ChatId", "MembershipId");
+
+                    b.HasIndex("SyncSessionId", "ChatId", "MembershipId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_SyncSessionBoundaries_SyncSessionId_ChatId_MembershipId");
+
+                    b.ToTable("SyncSessionBoundaries", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncSessionBoundaries_AcknowledgedTime", "(\"AcknowledgedSequence\" IS NULL) = (\"AcknowledgedAtUtc\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_SyncSessionBoundaries_Acknowledged_WithinBoundary", "\"AcknowledgedSequence\" IS NULL OR \"AcknowledgedSequence\" <= \"ThroughChangeSequence\"");
+
+                            t.HasCheckConstraint("CK_SyncSessionBoundaries_Ordinal_NonNegative", "\"Ordinal\" >= 0");
+
+                            t.HasCheckConstraint("CK_SyncSessionBoundaries_PriorityRank_Range", "\"PriorityRank\" IS NULL OR (\"PriorityRank\" >= 1 AND \"PriorityRank\" <= 10)");
+
+                            t.HasCheckConstraint("CK_SyncSessionBoundaries_Through_NonNegative", "\"ThroughChangeSequence\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncSessionEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AccountId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("BoundaryCount")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("CatalogAcknowledgedSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("CatalogThroughSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("CatalogUploadedSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceRegistrationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("DeviceSessionId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("EndedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LocalInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("Mode")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ResumeCompletedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("RightsVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SnapshotId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId", "DeviceRegistrationId");
+
+                    b.HasIndex("AccountId", "DeviceSessionId");
+
+                    b.HasIndex("DeviceRegistrationId", "LocalInstanceId");
+
+                    b.HasIndex("DeviceSessionId", "ConnectionId")
+                        .HasDatabaseName("IX_SyncSessions_DeviceSessionId_ConnectionId");
+
+                    b.HasIndex("AccountId", "LocalInstanceId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_SyncSessions_AccountId_LocalInstanceId_CreatedAtUtc");
+
+                    b.ToTable("SyncSessions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncSessions_BoundaryCount_NonNegative", "\"BoundaryCount\" >= 0");
+
+                            t.HasCheckConstraint("CK_SyncSessions_CatalogAcknowledged_WithinBoundary", "\"CatalogAcknowledgedSequence\" IS NULL OR \"CatalogAcknowledgedSequence\" <= \"CatalogThroughSequence\"");
+
+                            t.HasCheckConstraint("CK_SyncSessions_CatalogThroughSequence_NonNegative", "\"CatalogThroughSequence\" >= 0");
+
+                            t.HasCheckConstraint("CK_SyncSessions_ExpiresAfterCreated", "\"ExpiresAtUtc\" > \"CreatedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_SyncSessions_RightsVersion_NonNegative", "\"RightsVersion\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncUnreadStateEntity", b =>
                 {
                     b.Property<string>("MembershipId")
@@ -2168,19 +2167,19 @@ namespace Database.Migrations
                     b.Property<DateTime?>("LatestUnreadCreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("LatestUnreadMessageId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
                     b.Property<int?>("LatestUnreadLegacyMessageId")
                         .HasColumnType("integer");
 
-                    b.Property<string>("OldestUnreadMessageId")
+                    b.Property<string>("LatestUnreadMessageId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
                     b.Property<int?>("OldestUnreadLegacyMessageId")
                         .HasColumnType("integer");
+
+                    b.Property<string>("OldestUnreadMessageId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<long>("Version")
                         .HasColumnType("bigint");
@@ -2383,6 +2382,85 @@ namespace Database.Migrations
                     b.Navigation("Account");
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncAccountEntity", b =>
+                {
+                    b.HasOne("Database.Entities.UserEntity", "LegacyUser")
+                        .WithMany()
+                        .HasForeignKey("LegacyUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncAccounts_LegacyUserId_Users_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", null)
+                        .WithMany()
+                        .HasForeignKey("PreviousAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_SyncAccounts_PreviousAccountId_SyncAccounts_Id");
+
+                    b.Navigation("LegacyUser");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncArchiveDeviceDeliveryEntity", b =>
+                {
+                    b.HasOne("Database.Entities.MessageEntity", "Message")
+                        .WithMany()
+                        .HasForeignKey("LegacyMessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncArchiveDeviceDeliveries_LegacyMessageId_Messages_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
+                        .WithMany()
+                        .HasForeignKey("LocalInstanceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncArchiveDeviceDeliveries_LocalInstanceId_SyncLocalInstances_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
+                        .WithMany("ArchiveDeviceDeliveries")
+                        .HasForeignKey("MembershipId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncArchiveDeviceDeliveries_MembershipId_SyncMemberships_Id");
+
+                    b.Navigation("LocalInstance");
+
+                    b.Navigation("Membership");
+
+                    b.Navigation("Message");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncAuthorKeyEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncAuthorKeys_AccountId_SyncAccounts_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncChatEntity", "Chat")
+                        .WithMany()
+                        .HasForeignKey("ChatId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncAuthorKeys_ChatId_SyncChats_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "RegisteredByDeviceRegistration")
+                        .WithMany()
+                        .HasForeignKey("AccountId", "RegisteredByDeviceRegistrationId")
+                        .HasPrincipalKey("AccountId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncAuthorKeys_AccountId_RegisteredBy_SyncDeviceRegs");
+
+                    b.Navigation("Account");
+
+                    b.Navigation("Chat");
+
+                    b.Navigation("RegisteredByDeviceRegistration");
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncAuthorKeyEscrowEntity", b =>
                 {
                     b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
@@ -2392,13 +2470,6 @@ namespace Database.Migrations
                         .IsRequired()
                         .HasConstraintName("FK_SyncAuthorKeyEscrows_AccountId_SyncAccounts_Id");
 
-                    b.HasOne("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", null)
-                        .WithMany()
-                        .HasForeignKey("AccountId", "RecoveryVersion")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncAuthorKeyEscrows_AccountId_RecoveryVersion_SyncRecoveryEnvelopes");
-
                     b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", null)
                         .WithMany()
                         .HasForeignKey("AccountId", "CreatedByDeviceRegistrationId")
@@ -2406,6 +2477,13 @@ namespace Database.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_SyncAuthorKeyEscrows_AccountId_CreatedBy_SyncDeviceRegistrations");
+
+                    b.HasOne("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId", "RecoveryVersion")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncAuthorKeyEscrows_AccountId_RecoveryVersion_SyncRecoveryEnvelopes");
 
                     b.Navigation("Account");
                 });
@@ -2437,43 +2515,6 @@ namespace Database.Migrations
                     b.Navigation("Account");
 
                     b.Navigation("Grant");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyContextExclusionEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
-                        .WithMany()
-                        .HasForeignKey("AccountId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyContextExclusions_AccountId_SyncAccounts_Id");
-
-                    b.HasOne("Database.Entities.ChatEntity", null)
-                        .WithMany()
-                        .HasForeignKey("LegacyChatId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyContextExclusions_LegacyChatId_Chats_Id");
-
-                    b.Navigation("Account");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncAccountEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", null)
-                        .WithMany()
-                        .HasForeignKey("PreviousAccountId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncAccounts_PreviousAccountId_SyncAccounts_Id");
-
-                    b.HasOne("Database.Entities.UserEntity", "LegacyUser")
-                        .WithMany()
-                        .HasForeignKey("LegacyUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncAccounts_LegacyUserId_Users_Id");
-
-                    b.Navigation("LegacyUser");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncCatalogEntryEntity", b =>
@@ -2521,25 +2562,39 @@ namespace Database.Migrations
                     b.Navigation("Chat");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceRegistrationEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncClockSampleEntity", b =>
                 {
-                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
-                        .WithMany("Devices")
-                        .HasForeignKey("AccountId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncDeviceRegistrations_AccountId_SyncAccounts_Id");
-
-                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "ApprovedByDevice")
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "DeviceRegistration")
                         .WithMany()
-                        .HasForeignKey("AccountId", "ApprovedByDeviceRegistrationId")
+                        .HasForeignKey("AccountId", "DeviceRegistrationId")
                         .HasPrincipalKey("AccountId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncDeviceRegistrations_AccountId_ApprovedBy_SyncDeviceRegistrations");
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncClockSamples_Account_Device");
 
-                    b.Navigation("Account");
+                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
+                        .WithMany()
+                        .HasForeignKey("DeviceRegistrationId", "LocalInstanceId")
+                        .HasPrincipalKey("DeviceRegistrationId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncClockSamples_Device_Instance");
 
-                    b.Navigation("ApprovedByDevice");
+                    b.Navigation("DeviceRegistration");
+
+                    b.Navigation("LocalInstance");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncCursorEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SyncSessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncCursors_SyncSessionId_SyncSessions_Id");
+
+                    b.Navigation("Session");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncDeviceApprovalGrantEntity", b =>
@@ -2550,6 +2605,13 @@ namespace Database.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_SyncDeviceApprovalGrants_AccountId_SyncAccounts_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncDeviceChallengeEntity", "Challenge")
+                        .WithOne()
+                        .HasForeignKey("Database.Entities.Sync.SyncDeviceApprovalGrantEntity", "ChallengeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncDeviceApprovalGrants_ChallengeId_SyncDeviceChallenges_Id");
 
                     b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", null)
                         .WithMany()
@@ -2567,36 +2629,9 @@ namespace Database.Migrations
                         .IsRequired()
                         .HasConstraintName("FK_SyncDeviceApprovalGrants_AccountId_Pending_SyncDeviceRegistrations");
 
-                    b.HasOne("Database.Entities.Sync.SyncDeviceChallengeEntity", "Challenge")
-                        .WithOne()
-                        .HasForeignKey("Database.Entities.Sync.SyncDeviceApprovalGrantEntity", "ChallengeId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncDeviceApprovalGrants_ChallengeId_SyncDeviceChallenges_Id");
-
                     b.Navigation("Account");
 
                     b.Navigation("Challenge");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
-                        .WithMany()
-                        .HasForeignKey("AccountId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncRecoveryEnvelopes_AccountId_SyncAccounts_Id");
-
-                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", null)
-                        .WithMany()
-                        .HasForeignKey("AccountId", "CreatedByDeviceRegistrationId")
-                        .HasPrincipalKey("AccountId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncRecoveryEnvelopes_AccountId_CreatedBy_SyncDeviceRegistrations");
-
-                    b.Navigation("Account");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncDeviceChallengeEntity", b =>
@@ -2619,6 +2654,27 @@ namespace Database.Migrations
                     b.Navigation("Account");
 
                     b.Navigation("DeviceRegistration");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncDeviceRegistrationEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
+                        .WithMany("Devices")
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncDeviceRegistrations_AccountId_SyncAccounts_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "ApprovedByDevice")
+                        .WithMany()
+                        .HasForeignKey("AccountId", "ApprovedByDeviceRegistrationId")
+                        .HasPrincipalKey("AccountId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_SyncDeviceRegistrations_AccountId_ApprovedBy_SyncDeviceRegistrations");
+
+                    b.Navigation("Account");
+
+                    b.Navigation("ApprovedByDevice");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncDeviceSessionEntity", b =>
@@ -2653,16 +2709,85 @@ namespace Database.Migrations
                     b.Navigation("LocalInstance");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncRefreshTokenRotationEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyContextExclusionEntity", b =>
                 {
-                    b.HasOne("Database.Entities.Sync.SyncDeviceSessionEntity", "Session")
-                        .WithMany("Rotations")
-                        .HasForeignKey("SessionId")
+                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyContextExclusions_AccountId_SyncAccounts_Id");
+
+                    b.HasOne("Database.Entities.ChatEntity", null)
+                        .WithMany()
+                        .HasForeignKey("LegacyChatId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyContextExclusions_LegacyChatId_Chats_Id");
+
+                    b.Navigation("Account");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageDeviceStateEntity", b =>
+                {
+                    b.HasOne("Database.Entities.MessageEntity", "Message")
+                        .WithMany()
+                        .HasForeignKey("LegacyMessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_LegacyMessageId_Messages_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId", "DeviceRegistrationId")
+                        .HasPrincipalKey("AccountId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncRefreshTokenRotations_SessionId_SyncDeviceSessions_Id");
+                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_AccountId_DeviceRegistrationId");
 
-                    b.Navigation("Session");
+                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
+                        .WithMany()
+                        .HasForeignKey("DeviceRegistrationId", "LocalInstanceId")
+                        .HasPrincipalKey("DeviceRegistrationId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_DeviceRegistrationId_InstanceId");
+
+                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
+                        .WithMany()
+                        .HasForeignKey("ChatId", "AccountId", "MembershipId")
+                        .HasPrincipalKey("ChatId", "AccountId", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_ChatId_AccountId_MembershipId");
+
+                    b.Navigation("LocalInstance");
+
+                    b.Navigation("Membership");
+
+                    b.Navigation("Message");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageRecipientStateEntity", b =>
+                {
+                    b.HasOne("Database.Entities.MessageEntity", "Message")
+                        .WithMany()
+                        .HasForeignKey("LegacyMessageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyMsgRecipientStates_LegacyMessageId_Messages_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
+                        .WithMany()
+                        .HasForeignKey("ChatId", "AccountId", "MembershipId")
+                        .HasPrincipalKey("ChatId", "AccountId", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncLegacyMsgRecipientStates_ChatId_AccountId_MembershipId");
+
+                    b.Navigation("Membership");
+
+                    b.Navigation("Message");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncLocalInstanceEntity", b =>
@@ -2686,6 +2811,12 @@ namespace Database.Migrations
                         .IsRequired()
                         .HasConstraintName("FK_SyncMemberships_AccountId_SyncAccounts_Id");
 
+                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "AddedByAccount")
+                        .WithMany()
+                        .HasForeignKey("AddedByAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_SyncMemberships_AddedByAccountId_SyncAccounts_Id");
+
                     b.HasOne("Database.Entities.Sync.SyncChatEntity", "Chat")
                         .WithMany("Memberships")
                         .HasForeignKey("ChatId")
@@ -2698,12 +2829,6 @@ namespace Database.Migrations
                         .HasForeignKey("EndedByAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("FK_SyncMemberships_EndedByAccountId_SyncAccounts_Id");
-
-                    b.HasOne("Database.Entities.Sync.SyncAccountEntity", "AddedByAccount")
-                        .WithMany()
-                        .HasForeignKey("AddedByAccountId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncMemberships_AddedByAccountId_SyncAccounts_Id");
 
                     b.Navigation("Account");
 
@@ -2754,48 +2879,6 @@ namespace Database.Migrations
                     b.Navigation("Message");
 
                     b.Navigation("RecipientUser");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncMembershipSharedHistoryWindowEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
-                        .WithMany("SharedHistoryWindows")
-                        .HasForeignKey("MembershipId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncMembershipSharedHistoryWindows_MembershipId_SyncMemberships_Id");
-
-                    b.Navigation("Membership");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncArchiveDeviceDeliveryEntity", b =>
-                {
-                    b.HasOne("Database.Entities.MessageEntity", "Message")
-                        .WithMany()
-                        .HasForeignKey("LegacyMessageId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncArchiveDeviceDeliveries_LegacyMessageId_Messages_Id");
-
-                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
-                        .WithMany()
-                        .HasForeignKey("LocalInstanceId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncArchiveDeviceDeliveries_LocalInstanceId_SyncLocalInstances_Id");
-
-                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
-                        .WithMany("ArchiveDeviceDeliveries")
-                        .HasForeignKey("MembershipId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncArchiveDeviceDeliveries_MembershipId_SyncMemberships_Id");
-
-                    b.Navigation("LocalInstance");
-
-                    b.Navigation("Membership");
-
-                    b.Navigation("Message");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncMembershipMessageStatusSnapshotEntity", b =>
@@ -2878,6 +2961,18 @@ namespace Database.Migrations
                     b.Navigation("ParticipantAccount");
 
                     b.Navigation("ParticipantMembership");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncMembershipSharedHistoryWindowEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
+                        .WithMany("SharedHistoryWindows")
+                        .HasForeignKey("MembershipId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncMembershipSharedHistoryWindows_MembershipId_SyncMemberships_Id");
+
+                    b.Navigation("Membership");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncMessageDeviceStateEntity", b =>
@@ -3052,90 +3147,6 @@ namespace Database.Migrations
                     b.Navigation("Message");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncUnreadStateEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
-                        .WithOne("Unread")
-                        .HasForeignKey("Database.Entities.Sync.SyncUnreadStateEntity", "MembershipId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncUnreadStates_MembershipId_SyncMemberships_Id");
-
-                    b.HasOne("Database.Entities.Sync.SyncMessageEntity", "LatestUnreadMessage")
-                        .WithMany()
-                        .HasForeignKey("ChatId", "LatestUnreadMessageId")
-                        .HasPrincipalKey("ChatId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncUnreadStates_ChatId_LatestUnreadMessageId_SyncMessages");
-
-                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", null)
-                        .WithMany()
-                        .HasForeignKey("ChatId", "MembershipId")
-                        .HasPrincipalKey("ChatId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncUnreadStates_ChatId_MembershipId_SyncMemberships");
-
-                    b.HasOne("Database.Entities.Sync.SyncMessageEntity", "OldestUnreadMessage")
-                        .WithMany()
-                        .HasForeignKey("ChatId", "OldestUnreadMessageId")
-                        .HasPrincipalKey("ChatId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncUnreadStates_ChatId_OldestUnreadMessageId_SyncMessages");
-
-                    b.HasOne("Database.Entities.MessageEntity", "LatestUnreadLegacyMessage")
-                        .WithMany()
-                        .HasForeignKey("LatestUnreadLegacyMessageId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncUnreadStates_LatestUnreadLegacyMessageId_Messages_Id");
-
-                    b.HasOne("Database.Entities.MessageEntity", "OldestUnreadLegacyMessage")
-                        .WithMany()
-                        .HasForeignKey("OldestUnreadLegacyMessageId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("FK_SyncUnreadStates_OldestUnreadLegacyMessageId_Messages_Id");
-
-                    b.Navigation("LatestUnreadLegacyMessage");
-
-                    b.Navigation("LatestUnreadMessage");
-
-                    b.Navigation("Membership");
-
-                    b.Navigation("OldestUnreadLegacyMessage");
-
-                    b.Navigation("OldestUnreadMessage");
-                });
-
-            modelBuilder.Entity("Database.Entities.UserDeviceEntity", b =>
-                {
-                    b.HasOne("Database.Entities.DeviceNotificationConfigEntity", "DeviceNotificationsConfig")
-                        .WithMany()
-                        .HasForeignKey("DeviceNotificationsConfigId");
-
-                    b.HasOne("Database.Entities.UserEntity", "User")
-                        .WithMany("UserDevices")
-                        .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_UserDevices_UserId_Users_Id");
-
-                    b.Navigation("DeviceNotificationsConfig");
-
-                    b.Navigation("User");
-                });
-
-            modelBuilder.Entity("Database.Entities.UserLoginCodeEntity", b =>
-                {
-                    b.HasOne("Database.Entities.UserDeviceEntity", "UserDevice")
-                        .WithOne("UserLoginCode")
-                        .HasForeignKey("Database.Entities.UserLoginCodeEntity", "UserDeviceId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_UserLoginCodes_UserDeviceId_UserDevices_Id");
-
-                    b.Navigation("UserDevice");
-                });
-
             modelBuilder.Entity("Database.Entities.Sync.SyncPersonalBlockEntity", b =>
                 {
                     b.HasOne("Database.Entities.UserEntity", "Blocker")
@@ -3157,97 +3168,79 @@ namespace Database.Migrations
                     b.Navigation("Subject");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageRecipientStateEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncPositionExchangeEntity", b =>
                 {
-                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
+                    b.HasOne("Database.Entities.Sync.SyncSessionEntity", "Session")
                         .WithMany()
-                        .HasForeignKey("ChatId", "AccountId", "MembershipId")
-                        .HasPrincipalKey("ChatId", "AccountId", "Id")
+                        .HasForeignKey("SyncSessionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyMsgRecipientStates_ChatId_AccountId_MembershipId");
+                        .HasConstraintName("FK_SyncPositionExchanges_SyncSessionId_SyncSessions_Id");
 
-                    b.HasOne("Database.Entities.MessageEntity", "Message")
-                        .WithMany()
-                        .HasForeignKey("LegacyMessageId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyMsgRecipientStates_LegacyMessageId_Messages_Id");
-
-                    b.Navigation("Membership");
-
-                    b.Navigation("Message");
+                    b.Navigation("Session");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageDeviceStateEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
-                        .WithMany()
-                        .HasForeignKey("ChatId", "AccountId", "MembershipId")
-                        .HasPrincipalKey("ChatId", "AccountId", "Id")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_ChatId_AccountId_MembershipId");
-
-                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", null)
-                        .WithMany()
-                        .HasForeignKey("AccountId", "DeviceRegistrationId")
-                        .HasPrincipalKey("AccountId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_AccountId_DeviceRegistrationId");
-
-                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
-                        .WithMany()
-                        .HasForeignKey("DeviceRegistrationId", "LocalInstanceId")
-                        .HasPrincipalKey("DeviceRegistrationId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_DeviceRegistrationId_InstanceId");
-
-                    b.HasOne("Database.Entities.MessageEntity", "Message")
-                        .WithMany()
-                        .HasForeignKey("LegacyMessageId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncLegacyMsgDeviceStates_LegacyMessageId_Messages_Id");
-
-                    b.Navigation("LocalInstance");
-
-                    b.Navigation("Membership");
-
-                    b.Navigation("Message");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncAuthorKeyEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", b =>
                 {
                     b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
                         .WithMany()
                         .HasForeignKey("AccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncAuthorKeys_AccountId_SyncAccounts_Id");
+                        .HasConstraintName("FK_SyncRecoveryEnvelopes_AccountId_SyncAccounts_Id");
 
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId", "CreatedByDeviceRegistrationId")
+                        .HasPrincipalKey("AccountId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncRecoveryEnvelopes_AccountId_CreatedBy_SyncDeviceRegistrations");
+
+                    b.Navigation("Account");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncRefreshTokenRotationEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncDeviceSessionEntity", "Session")
+                        .WithMany("Rotations")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncRefreshTokenRotations_SessionId_SyncDeviceSessions_Id");
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncSessionBoundaryEntity", b =>
+                {
                     b.HasOne("Database.Entities.Sync.SyncChatEntity", "Chat")
                         .WithMany()
                         .HasForeignKey("ChatId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncAuthorKeys_ChatId_SyncChats_Id");
+                        .HasConstraintName("FK_SyncSessionBoundaries_ChatId_SyncChats_Id");
 
-                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "RegisteredByDeviceRegistration")
+                    b.HasOne("Database.Entities.Sync.SyncSessionEntity", "Session")
+                        .WithMany("Boundaries")
+                        .HasForeignKey("SyncSessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncSessionBoundaries_SyncSessionId_SyncSessions_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
                         .WithMany()
-                        .HasForeignKey("AccountId", "RegisteredByDeviceRegistrationId")
-                        .HasPrincipalKey("AccountId", "Id")
+                        .HasForeignKey("ChatId", "MembershipId")
+                        .HasPrincipalKey("ChatId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncAuthorKeys_AccountId_RegisteredBy_SyncDeviceRegs");
-
-                    b.Navigation("Account");
+                        .HasConstraintName("FK_SyncSessionBoundaries_ChatId_MembershipId_SyncMemberships");
 
                     b.Navigation("Chat");
 
-                    b.Navigation("RegisteredByDeviceRegistration");
+                    b.Navigation("Membership");
+
+                    b.Navigation("Session");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncSessionEntity", b =>
@@ -3292,82 +3285,88 @@ namespace Database.Migrations
                     b.Navigation("LocalInstance");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncSessionBoundaryEntity", b =>
+            modelBuilder.Entity("Database.Entities.Sync.SyncUnreadStateEntity", b =>
                 {
-                    b.HasOne("Database.Entities.Sync.SyncChatEntity", "Chat")
+                    b.HasOne("Database.Entities.MessageEntity", "LatestUnreadLegacyMessage")
                         .WithMany()
-                        .HasForeignKey("ChatId")
+                        .HasForeignKey("LatestUnreadLegacyMessageId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncSessionBoundaries_ChatId_SyncChats_Id");
+                        .HasConstraintName("FK_SyncUnreadStates_LatestUnreadLegacyMessageId_Messages_Id");
 
                     b.HasOne("Database.Entities.Sync.SyncMembershipEntity", "Membership")
+                        .WithOne("Unread")
+                        .HasForeignKey("Database.Entities.Sync.SyncUnreadStateEntity", "MembershipId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncUnreadStates_MembershipId_SyncMemberships_Id");
+
+                    b.HasOne("Database.Entities.MessageEntity", "OldestUnreadLegacyMessage")
+                        .WithMany()
+                        .HasForeignKey("OldestUnreadLegacyMessageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_SyncUnreadStates_OldestUnreadLegacyMessageId_Messages_Id");
+
+                    b.HasOne("Database.Entities.Sync.SyncMessageEntity", "LatestUnreadMessage")
+                        .WithMany()
+                        .HasForeignKey("ChatId", "LatestUnreadMessageId")
+                        .HasPrincipalKey("ChatId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_SyncUnreadStates_ChatId_LatestUnreadMessageId_SyncMessages");
+
+                    b.HasOne("Database.Entities.Sync.SyncMembershipEntity", null)
                         .WithMany()
                         .HasForeignKey("ChatId", "MembershipId")
                         .HasPrincipalKey("ChatId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncSessionBoundaries_ChatId_MembershipId_SyncMemberships");
+                        .HasConstraintName("FK_SyncUnreadStates_ChatId_MembershipId_SyncMemberships");
 
-                    b.HasOne("Database.Entities.Sync.SyncSessionEntity", "Session")
-                        .WithMany("Boundaries")
-                        .HasForeignKey("SyncSessionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncSessionBoundaries_SyncSessionId_SyncSessions_Id");
+                    b.HasOne("Database.Entities.Sync.SyncMessageEntity", "OldestUnreadMessage")
+                        .WithMany()
+                        .HasForeignKey("ChatId", "OldestUnreadMessageId")
+                        .HasPrincipalKey("ChatId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_SyncUnreadStates_ChatId_OldestUnreadMessageId_SyncMessages");
 
-                    b.Navigation("Chat");
+                    b.Navigation("LatestUnreadLegacyMessage");
+
+                    b.Navigation("LatestUnreadMessage");
 
                     b.Navigation("Membership");
 
-                    b.Navigation("Session");
+                    b.Navigation("OldestUnreadLegacyMessage");
+
+                    b.Navigation("OldestUnreadMessage");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncCursorEntity", b =>
+            modelBuilder.Entity("Database.Entities.UserDeviceEntity", b =>
                 {
-                    b.HasOne("Database.Entities.Sync.SyncSessionEntity", "Session")
+                    b.HasOne("Database.Entities.DeviceNotificationConfigEntity", "DeviceNotificationsConfig")
                         .WithMany()
-                        .HasForeignKey("SyncSessionId")
+                        .HasForeignKey("DeviceNotificationsConfigId");
+
+                    b.HasOne("Database.Entities.UserEntity", "User")
+                        .WithMany("UserDevices")
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncCursors_SyncSessionId_SyncSessions_Id");
+                        .HasConstraintName("FK_UserDevices_UserId_Users_Id");
 
-                    b.Navigation("Session");
+                    b.Navigation("DeviceNotificationsConfig");
+
+                    b.Navigation("User");
                 });
 
-            modelBuilder.Entity("Database.Entities.Sync.SyncPositionExchangeEntity", b =>
+            modelBuilder.Entity("Database.Entities.UserLoginCodeEntity", b =>
                 {
-                    b.HasOne("Database.Entities.Sync.SyncSessionEntity", "Session")
-                        .WithMany()
-                        .HasForeignKey("SyncSessionId")
+                    b.HasOne("Database.Entities.UserDeviceEntity", "UserDevice")
+                        .WithOne("UserLoginCode")
+                        .HasForeignKey("Database.Entities.UserLoginCodeEntity", "UserDeviceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("FK_SyncPositionExchanges_SyncSessionId_SyncSessions_Id");
+                        .HasConstraintName("FK_UserLoginCodes_UserDeviceId_UserDevices_Id");
 
-                    b.Navigation("Session");
-                });
-
-            modelBuilder.Entity("Database.Entities.Sync.SyncClockSampleEntity", b =>
-                {
-                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "DeviceRegistration")
-                        .WithMany()
-                        .HasForeignKey("AccountId", "DeviceRegistrationId")
-                        .HasPrincipalKey("AccountId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncClockSamples_Account_Device");
-
-                    b.HasOne("Database.Entities.Sync.SyncLocalInstanceEntity", "LocalInstance")
-                        .WithMany()
-                        .HasForeignKey("DeviceRegistrationId", "LocalInstanceId")
-                        .HasPrincipalKey("DeviceRegistrationId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("FK_SyncClockSamples_Device_Instance");
-
-                    b.Navigation("DeviceRegistration");
-
-                    b.Navigation("LocalInstance");
+                    b.Navigation("UserDevice");
                 });
 
             modelBuilder.Entity("Database.Entities.MessageEntity", b =>

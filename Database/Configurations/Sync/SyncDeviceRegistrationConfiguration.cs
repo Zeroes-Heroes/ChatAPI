@@ -46,6 +46,10 @@ internal class SyncDeviceRegistrationConfiguration : IEntityTypeConfiguration<Sy
 			.HasConstraintName("FK_SyncDeviceRegistrations_AccountId_SyncAccounts_Id")
 			.OnDelete(DeleteBehavior.Restrict);
 
+		builder
+			.HasIndex(e => new { e.AccountId, e.ApprovedByDeviceRegistrationId })
+			.HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_ApprovedByDeviceRegistrationId");
+
 		// Composite: the approving device must belong to the same account as the device it approved.
 		builder
 			.HasOne(e => e.ApprovedByDevice)

@@ -37,6 +37,8 @@ internal class SyncSessionBoundaryConfiguration : IEntityTypeConfiguration<SyncS
 			.IsUnique()
 			.HasDatabaseName("IX_SyncSessionBoundaries_SyncSessionId_ChatId_MembershipId");
 
+		builder.HasIndex(e => e.ChatId).HasDatabaseName("IX_SyncSessionBoundaries_ChatId");
+
 		builder
 			.HasOne(e => e.Session)
 			.WithMany(s => s.Boundaries)

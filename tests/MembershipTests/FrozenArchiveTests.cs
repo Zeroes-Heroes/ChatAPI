@@ -347,7 +347,14 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 			group.Third.Principal, group.Chat.Id, firstPage.Data.NextBeforeMessageId, 2, false);
 		Assert.True(secondPage.IsSuccess);
 		Assert.Equal(new[] { readable.Id }, secondPage.Data.Messages.Select(m => m.MessageId).ToArray());
-		Assert.Null(secondPage.Data.NextBeforeMessageId);
+		Assert.Equal(readable.Id, secondPage.Data.NextBeforeMessageId);
+
+		// The second scan filled its page, so only the scan that runs out of rows reports completion.
+		Result<ChatHistoryPage> lastPage = await context.History(db).ReadAsync(
+			group.Third.Principal, group.Chat.Id, secondPage.Data.NextBeforeMessageId, 2, false);
+		Assert.True(lastPage.IsSuccess);
+		Assert.Empty(lastPage.Data.Messages);
+		Assert.Null(lastPage.Data.NextBeforeMessageId);
 	}
 
 	[Fact]

@@ -39,6 +39,8 @@ public class SyncHistoryApiReviewRegressionTests(DatabaseFixture fixture)
 					i => i.InitialRestoreCompletedAtUtc, context.Clock.GetUtcNow().UtcDateTime));
 		}
 
+		db.ChangeTracker.Clear();
+
 		SyncResult<SyncHandshakeResponse> handshake = await context.SyncSessions(db).HandshakeAsync(
 			group.Second.Principal, "conn-catalog-prune",
 			new SyncHandshakeRequest(SyncProtocol.Version, SessionOf(group.Second)));

@@ -247,7 +247,7 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 
 		Assert.False(result.IsSuccess);
 		Assert.Equal((int)System.Net.HttpStatusCode.NotFound, result.StatusCode);
-		Assert.Empty(await db.SyncLegacyMessageDeviceStates.AsNoTracking().ToListAsync());
+		Assert.Empty(await db.SyncLegacyMessageDeviceStates.AsNoTracking().Where(s => s.ChatId == group.Chat.Id.ToString()).ToListAsync());
 	}
 
 	[Fact]
@@ -262,6 +262,7 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 
 		SyncDeviceRegistrationEntity device = await db.SyncDeviceRegistrations.SingleAsync(d => d.Id == group.Second.Device.Id);
 		device.TrustState = DeviceTrustState.Revoked;
+		device.RevokedAtUtc = context.Clock.GetUtcNow().UtcDateTime;
 		device.TrustVersion++;
 		await db.SaveChangesAsync();
 
@@ -270,8 +271,8 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 
 		Assert.False(result.IsSuccess);
 		Assert.Equal((int)System.Net.HttpStatusCode.Unauthorized, result.StatusCode);
-		Assert.Empty(await db.SyncLegacyMessageRecipientStates.AsNoTracking().ToListAsync());
-		Assert.Empty(await db.SyncLegacyMessageDeviceStates.AsNoTracking().ToListAsync());
+		Assert.Empty(await db.SyncLegacyMessageRecipientStates.AsNoTracking().Where(s => s.ChatId == group.Chat.Id.ToString()).ToListAsync());
+		Assert.Empty(await db.SyncLegacyMessageDeviceStates.AsNoTracking().Where(s => s.ChatId == group.Chat.Id.ToString()).ToListAsync());
 	}
 
 	[Fact]

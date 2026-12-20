@@ -202,13 +202,14 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		TestMember blocker = await context.CreateMemberAsync(db);
 		TestMember blocked = await context.CreateMemberAsync(db);
 		TestMember other = await context.CreateMemberAsync(db);
+		TestMember third = await context.CreateMemberAsync(db);
 
 		await context.PersonalRelations(db).BlockAsync(blocker.Principal, blocked.LegacyUserId);
 
-		ChatEntity group = await MembershipTestContext.CreateLegacyChatAsync(db, "Trip", blocked.LegacyUserId, other.LegacyUserId);
+		ChatEntity group = await MembershipTestContext.CreateLegacyChatAsync(db, "Trip", blocked.LegacyUserId, other.LegacyUserId, third.LegacyUserId);
 		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
 		{
-			await context.Membership(db).ProjectCreatedChatAsync(group.Id, group.Name, [blocked.LegacyUserId, other.LegacyUserId]);
+			await context.Membership(db).ProjectCreatedChatAsync(group.Id, group.Name, [blocked.LegacyUserId, other.LegacyUserId, third.LegacyUserId]);
 			await tx.CommitAsync();
 		}
 
@@ -334,6 +335,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		// Revoked at the device, which is exactly what TrustedMutation re-checks while holding that row.
 		SyncDeviceRegistrationEntity device = await db.SyncDeviceRegistrations.FirstAsync(d => d.Id == a.Device.Id);
 		device.TrustState = Database.Enums.Sync.DeviceTrustState.Revoked;
+		device.RevokedAtUtc = context.Clock.GetUtcNow().UtcDateTime;
 		await db.SaveChangesAsync();
 
 		Result<PersonalRelationChange> refused = await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);

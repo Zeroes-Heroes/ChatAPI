@@ -128,6 +128,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		long trustVersionAtConnect = device.TrustVersion;
 
 		device.TrustState = DeviceTrustState.Revoked;
+		device.RevokedAtUtc = DateTime.UtcNow;
 		device.TrustVersion += 1;
 		await db.SaveChangesAsync();
 
@@ -213,6 +214,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		var device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
 		long trustVersionAtConnect = device.TrustVersion;
 		device.TrustState = DeviceTrustState.Revoked;
+		device.RevokedAtUtc = DateTime.UtcNow;
 		await db.SaveChangesAsync();
 		var instance = await TestData.CreateLocalInstanceAsync(db, device);
 		var session = await TestData.CreateSessionAsync(db, account, device, instance, "raw-token-1");
@@ -246,6 +248,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		var device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
 		long trustVersionAtConnect = device.TrustVersion;
 		device.TrustState = DeviceTrustState.Revoked;
+		device.RevokedAtUtc = DateTime.UtcNow;
 		await db.SaveChangesAsync();
 		var instance = await TestData.CreateLocalInstanceAsync(db, device);
 		var session = await TestData.CreateSessionAsync(db, account, device, instance, "raw-token-1");
@@ -354,7 +357,9 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 
 		// First tick: the cleanup call never completes within the real (not test-configurable)
 		// DbOperationTimeout, so it is abandoned and its Task is kept for a later tick to observe.
-		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+		// Started outside xUnit's synchronization context so the abandoned Task's continuation runs inline
+		// in SetException below, instead of being posted and racing the second tick's IsCompleted check.
+		await Task.Run(() => service.RunOneMaintenanceTickAsync(CancellationToken.None));
 		Assert.Equal(1, cleanup.Invocations);
 
 		// The abandoned operation now actually completes, but FAULTED.

@@ -292,7 +292,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			new Claim(SessionClaimTypes.DeviceRegistrationId, deviceId),
 			new Claim(SessionClaimTypes.LocalInstanceId, localInstanceId),
 			new Claim(SessionClaimTypes.TrustVersion, trustVersion.ToString()),
-			new Claim("exp", Clock.GetUtcNow().AddMinutes(10).ToUnixTimeSeconds().ToString()),
+			new Claim("exp", Clock.GetUtcNow().AddDays(365).ToUnixTimeSeconds().ToString()),
 		], "test"));
 
 	public static async Task<ChatEntity> CreateLegacyChatAsync(AppDbContext db, string? name, params int[] legacyUserIds)

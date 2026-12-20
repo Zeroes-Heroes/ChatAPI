@@ -365,7 +365,7 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 		await using AppDbContext read = context.CreateContext();
 		Assert.Empty(await read.SyncMessages.AsNoTracking().Where(m => m.ChatId == group.Chat.Id.ToString()).ToListAsync());
 		// Not remembered as terminal: registering the author context and retrying the SAME package works.
-		Assert.Empty(await read.SyncOperationResults.AsNoTracking().Where(r => r.ClientOperationId == "op-1").ToListAsync());
+		Assert.Empty(await read.SyncOperationResults.AsNoTracking().Where(r => r.AccountId == group.Founder.Account.Id && r.ClientOperationId == "op-1").ToListAsync());
 
 		Assert.True((await context.AuthorKeys(db).RegisterAsync(group.Founder.Principal, reference, key.Spki)).IsSuccess);
 		Assert.Equal("op-1",
@@ -396,7 +396,7 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 
 		await using AppDbContext read = context.CreateContext();
 		SyncOperationResultEntity stored = await read.SyncOperationResults.AsNoTracking()
-			.SingleAsync(r => r.ClientOperationId == "op-foreign");
+			.SingleAsync(r => r.AccountId == group.Founder.Account.Id && r.ClientOperationId == "op-foreign");
 		Assert.Equal(SyncOperationOutcome.Rejected, stored.Outcome);
 		Assert.Null(stored.MessageId);
 		Assert.Empty(await read.SyncMessages.AsNoTracking().Where(m => m.ChatId == group.Chat.Id.ToString()).ToListAsync());
@@ -484,6 +484,7 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 
 		SyncDeviceRegistrationEntity device = await db.SyncDeviceRegistrations.SingleAsync(d => d.Id == group.Founder.Device.Id);
 		device.TrustState = DeviceTrustState.Revoked;
+		device.RevokedAtUtc = context.Clock.GetUtcNow().UtcDateTime;
 		device.TrustVersion++;
 		await db.SaveChangesAsync();
 
@@ -497,7 +498,7 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 
 		await using AppDbContext read = context.CreateContext();
 		Assert.Empty(await read.SyncMessages.AsNoTracking().Where(m => m.ChatId == group.Chat.Id.ToString()).ToListAsync());
-		Assert.Empty(await read.SyncOperationResults.AsNoTracking().Where(r => r.ClientOperationId == "op-1").ToListAsync());
+		Assert.Empty(await read.SyncOperationResults.AsNoTracking().Where(r => r.AccountId == group.Founder.Account.Id && r.ClientOperationId == "op-1").ToListAsync());
 	}
 
 	[Fact]

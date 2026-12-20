@@ -328,8 +328,11 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 		{
 			try
 			{
+				// Inside a transaction, as every production caller runs it: the account row lock is held until commit.
+				await using var tx = await db.Database.BeginTransactionAsync();
 				await svc.TryTrustPendingDeviceAsync(db, account.Id, deviceId, approval: null, recoveryProofVerified: false, DateTime.UtcNow);
 				await db.SaveChangesAsync();
+				await tx.CommitAsync();
 				return true;
 			}
 			catch (DeviceApprovalRequiredException)
