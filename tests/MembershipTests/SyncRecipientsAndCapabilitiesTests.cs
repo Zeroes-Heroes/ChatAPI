@@ -128,51 +128,59 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task RecipientSet_AndRecipientStates_LeaveOutASupersededContext_OnHistoryAndDelta()
+	public async Task ASupersededContext_StaysARecipientOfItsOldMessages_WithItsStates_AndOfNothingLater()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
-		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "before the fresh start");
+		Accepted reported = await SendAsync(context, db, group.Founder, group.Chat.Id, "reported before the fresh start");
+		Accepted unreported = await SendAsync(context, db, group.Founder, group.Chat.Id, "never reported");
 
 		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
-			m.ChatId == sent.Message.ChatId && m.AccountId == group.Third.Account.Id && m.State == SyncMembershipState.Active);
+			m.ChatId == reported.Message.ChatId && m.AccountId == group.Third.Account.Id && m.State == SyncMembershipState.Active);
 		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(group.Third.Principal, new ReceiptRequest(
 			SyncProtocol.Version,
 			new OperationIdentity(new DeviceContext(group.Third.Account.Id, group.Third.Device.Id, group.Third.Instance.Id), "rcpt-superseded"),
 			new MembershipScope(stint.ChatId, stint.Id, stint.RightsVersion.ToString()),
-			sent.Message.MessageId, ReceiptKind.Received, null))).IsSuccess);
+			reported.Message.MessageId, ReceiptKind.Received, null))).IsSuccess);
 
-		// The third member starts over (plan/06): the old context keeps its stint and its reported row.
+		// The third member starts over (plan/06) and its fresh context is in no chat: the old context keeps
+		// its stint and its reported row.
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
-		SyncAccountEntity superseded = await db.SyncAccounts.SingleAsync(a => a.Id == group.Third.Account.Id);
-		superseded.EndedAtUtc = context.Clock.GetUtcNow().UtcDateTime;
-		await db.SaveChangesAsync();
+		await new SyncAccountProvisioningService().StartNewAccountContextAsync(
+			db, group.Third.LegacyUserId, $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Accepted later = await SendAsync(context, db, group.Founder, group.Chat.Id, "after the fresh start");
 
 		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Founder, "conn-superseded-history");
 		SyncBoundary boundary = await BoundaryAsync(context, db, group.Founder, handshake, group.Chat.Id);
 		SyncResult<SyncPage> history = await context.SyncPages(db).ReadHistoryAsync(group.Founder.Principal,
 			new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
 		Assert.Null(history.Failure);
-		Assert.Equal(Sorted(group.Second), Assert.Single(history.Value!.Changes,
-			c => c.Kind == ChangeKind.Message && c.Message!.Message.MessageId == sent.Message.MessageId).Message!.RecipientAccountContextIds);
-		Assert.DoesNotContain(history.Value.Changes,
-			c => c.Kind == ChangeKind.RecipientState && c.RecipientState!.RecipientAccountContextId == group.Third.Account.Id);
+		Dictionary<string, IReadOnlyList<string>> sets = history.Value!.Changes
+			.Where(c => c.Kind == ChangeKind.Message)
+			.ToDictionary(c => c.Message!.Message.MessageId, c => c.Message!.RecipientAccountContextIds!);
+		Assert.Equal(Sorted(group.Second, group.Third), sets[reported.Message.MessageId]);
+		Assert.Equal(Sorted(group.Second, group.Third), sets[unreported.Message.MessageId]);
+		Assert.Equal(Sorted(group.Second), sets[later.Message.MessageId]);
+		Assert.Single(history.Value.Changes, c => c.Kind == ChangeKind.RecipientState
+			&& c.RecipientState!.MessageId == reported.Message.MessageId
+			&& c.RecipientState.RecipientAccountContextId == group.Third.Account.Id);
 
-		MessageDelivery fromDelta = await DeltaDeliveryAsync(context, db, group.Founder, group.Chat.Id, sent, "conn-superseded-delta");
-		Assert.Equal(Sorted(group.Second), fromDelta.RecipientAccountContextIds);
+		MessageDelivery fromDelta = await DeltaDeliveryAsync(context, db, group.Founder, group.Chat.Id, reported, "conn-superseded-delta");
+		Assert.Equal(Sorted(group.Second, group.Third), fromDelta.RecipientAccountContextIds);
 
 		SyncHandshakeResponse again = await HandshakeAsync(context, db, group.Founder, "conn-superseded-journal");
 		SyncBoundary chat = await BoundaryAsync(context, db, group.Founder, again, group.Chat.Id);
 		SyncResult<SyncPage> delta = await context.SyncPages(db).ReadDeltaAsync(group.Founder.Principal,
 			new SyncPageRequest(SyncProtocol.Version, again.SyncSessionId, chat, null, 100));
 		Assert.Null(delta.Failure);
-		Assert.DoesNotContain(delta.Value!.Changes,
+		Assert.Single(delta.Value!.Changes,
 			c => c.Kind == ChangeKind.RecipientState && c.RecipientState!.RecipientAccountContextId == group.Third.Account.Id);
 	}
 
 	[Fact]
-	public async Task AFreshContextsState_NamesTheSupersededContext_OnlyToTheAuthor()
+	public async Task AFreshContextsState_NamesTheSupersededContext_OnlyToTheAuthor_AndReplacesItInTheSetAndStates()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -211,6 +219,10 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			&& c.RecipientState!.MessageId == sent.Message.MessageId
 			&& c.RecipientState.RecipientAccountContextId == fresh.Id).RecipientState!;
 		Assert.Equal([group.Third.Account.Id], fromHistory.SupersededAccountContextIds);
+		Assert.Equal(Sorted(group.Second).Append(fresh.Id).Order(StringComparer.Ordinal), Assert.Single(history.Value.Changes,
+			c => c.Kind == ChangeKind.Message && c.Message!.Message.MessageId == sent.Message.MessageId).Message!.RecipientAccountContextIds!);
+		Assert.DoesNotContain(history.Value.Changes,
+			c => c.Kind == ChangeKind.RecipientState && c.RecipientState!.RecipientAccountContextId == group.Third.Account.Id);
 		Assert.All(history.Value.Changes.Where(c => c.Kind == ChangeKind.RecipientState
 				&& c.RecipientState!.RecipientAccountContextId == group.Second.Account.Id),
 			c => Assert.Null(c.RecipientState!.SupersededAccountContextIds));
@@ -225,7 +237,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task FreezeSnapshot_LeavesOutASupersededContext_FromTheArchivesRecipients()
+	public async Task FreezeSnapshot_KeepsASupersededContext_AsARecipientOfItsOldMessages()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -255,14 +267,14 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			.Where(s => s.MembershipId == frozen.Id && s.MessageId == sent.Message.MessageId)
 			.Select(s => s.RecipientAccountId)
 			.ToListAsync();
-		Assert.Equal(Sorted(group.Founder), snapshotRecipients);
+		Assert.Equal(Sorted(group.Founder, group.Third), snapshotRecipients.Order(StringComparer.Ordinal));
 
 		MessageDelivery archived = await HistoryDeliveryAsync(context, db, group.Second, group.Chat.Id, sent, "conn-frozen-superseded");
-		Assert.Equal(Sorted(group.Founder), archived.RecipientAccountContextIds);
+		Assert.Equal(Sorted(group.Founder, group.Third), archived.RecipientAccountContextIds);
 	}
 
 	[Fact]
-	public async Task LiveAuthorsDelivery_LeavesOutARecipientSetBeyondTheHubLimit_WhichDeltaStillCarries()
+	public async Task LiveAuthorsDelivery_LeavesOutARecipientSetBeyondTheHubLimit_WhichTheRecipientsReadAnswers_AfterTheHandshake()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -290,6 +302,9 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			await tx.CommitAsync();
 		}
 
+		// The author's session is fixed before the message exists, as for every message it sends live.
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, author, "conn-large-session");
+		SyncBoundary boundary = await BoundaryAsync(context, db, author, handshake, chat.Id);
 		Accepted sent = await SendAsync(context, db, author, chat.Id, "to everyone");
 
 		SyncOutboxEntity outbox = await db.SyncOutbox.AsNoTracking()
@@ -308,24 +323,78 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 		Assert.Null(live.Change.Message.RecipientAccountContextIds);
 		Assert.True(live.Change.Message.RecipientSetOmitted);
 
-		string[] everyoneButTheAuthor = [.. accounts.Select(a => a.Id).Append(reader.Account.Id).Order(StringComparer.Ordinal)];
-		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, author, "conn-large-delta");
-		SyncBoundary boundary = await BoundaryAsync(context, db, author, handshake, chat.Id);
-		MessageDelivery? fromDelta = null;
-		string? cursor = null;
-		do
-		{
-			SyncResult<SyncPage> page = await context.SyncPages(db).ReadDeltaAsync(author.Principal,
-				new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, cursor, 100));
-			Assert.Null(page.Failure);
-			fromDelta ??= page.Value!.Changes.FirstOrDefault(c => c.Kind == ChangeKind.Message)?.Message;
-			cursor = page.Value!.NextCursor;
-		}
-		while (fromDelta is null && cursor is not null);
+		// The session's own delta ends at its fixed boundary, below the message.
+		Assert.True(long.Parse(sent.Message.ChangeSequence) > long.Parse(boundary.Through.Sequence));
 
-		Assert.Equal(sent.Message.MessageId, fromDelta!.Message.MessageId);
-		Assert.Equal(everyoneButTheAuthor, fromDelta.RecipientAccountContextIds);
-		Assert.False(fromDelta.RecipientSetOmitted);
+		string[] everyoneButTheAuthor = [.. accounts.Select(a => a.Id).Append(reader.Account.Id).Order(StringComparer.Ordinal)];
+		SyncResult<MessageRecipientSet> read = await context.SyncRecipientSets(db).ReadAsync(author.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, live.Change.Message.Scope, sent.Message.MessageId));
+		Assert.Null(read.Failure);
+		Assert.Equal(sent.Message.MessageId, read.Value!.MessageId);
+		Assert.Equal(everyoneButTheAuthor, read.Value.RecipientAccountContextIds);
+		Assert.True(JsonSerializer.SerializeToUtf8Bytes(read.Value, SyncJson).Length <= SyncProtocol.MaxPageBytes);
+	}
+
+	[Fact]
+	public async Task RecipientsRead_OfTheAuthorsFrozenArchive_ComesFromItsFreezeSnapshot()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted sent = await SendAsync(context, db, group.Second, group.Chat.Id, "then I was removed");
+
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0))).IsSuccess);
+
+		SyncMembershipEntity frozen = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == sent.Message.ChatId && m.AccountId == group.Second.Account.Id);
+		SyncResult<MessageRecipientSet> read = await context.SyncRecipientSets(db).ReadAsync(group.Second.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, new MembershipScope(frozen.ChatId, frozen.Id, frozen.RightsVersion.ToString()), sent.Message.MessageId));
+		Assert.Null(read.Failure);
+		Assert.Equal(Sorted(group.Founder, group.Third), read.Value!.RecipientAccountContextIds);
+	}
+
+	[Fact]
+	public async Task RecipientsRead_AnswersOnlyTheCallersOwnMessage_UnderItsOwnCurrentStint()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted mine = await SendAsync(context, db, group.Founder, group.Chat.Id, "mine");
+		Accepted theirs = await SendAsync(context, db, group.Second, group.Chat.Id, "theirs");
+
+		SyncMembershipEntity founderStint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == mine.Message.ChatId && m.AccountId == group.Founder.Account.Id);
+		SyncMembershipEntity secondStint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
+			m.ChatId == mine.Message.ChatId && m.AccountId == group.Second.Account.Id);
+		MembershipScope scope = new(founderStint.ChatId, founderStint.Id, founderStint.RightsVersion.ToString());
+		var reads = context.SyncRecipientSets(db);
+
+		SyncResult<MessageRecipientSet> answer = await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, scope, mine.Message.MessageId));
+		Assert.Null(answer.Failure);
+		Assert.Equal(Sorted(group.Second, group.Third), answer.Value!.RecipientAccountContextIds);
+
+		Assert.Equal(SyncErrorCode.InvalidRequest, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, scope, theirs.Message.MessageId))).Failure!.Code);
+		Assert.Equal(SyncErrorCode.InvalidRequest, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, scope, Guid.NewGuid().ToString("D")))).Failure!.Code);
+		Assert.Equal(SyncErrorCode.InvalidRequest, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version,
+				new MembershipScope(secondStint.ChatId, secondStint.Id, secondStint.RightsVersion.ToString()), mine.Message.MessageId))).Failure!.Code);
+		Assert.Equal(SyncErrorCode.InvalidRequest, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, scope with { ChatId = "not a chat" }, mine.Message.MessageId))).Failure!.Code);
+		Assert.Equal(SyncErrorCode.InvalidRequest, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, null!, mine.Message.MessageId))).Failure!.Code);
+		Assert.Equal(SyncErrorCode.UnsupportedVersion, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(2, scope, mine.Message.MessageId))).Failure!.Code);
+		Assert.Equal(SyncErrorCode.RightsChanged, (await reads.ReadAsync(group.Founder.Principal,
+			new RecipientSetQuery(SyncProtocol.Version, scope with { RightsVersion = (founderStint.RightsVersion + 1).ToString() }, mine.Message.MessageId))).Failure!.Code);
 	}
 
 	// ---------------------------------------------------------------- send right
@@ -524,7 +593,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 		return JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(sent.Payload), SyncJson)!;
 	}
 
-	private static Task<int> AdvisoryWaitersAsync(AppDbContext db) =>
+	internal static Task<int> AdvisoryWaitersAsync(AppDbContext db) =>
 		db.Database.SqlQuery<int>($"""
 			SELECT count(*)::int AS "Value" FROM pg_locks
 			WHERE locktype = 'advisory' AND NOT granted

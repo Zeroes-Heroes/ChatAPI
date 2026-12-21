@@ -409,6 +409,85 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		Assert.True((await answering).IsSuccess);
 		Assert.Equal(2, context.Hub.Sent.Count(e => e.Event == LiveEvents.FriendRequestAnswer));
 	}
+
+	[Fact]
+	public async Task RenewingARejectedRequest_TakesThePairsLock_AndMakesItPendingAgain()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember target = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, target.LegacyUserId) { Status = FriendshipStatus.Rejected });
+		await db.SaveChangesAsync();
+		string phone = (await db.Users.AsNoTracking().SingleAsync(u => u.Id == target.LegacyUserId)).Phone;
+
+		await using AppDbContext holder = context.CreateContext();
+		Task<Result<Services.Friendship.Models.FriendshipDTO>> renewing;
+		await using (IDbContextTransaction held = await holder.Database.BeginTransactionAsync())
+		{
+			await Services.Contacts.Service.PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
+				holder, MembershipTestContext.Relations(holder), sender.LegacyUserId, target.LegacyUserId, default);
+
+			await using AppDbContext adding = context.CreateContext();
+			renewing = new MembershipTestContext(fixture).Friendships(adding).AddFriend(sender.LegacyUserId, phone, sender.Principal);
+			await WaitForAdvisoryWaiterAsync(holder, renewing);
+			await held.CommitAsync();
+			Assert.True((await renewing).IsSuccess);
+		}
+
+		Assert.Equal(FriendshipStatus.Pending, (await db.Friendships.AsNoTracking()
+			.SingleAsync(f => f.SenderUserId == sender.LegacyUserId && f.TargetUserId == target.LegacyUserId)).Status);
+	}
+
+	[Fact]
+	public async Task RenewingARejectedRequest_DoesNotOverwriteAnAnswerCommittedWhileItWaited()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember target = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, target.LegacyUserId) { Status = FriendshipStatus.Rejected });
+		await db.SaveChangesAsync();
+		string phone = (await db.Users.AsNoTracking().SingleAsync(u => u.Id == target.LegacyUserId)).Phone;
+
+		await using AppDbContext holder = context.CreateContext();
+		Result<Services.Friendship.Models.FriendshipDTO> renewed;
+		await using (IDbContextTransaction held = await holder.Database.BeginTransactionAsync())
+		{
+			await Services.Contacts.Service.PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
+				holder, MembershipTestContext.Relations(holder), sender.LegacyUserId, target.LegacyUserId, default);
+
+			await using AppDbContext adding = context.CreateContext();
+			Task<Result<Services.Friendship.Models.FriendshipDTO>> renewing =
+				new MembershipTestContext(fixture).Friendships(adding).AddFriend(sender.LegacyUserId, phone, sender.Principal);
+			await WaitForAdvisoryWaiterAsync(holder, renewing);
+
+			// Another device of the target accepts the earlier request while the renewal waits.
+			FriendshipEntity row = await holder.Friendships
+				.SingleAsync(f => f.SenderUserId == sender.LegacyUserId && f.TargetUserId == target.LegacyUserId);
+			row.Status = FriendshipStatus.Accepted;
+			await holder.SaveChangesAsync();
+			await held.CommitAsync();
+			renewed = await renewing;
+		}
+
+		Assert.False(renewed.IsSuccess);
+		Assert.Equal((int)System.Net.HttpStatusCode.Conflict, renewed.StatusCode);
+		Assert.Equal(FriendshipStatus.Accepted, (await db.Friendships.AsNoTracking()
+			.SingleAsync(f => f.SenderUserId == sender.LegacyUserId && f.TargetUserId == target.LegacyUserId)).Status);
+	}
+
+	private static async Task WaitForAdvisoryWaiterAsync(AppDbContext holder, Task pending)
+	{
+		using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+		while (await SyncRecipientsAndCapabilitiesTests.AdvisoryWaitersAsync(holder) < 1)
+		{
+			Assert.False(pending.IsCompleted, "The request did not wait for the pair's lock.");
+			await Task.Delay(10, timeout.Token);
+		}
+	}
 }
 
 /// <summary>

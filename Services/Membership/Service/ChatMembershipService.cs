@@ -793,39 +793,30 @@ public sealed class ChatMembershipService(
 
 		string[] messageIds = [.. permitted.Select(m => m.Id)];
 
-		// A superseded context's rows are left out, as DescribeParticipantsAsync leaves the context out:
-		// its person reads on through the fresh context, and both would otherwise be counted as two
-		// people. The departing stint's own account keeps its rows, as the live projection keeps the
-		// scope's own.
 		List<SyncMessageRecipientStateEntity> live = await db.SyncMessageRecipientStates.AsNoTracking()
-			.Where(s => s.ChatId == context.Chat.Id && messageIds.Contains(s.MessageId)
-				&& (s.Membership.Account.EndedAtUtc == null || s.AccountId == stint.AccountId))
+			.Where(s => s.ChatId == context.Chat.Id && messageIds.Contains(s.MessageId))
 			.ToListAsync(ct);
 
 		string[] accountIds = [.. live.Select(s => s.AccountId).Concat(permitted.Select(m => m.SenderAccountId)).Distinct(StringComparer.Ordinal)];
-		Dictionary<string, int> legacyUserOf = await db.SyncAccounts.AsNoTracking()
+		var accountOf = await db.SyncAccounts.AsNoTracking()
 			.Where(a => accountIds.Contains(a.Id))
-			.ToDictionaryAsync(a => a.Id, a => a.LegacyUserId, StringComparer.Ordinal, ct);
+			.ToDictionaryAsync(a => a.Id, a => new { a.LegacyUserId, Superseded = a.EndedAtUtc != null }, StringComparer.Ordinal, ct);
+
+		IReadOnlyList<ChatParticipantAccess> superseded = await accessAuthority.DescribeSupersededParticipantsAsync(context.LegacyChat.Id, ct);
 
 		foreach (SyncMessageEntity message in permitted)
 		{
-			// Same denominator rule as the legacy pass: everyone entitled to this exact message at this
-			// instant, the author's person excluded, plus anyone who has already reported something about it.
-			int? senderUser = legacyUserOf.TryGetValue(message.SenderAccountId, out int user) ? user : null;
+			// The same recipients the live projection answers with at this instant.
+			IReadOnlyList<string> recipients = MessageRecipients.Of(
+				message.CreatedAtUtc,
+				message.SenderAccountId,
+				accountOf.TryGetValue(message.SenderAccountId, out var sender) ? sender.LegacyUserId : null,
+				participants,
+				superseded,
+				live.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal) && accountOf.ContainsKey(s.AccountId))
+					.Select(s => new MessageRecipients.Reporter(s.AccountId, accountOf[s.AccountId].LegacyUserId, accountOf[s.AccountId].Superseded)));
 
-			HashSet<string> recipients = new(participants
-				.Where(p => p.AccountContextId is not null
-					&& p.LegacyUserId != senderUser
-					&& p.Access.PermitsMessageAt(message.CreatedAtUtc))
-				.Select(p => p.AccountContextId!), StringComparer.Ordinal);
-
-			recipients.UnionWith(live
-				.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal)
-					&& (!legacyUserOf.TryGetValue(s.AccountId, out int rowUser) || rowUser != senderUser))
-				.Select(s => s.AccountId));
-			recipients.Remove(message.SenderAccountId);
-
-			foreach (string recipient in recipients.Order(StringComparer.Ordinal))
+			foreach (string recipient in recipients)
 			{
 				// The SAME fold the live projection answers with, so an archive captures the state the chat
 				// was actually showing at the freeze. A rejoined person holds one row per stint, and the

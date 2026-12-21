@@ -151,3 +151,12 @@ public sealed record MemberProfile(
 
 public sealed record ProfilePage(
     IReadOnlyList<MemberProfile> Profiles);
+
+public sealed record RecipientSetQuery(
+    int ProtocolVersion,
+    MembershipScope Scope,
+    string MessageId);
+
+public sealed record MessageRecipientSet(
+    string MessageId,
+    IReadOnlyList<string> RecipientAccountContextIds);

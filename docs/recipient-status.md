@@ -113,9 +113,12 @@ is. It is counted per person on both surfaces it travels on:
   event carries it;
 - `GET /chat/history` (`recipientCount` per message), resolved at the archive's own snapshot for a
   frozen message;
-- v1 `MessageDelivery.recipientAccountContextIds` (history, delta and live), on the author's own scope
-  only, as the set of people rather than a count; the v1 recipient-state rows of a superseded context
-  are left out as well - see docs/sync-contract-v1.md.
+- v1 `MessageDelivery.recipientAccountContextIds` (history, delta and live) and `POST sync/v1/recipients`,
+  on the author's own scope only, as the set of people rather than a count. There a superseded context
+  stays a recipient of the old messages its stints permitted, like a removed member, until the same
+  person's current context is counted for that message (`MessageRecipients`,
+  `IChatAccessAuthority.DescribeSupersededParticipantsAsync`); its v1 recipient-state rows follow the
+  same rule - see docs/sync-contract-v1.md.
 
 The numerators are the per-recipient statuses the same page already carried.
 

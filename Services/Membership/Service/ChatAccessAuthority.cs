@@ -187,6 +187,42 @@ public sealed class ChatAccessAuthority(
 		return participants;
 	}
 
+	public async Task<IReadOnlyList<ChatParticipantAccess>> DescribeSupersededParticipantsAsync(int legacyChatId, CancellationToken ct = default)
+	{
+		string chatId = SyncChatIdentity.IdOf(legacyChatId);
+
+		var stints = await db.SyncMemberships.AsNoTracking()
+			.Where(m => m.ChatId == chatId && m.Account.EndedAtUtc != null)
+			.Select(m => new { Stint = m, m.Account.LegacyUserId, EndedAtUtc = m.Account.EndedAtUtc!.Value })
+			.ToListAsync(ct);
+
+		if (stints.Count == 0)
+		{
+			return [];
+		}
+
+		string[] stintIds = [.. stints.Select(s => s.Stint.Id)];
+		List<SyncMembershipSharedHistoryWindowEntity> sharedWindows = await db.SyncMembershipSharedHistoryWindows.AsNoTracking()
+			.Where(w => stintIds.Contains(w.MembershipId))
+			.ToListAsync(ct);
+
+		List<ChatParticipantAccess> participants = [];
+		foreach (var byAccount in stints.GroupBy(s => s.Stint.AccountId, StringComparer.Ordinal))
+		{
+			DateTime ended = byAccount.First().EndedAtUtc;
+			ChatAccess access = BuildAccess([.. byAccount.Select(s => s.Stint)], sharedWindows);
+
+			LegacyHistoryWindow[] windows = [.. access.Windows
+				.Where(w => w.FromUtc is null || w.FromUtc <= ended)
+				.Select(w => w with { ThroughUtc = w.ThroughUtc is DateTime through && through < ended ? through : ended, IsFrozen = true })];
+
+			participants.Add(new ChatParticipantAccess(
+				byAccount.First().LegacyUserId, byAccount.Key, new ChatAccess(ChatAccessState.Frozen, windows)));
+		}
+
+		return participants;
+	}
+
 	public async Task<IReadOnlyList<int>> ActiveLegacyRecipientsAsync(
 		int legacyChatId, IReadOnlyCollection<int> candidateLegacyUserIds, CancellationToken ct = default)
 	{

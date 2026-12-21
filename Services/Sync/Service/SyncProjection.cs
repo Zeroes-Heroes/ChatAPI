@@ -247,18 +247,31 @@ public sealed class SyncProjection(
 				StringComparer.Ordinal);
 		}
 
-		// A superseded context's rows are left out, as IChatAccessAuthority.DescribeParticipantsAsync
-		// leaves the context out: its person reads on through the fresh context, and both would otherwise
-		// be shown as two people.
-		var live = await db.SyncMessageRecipientStates.AsNoTracking()
-			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId)
-				&& (s.Membership.Account.EndedAtUtc == null || s.AccountId == scopeAccountId))
+		var rows = await db.SyncMessageRecipientStates.AsNoTracking()
+			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId))
 			.Select(s => new
 			{
 				s.MessageId, s.AccountId, s.MembershipId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason,
 				s.SeenAcceptedSequence, s.SeenScopeSequence, s.SeenScopeNeverCounted,
+				Superseded = s.Membership.Account.EndedAtUtc != null,
 			})
 			.ToListAsync(ct);
+
+		// A superseded context's row stays exactly while the context is still one of the message's
+		// recipients, so the states and the recipient set name the same people.
+		string[] withSuperseded = [.. rows
+			.Where(r => r.Superseded && !string.Equals(r.AccountId, scopeAccountId, StringComparison.Ordinal))
+			.Select(r => r.MessageId)
+			.Distinct(StringComparer.Ordinal)];
+		IReadOnlyDictionary<string, IReadOnlyList<string>> recipientsOf = withSuperseded.Length == 0
+			? new Dictionary<string, IReadOnlyList<string>>()
+			: await ActiveRecipientSetsAsync(scope.ChatId, await db.SyncMessages.AsNoTracking()
+				.Where(m => m.ChatId == scope.ChatId && withSuperseded.Contains(m.Id))
+				.Select(m => new MessageFacts(m.Id, m.SenderAccountId, m.CreatedAtUtc))
+				.ToListAsync(ct), ct);
+		var live = rows.Where(r => !r.Superseded
+			|| string.Equals(r.AccountId, scopeAccountId, StringComparison.Ordinal)
+			|| (recipientsOf.TryGetValue(r.MessageId, out IReadOnlyList<string>? recipients) && recipients.Contains(r.AccountId, StringComparer.Ordinal)));
 
 		// One canonical state per (message, person), never one per stint row: a public mark is one fact
 		// about one person, and emitting the rows of a rejoined person separately would let a surface
@@ -349,11 +362,12 @@ public sealed class SyncProjection(
 	}
 
 	/// <summary>
-	/// "Получателите се броят по хора": the author's device may already hold a person's earlier context,
-	/// in a delivered recipient set or a state row, from before that person's fresh start. Once the fresh
-	/// context reports about the same message, the author's copy of that state names the earlier contexts
-	/// it replaces, so the device can retire them instead of counting the person twice. Only the author's
-	/// own messages, and only a current context naming ended contexts of the same person in this chat.
+	/// "Получателите се броят по хора": a person's earlier context stays a recipient of its old messages,
+	/// in a delivered recipient set or a state row, until the person's fresh context is counted for the
+	/// same message (<see cref="MessageRecipients"/>). Once the fresh context reports about that message,
+	/// the author's copy of its state names the earlier contexts it replaces, so the device can retire
+	/// them instead of counting the person twice. Only the author's own messages, and only a current
+	/// context naming ended contexts of the same person in this chat.
 	/// </summary>
 	private async Task<ILookup<string, MessageRecipientState>> WithSupersededContextsAsync(
 		SyncScopeContext scope, string? scopeAccountId, ILookup<string, MessageRecipientState> states, CancellationToken ct)
@@ -405,8 +419,8 @@ public sealed class SyncProjection(
 	/// <summary>
 	/// The recipient set of each message for its AUTHOR's own scope: the people entitled to it, author
 	/// excluded, plus anyone who has already reported something about it - the denominator of the group
-	/// proportions ("Получателите се броят по хора, като подателят е изключен"). An active scope answers
-	/// with today's rights through the same participant check acceptance counts unread with
+	/// proportions (<see cref="MessageRecipients"/>). An active scope answers with today's rights through
+	/// the same participant check acceptance counts unread with
 	/// (<see cref="IChatAccessAuthority.DescribeParticipantsAsync"/>), so a removed member whose archive
 	/// covers a message stays in its set and a member added later is in it only for the history shared
 	/// with it. A frozen scope answers from its own freeze-time status snapshot, which already holds one
@@ -417,68 +431,74 @@ public sealed class SyncProjection(
 	public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> RecipientSetsAsync(
 		SyncScopeContext scope, IReadOnlyList<SyncMessageEntity> ownMessages, CancellationToken ct)
 	{
-		Dictionary<string, IReadOnlyList<string>> result = new(StringComparer.Ordinal);
 		if (ownMessages.Count == 0)
 		{
-			return result;
+			return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+		}
+
+		if (!scope.IsFrozen)
+		{
+			return await ActiveRecipientSetsAsync(
+				scope.ChatId, [.. ownMessages.Select(m => new MessageFacts(m.Id, m.SenderAccountId, m.CreatedAtUtc))], ct);
 		}
 
 		string[] ids = [.. ownMessages.Select(m => m.Id)];
+		var frozen = await db.SyncMembershipMessageStatusSnapshots.AsNoTracking()
+			.Where(s => s.MembershipId == scope.MembershipId && ids.Contains(s.MessageId))
+			.Select(s => new { s.MessageId, s.RecipientAccountId })
+			.ToListAsync(ct);
 
-		if (scope.IsFrozen)
+		Dictionary<string, IReadOnlyList<string>> result = new(StringComparer.Ordinal);
+		foreach (SyncMessageEntity message in ownMessages)
 		{
-			var frozen = await db.SyncMembershipMessageStatusSnapshots.AsNoTracking()
-				.Where(s => s.MembershipId == scope.MembershipId && ids.Contains(s.MessageId))
-				.Select(s => new { s.MessageId, s.RecipientAccountId })
-				.ToListAsync(ct);
-
-			foreach (SyncMessageEntity message in ownMessages)
-			{
-				result[message.Id] = [.. frozen
-					.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal)
-						&& !string.Equals(s.RecipientAccountId, message.SenderAccountId, StringComparison.Ordinal))
-					.Select(s => s.RecipientAccountId)
-					.Distinct(StringComparer.Ordinal)
-					.Order(StringComparer.Ordinal)];
-			}
-
-			return result;
+			result[message.Id] = [.. frozen
+				.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal)
+					&& !string.Equals(s.RecipientAccountId, message.SenderAccountId, StringComparison.Ordinal))
+				.Select(s => s.RecipientAccountId)
+				.Distinct(StringComparer.Ordinal)
+				.Order(StringComparer.Ordinal)];
 		}
 
-		if (!int.TryParse(scope.ChatId, NumberStyles.None, CultureInfo.InvariantCulture, out int legacyChatId))
+		return result;
+	}
+
+	private sealed record MessageFacts(string Id, string SenderAccountId, DateTime CreatedAtUtc);
+
+	/// <summary>Today's recipients of each message, whoever wrote it.</summary>
+	private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> ActiveRecipientSetsAsync(
+		string chatId, IReadOnlyList<MessageFacts> messages, CancellationToken ct)
+	{
+		Dictionary<string, IReadOnlyList<string>> result = new(StringComparer.Ordinal);
+		if (messages.Count == 0
+			|| !int.TryParse(chatId, NumberStyles.None, CultureInfo.InvariantCulture, out int legacyChatId))
 		{
 			return result;
 		}
 
 		IReadOnlyList<ChatParticipantAccess> participants = await authority.DescribeParticipantsAsync(legacyChatId, ct);
+		IReadOnlyList<ChatParticipantAccess> superseded = await authority.DescribeSupersededParticipantsAsync(legacyChatId, ct);
 
-		// Only current contexts, the same boundary the participants above have.
-		var reported = await db.SyncMessageRecipientStates.AsNoTracking()
-			.Where(s => s.ChatId == scope.ChatId && ids.Contains(s.MessageId) && s.Membership.Account.EndedAtUtc == null)
-			.Select(s => new { s.MessageId, s.AccountId, s.Membership.Account.LegacyUserId })
-			.ToListAsync(ct);
+		string[] ids = [.. messages.Select(m => m.Id)];
+		ILookup<string, MessageRecipients.Reporter> reported = (await db.SyncMessageRecipientStates.AsNoTracking()
+				.Where(s => s.ChatId == chatId && ids.Contains(s.MessageId))
+				.Select(s => new { s.MessageId, s.AccountId, s.Membership.Account.LegacyUserId, Superseded = s.Membership.Account.EndedAtUtc != null })
+				.ToListAsync(ct))
+			.ToLookup(s => s.MessageId, s => new MessageRecipients.Reporter(s.AccountId, s.LegacyUserId, s.Superseded), StringComparer.Ordinal);
 
-		string[] senders = [.. ownMessages.Select(m => m.SenderAccountId).Distinct(StringComparer.Ordinal)];
+		string[] senders = [.. messages.Select(m => m.SenderAccountId).Distinct(StringComparer.Ordinal)];
 		Dictionary<string, int> senderLegacyUser = await db.SyncAccounts.AsNoTracking()
 			.Where(a => senders.Contains(a.Id))
 			.ToDictionaryAsync(a => a.Id, a => a.LegacyUserId, StringComparer.Ordinal, ct);
 
-		foreach (SyncMessageEntity message in ownMessages)
+		foreach (MessageFacts message in messages)
 		{
-			int? senderUser = senderLegacyUser.TryGetValue(message.SenderAccountId, out int user) ? user : null;
-
-			HashSet<string> recipients = new(participants
-				.Where(p => p.AccountContextId is not null
-					&& p.LegacyUserId != senderUser
-					&& p.Access.PermitsMessageAt(message.CreatedAtUtc))
-				.Select(p => p.AccountContextId!), StringComparer.Ordinal);
-
-			recipients.UnionWith(reported
-				.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal) && s.LegacyUserId != senderUser)
-				.Select(s => s.AccountId));
-			recipients.Remove(message.SenderAccountId);
-
-			result[message.Id] = [.. recipients.Order(StringComparer.Ordinal)];
+			result[message.Id] = MessageRecipients.Of(
+				message.CreatedAtUtc,
+				message.SenderAccountId,
+				senderLegacyUser.TryGetValue(message.SenderAccountId, out int user) ? user : null,
+				participants,
+				superseded,
+				reported[message.Id]);
 		}
 
 		return result;

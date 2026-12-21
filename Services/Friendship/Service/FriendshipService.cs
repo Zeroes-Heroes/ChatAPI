@@ -60,14 +60,29 @@ public class FriendshipService(
 		// Re-validated, locked, immediately before the friendship row actually commits - see
 		// TrustedMutation's own doc comment; the broadcast to the other party below only runs after.
 		bool refusedByBlock = false;
+		bool alreadyRelated = false;
 		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
 		{
-			// Re-read inside the transaction: a block committed between the check above and here must stop
-			// the request, not merely have been absent a moment ago.
+			bool wasSuspended = await PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
+				dbContext, relations, senderUserId, targetUser.Id, default);
+
+			// Re-read under the pair's lock: a block, or an answer to an earlier request, committed between
+			// the checks above and here must stop the request, not merely have been absent a moment ago.
 			PersonalBlockPair current = await relations.BlocksBetweenAsync(senderUserId, targetUser.Id);
 			if (current.AnyBlock)
 			{
 				refusedByBlock = true;
+				return;
+			}
+
+			if (friendship is not null)
+				await dbContext.Entry(friendship).ReloadAsync();
+			else
+				friendship = await friendRepo.GetAnyFriendshipByUserIds([senderUserId, targetUser.Id]);
+
+			if (friendship is not null && friendship.Status != FriendshipStatus.Rejected)
+			{
+				alreadyRelated = true;
 				return;
 			}
 
@@ -76,6 +91,8 @@ public class FriendshipService(
 			else
 				friendship.Status = FriendshipStatus.Pending;
 			await friendRepo.SaveChangesAsync();
+			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(
+				dbContext, relations, senderUserId, targetUser.Id, wasSuspended, DateTime.UtcNow, default);
 		});
 
 		if (!trust.IsTrusted)
@@ -86,6 +103,11 @@ public class FriendshipService(
 		if (refusedByBlock)
 		{
 			return Result<FriendshipDTO>.Failure("You cannot add this contact.", HttpStatusCode.Forbidden);
+		}
+
+		if (alreadyRelated)
+		{
+			return Result<FriendshipDTO>.Failure("You already have relations with this user.", HttpStatusCode.Conflict);
 		}
 
 		UserEntity senderUser = (await userRepo.GetUserNoTracking(senderUserId))!;

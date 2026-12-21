@@ -90,6 +90,14 @@ public interface IChatAccessAuthority
 	Task<IReadOnlyList<ChatParticipantAccess>> DescribeParticipantsAsync(int legacyChatId, CancellationToken ct = default);
 
 	/// <summary>
+	/// The counterpart of <see cref="DescribeParticipantsAsync"/> for the superseded contexts (plan/06 fresh
+	/// start) that hold a stint in this chat: each with its windows closed, as an archive, at the moment the
+	/// context ended. Only the recipient count of old messages asks for it (<see cref="MessageRecipients"/>);
+	/// it grants nobody anything.
+	/// </summary>
+	Task<IReadOnlyList<ChatParticipantAccess>> DescribeSupersededParticipantsAsync(int legacyChatId, CancellationToken ct = default);
+
+	/// <summary>
 	/// Of <paramref name="candidateLegacyUserIds"/>, those whose CURRENT account context is an active
 	/// member of this chat - i.e. who may receive new content. Used for live fan-out and for the push
 	/// dispatch, so a removed or departed member stops receiving new messages immediately while keeping

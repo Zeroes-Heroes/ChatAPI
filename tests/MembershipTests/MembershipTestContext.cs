@@ -216,6 +216,8 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 
 	public static ISyncProfileService SyncProfiles(AppDbContext db) => new SyncProfileService(db, Profiles(db));
 
+	public ISyncRecipientSetService SyncRecipientSets(AppDbContext db) => new SyncRecipientSetService(db, Authority(db), Projection(db));
+
 	public ISyncRetention SyncRetention(AppDbContext db) =>
 		new SyncRetentionService(db, Clock, NullLogger<SyncRetentionService>.Instance);
 

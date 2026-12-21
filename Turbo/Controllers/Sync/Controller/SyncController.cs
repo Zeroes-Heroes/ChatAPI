@@ -30,7 +30,7 @@ namespace Turbo.Controllers.Sync.Controller;
 [ApiController]
 [Authorize]
 [Route("sync/v1")]
-public class SyncController(ISyncPageService pages, ISyncProfileService profiles) : ControllerBase
+public class SyncController(ISyncPageService pages, ISyncProfileService profiles, ISyncRecipientSetService recipients) : ControllerBase
 {
 	/// <summary>
 	/// A page REQUEST is a handful of identifiers and one opaque cursor; anything larger is refused
@@ -56,6 +56,10 @@ public class SyncController(ISyncPageService pages, ISyncProfileService profiles
 	/// <summary>Member identities by account context, under the unknown rule; at most <see cref="SyncProtocol.MaxPageItems"/> ids.</summary>
 	[HttpPost("profiles")]
 	public Task<IActionResult> Profiles(CancellationToken ct) => ReadAsync<ProfileQuery, ProfilePage>(profiles.ResolveAsync, ct);
+
+	/// <summary>The recipient set of one of the caller's own messages, for a live author delivery that left it out.</summary>
+	[HttpPost("recipients")]
+	public Task<IActionResult> Recipients(CancellationToken ct) => ReadAsync<RecipientSetQuery, MessageRecipientSet>(recipients.ReadAsync, ct);
 
 	private Task<IActionResult> ReadAsync(
 		Func<ClaimsPrincipal, SyncPageRequest, CancellationToken, Task<SyncResult<SyncPage>>> read, CancellationToken ct) =>

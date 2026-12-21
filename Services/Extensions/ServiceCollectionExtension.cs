@@ -335,6 +335,7 @@ public static class ServiceCollectionExtension
 			.AddScoped<ISyncSessionService, SyncSessionService>()
 			.AddScoped<ISyncPageService, SyncPageService>()
 			.AddScoped<ISyncProfileService, SyncProfileService>()
+			.AddScoped<ISyncRecipientSetService, SyncRecipientSetService>()
 			.AddScoped<ISyncRetention, SyncRetentionService>()
 			// Periodic bounded replay-payload cleanup + cross-replica idle-connection revalidation - see
 			// SessionMaintenanceHostedService's own doc comment for why these two small, unrelated jobs

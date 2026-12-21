@@ -90,6 +90,7 @@ public class ControllerAuthorizationMetadataTests
 		nameof(SyncController.History),
 		nameof(SyncController.Delta),
 		nameof(SyncController.Profiles),
+		nameof(SyncController.Recipients),
 	];
 
 	/// <summary>
