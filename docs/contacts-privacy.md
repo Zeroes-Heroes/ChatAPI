@@ -113,12 +113,12 @@ mutation here: a read-time answer is not a write-time authorization.
 
 ## Locks, concurrency and recovery
 
-- **No new lock order.** The relation write itself stops at the device/session rows `TrustedMutation`
-  already locks (account → device → session). Only when the correspondence suspension between the two
-  people flips does `PersonalCorrespondenceJournal` then take each projected Direct chat's counter
-  (ascending chat id) and the catalog counters of its active stints (ascending legacy user id), which is
-  stage 07's account → device → session → chat → catalog order. The same journal runs after
-  `POST /friends/request-respond` changes a status.
+- **Lock order: account → device → session → pair → chat → catalog.** Every relation write — `POST /friends/block`,
+  `unblock`, `remove`, `add/{targetPhone}` and `request-respond` — runs inside `TrustedMutation`
+  (account → device → session) and first takes the pair's advisory lock through
+  `PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync`, then reads the suspension. Only when
+  the suspension flips does `AppendIfFlippedAsync` take each projected Direct chat's counter (ascending
+  chat id) and the catalog counters of its active stints (ascending legacy user id).
 - **A send racing a block** has exactly one serialization point, the one stage 07 built:
   `BaseHub.SendMessage` calls `LockChatAndAuthorizeAsync`, which takes the chat's
   `SyncChatSequenceCounters` row `FOR UPDATE` inside the write transaction and then re-reads the rights
