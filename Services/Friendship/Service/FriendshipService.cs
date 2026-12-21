@@ -250,10 +250,13 @@ public class FriendshipService(
 
 		// Re-validated, locked, immediately before the status change actually commits - see
 		// TrustedMutation's own doc comment; the broadcast to the original sender below only runs after.
-		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, () =>
+		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
 		{
+			bool wasSuspended = await PersonalCorrespondenceJournal.IsSuspendedAsync(relations, senderUserId, targetUserId, default);
 			friendship.Status = newStatus;
-			return friendRepo.SaveChangesAsync();
+			await friendRepo.SaveChangesAsync();
+			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(
+				dbContext, relations, senderUserId, targetUserId, wasSuspended, DateTime.UtcNow, default);
 		});
 
 		if (!trust.IsTrusted)
@@ -264,6 +267,9 @@ public class FriendshipService(
 		await NotifyFriendshipStatusChange(senderUserId, targetUserId, newStatus);
 
 		await hubContext.Clients.GetUserById(senderUserId).SendAsync(FriendRequestAnswer, new FriendRequestModelAnswerModel(targetUserId, (int)newStatus));
+		// The answer can flip the v1 send right on both accounts, so the responder's other devices need
+		// the signal too; their copy names the request's sender, the contact whose status changed for them.
+		await hubContext.Clients.GetUserById(targetUserId).SendAsync(FriendRequestAnswer, new FriendRequestModelAnswerModel(senderUserId, (int)newStatus));
 
 		return Result.Success();
 	}

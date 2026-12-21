@@ -21,6 +21,8 @@ using Services.Crypto.Service;
 using Services.Delivery;
 using Services.Delivery.Interface;
 using Services.Delivery.Service;
+using Services.Friendship.Interface;
+using Services.Friendship.Service;
 using Services.Keys.Interface;
 using Services.Keys.Service;
 using Services.Membership.Interface;
@@ -28,6 +30,8 @@ using Services.Membership.Service;
 using Services.Messaging.Interface;
 using Services.Messaging.Service;
 using Services.NotificationDispatch.Interface;
+using Services.Repositories.Friendship.Repository;
+using Services.Repositories.User.Repository;
 using Services.Sessions;
 using Services.Sessions.Service;
 using Services.Statuses.Interface;
@@ -106,6 +110,19 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			new NoOpNotificationDispatch(),
 			NullLogger<PersonalRelationService>.Instance,
 			Clock);
+
+	/// <summary>The legacy friendship writer, over the same relation services and trust checker as <see cref="PersonalRelations"/>.</summary>
+	public IFriendshipService Friendships(AppDbContext db) =>
+		new FriendshipService(
+			new UserRepository(db),
+			new FriendshipRepository(db),
+			Hub,
+			new NoOpNotificationDispatch(),
+			db,
+			new SessionTrustChecker(db, Clock),
+			Relations(db),
+			PersonalRelations(db),
+			Profiles(db));
 
 	/// <summary>Stage 11's author-key registry, over the REAL access authority, membership writer and trust checker.</summary>
 	public IAuthorKeyRegistry AuthorKeys(AppDbContext db) =>
@@ -187,6 +204,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			AuthorKeys(db),
 			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(new FixedMasterSecretProvider())),
 			new ProtectedMessageKeyStore(),
+			Authority(db),
 			NullLogger<SyncProjection>.Instance);
 
 	public ISyncSessionService SyncSessions(AppDbContext db) =>
@@ -194,6 +212,8 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 
 	public ISyncPageService SyncPages(AppDbContext db) =>
 		new SyncPageService(db, Authority(db), Cursors(db), Projection(db), Clock, NullLogger<SyncPageService>.Instance);
+
+	public static ISyncProfileService SyncProfiles(AppDbContext db) => new SyncProfileService(db, Profiles(db));
 
 	public ISyncRetention SyncRetention(AppDbContext db) =>
 		new SyncRetentionService(db, Clock, NullLogger<SyncRetentionService>.Instance);

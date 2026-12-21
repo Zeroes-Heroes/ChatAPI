@@ -7,8 +7,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Contacts.Interface;
 using Services.Contacts.Models;
+using Services.Hubs.Models;
 using Services.Membership.Models;
 using Services.Utilities;
+using Services.Utilities.Statics;
 using Xunit;
 
 namespace MembershipTests;
@@ -343,6 +345,65 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		Assert.False(refused.IsSuccess);
 		Assert.Equal((int)System.Net.HttpStatusCode.Unauthorized, refused.StatusCode);
 		Assert.Equal(0, await db.SyncPersonalBlocks.CountAsync(x => x.BlockerUserId == a.LegacyUserId));
+	}
+
+	[Theory]
+	[InlineData(FriendshipStatus.Accepted)]
+	[InlineData(FriendshipStatus.Rejected)]
+	public async Task AnsweringARequest_SignalsBothAccounts_EachNamingTheOtherParty(FriendshipStatus answer)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember responder = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, responder.LegacyUserId));
+		await db.SaveChangesAsync();
+
+		context.Hub.Sent.Clear();
+		Result result = await context.Friendships(db).RespondToFriendRequest(
+			sender.LegacyUserId, responder.LegacyUserId, answer, responder.Principal);
+		Assert.True(result.IsSuccess);
+
+		SentEvent[] published = [.. context.Hub.Sent.Where(e => e.Event == LiveEvents.FriendRequestAnswer)];
+		Assert.Equal(2, published.Length);
+
+		FriendRequestModelAnswerModel toSender = (FriendRequestModelAnswerModel)published
+			.Single(e => e.Audience.SequenceEqual([sender.LegacyUserId.ToString()])).Payload!;
+		FriendRequestModelAnswerModel toResponder = (FriendRequestModelAnswerModel)published
+			.Single(e => e.Audience.SequenceEqual([responder.LegacyUserId.ToString()])).Payload!;
+
+		Assert.Equal(new FriendRequestModelAnswerModel(responder.LegacyUserId, (int)answer), toSender);
+		Assert.Equal(new FriendRequestModelAnswerModel(sender.LegacyUserId, (int)answer), toResponder);
+	}
+
+	[Fact]
+	public async Task AnsweringARequest_AwaitsTheResponderCopy_BeforeItCompletes()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember responder = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, responder.LegacyUserId));
+		await db.SaveChangesAsync();
+
+		context.Hub.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		Task<Result> answering = context.Friendships(db).RespondToFriendRequest(
+			sender.LegacyUserId, responder.LegacyUserId, FriendshipStatus.Accepted, responder.Principal);
+
+		using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+		while (!context.Hub.Sent.ToArray().Any(e => e.Event == LiveEvents.FriendRequestAnswer))
+		{
+			Assert.False(answering.IsCompleted, "RespondToFriendRequest completed without sending its answer.");
+			await Task.Delay(10, timeout.Token);
+		}
+
+		Assert.False(answering.IsCompleted);
+		context.Hub.SendGate.SetResult();
+
+		Assert.True((await answering).IsSuccess);
+		Assert.Equal(2, context.Hub.Sent.Count(e => e.Event == LiveEvents.FriendRequestAnswer));
 	}
 
 	/// <summary>Two accepted contacts and the projected personal chat between them.</summary>

@@ -62,7 +62,9 @@ public sealed record ChatSnapshot(
     IReadOnlyList<MembershipSnapshot> Memberships,
     UnreadState Unread,
     string? LastMessageId,
-    string? LastMessageCreatedAtUtc);
+    string? LastMessageCreatedAtUtc,
+    // Per account: an active stint whose personal correspondence is not suspended. False for an archive.
+    bool CanSendNewMessages);
 
 public sealed record SyncPage(
     int ProtocolVersion,
@@ -135,3 +137,17 @@ public sealed record LiveEvent(
     string RightsVersion,
     SyncChange Change);
 
+
+public sealed record ProfileQuery(
+    int ProtocolVersion,
+    IReadOnlyList<string> AccountContextIds);
+
+// Unknown profiles carry the literal name "unknown" and an empty phone.
+public sealed record MemberProfile(
+    string AccountContextId,
+    bool Known,
+    string Name,
+    string Phone);
+
+public sealed record ProfilePage(
+    IReadOnlyList<MemberProfile> Profiles);

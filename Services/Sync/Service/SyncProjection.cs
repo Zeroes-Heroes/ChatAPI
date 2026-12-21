@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Database.Context;
 using Database.Entities.Sync;
@@ -10,6 +11,8 @@ using Services.Crypto;
 using Services.Keys;
 using Services.Keys.Interface;
 using Services.Keys.Models;
+using Services.Membership.Interface;
+using Services.Membership.Models;
 using Services.Sessions;
 using Services.Statuses.Models;
 using Services.Sync.Contracts;
@@ -39,6 +42,7 @@ public sealed class SyncProjection(
 	IAuthorKeyRegistry authorKeys,
 	IMessageKeyProvisioningService messageKeys,
 	IProtectedMessageKeyStore keyStore,
+	IChatAccessAuthority authority,
 	ILogger<SyncProjection> logger)
 {
 	/// <summary>One message and the status changes a page reports with it - added to a page whole, never split.</summary>
@@ -99,6 +103,9 @@ public sealed class SyncProjection(
 			? await DeviceStatesAsync(caller.Device, ids, ct)
 			: EmptyLookup<MessageDeviceState>();
 
+		IReadOnlyDictionary<string, IReadOnlyList<string>> recipientSets = await RecipientSetsAsync(
+			scope, [.. messages.Where(m => string.Equals(m.SenderAccountId, caller.AccountContextId, StringComparison.Ordinal))], ct);
+
 		Dictionary<string, byte[]> spkiCache = new(StringComparer.Ordinal);
 		List<MessageGroup> groups = [];
 
@@ -151,8 +158,11 @@ public sealed class SyncProjection(
 			{
 				continue;
 			}
-			delivery = delivery with { ScopeSeen = recipientStates[message.Id]
-				.Select(s => s.ScopeSeen).FirstOrDefault(s => s is not null) };
+			delivery = delivery with
+			{
+				ScopeSeen = recipientStates[message.Id].Select(s => s.ScopeSeen).FirstOrDefault(s => s is not null),
+				RecipientAccountContextIds = recipientSets.GetValueOrDefault(message.Id),
+			};
 
 			changes.Insert(0, SyncChangeFactory.Message(scope, delivery, message.ChangeSequence));
 		}
@@ -237,15 +247,6 @@ public sealed class SyncProjection(
 				StringComparer.Ordinal);
 		}
 
-		var live = await db.SyncMessageRecipientStates.AsNoTracking()
-			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId))
-			.Select(s => new
-			{
-				s.MessageId, s.AccountId, s.MembershipId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason,
-				s.SeenAcceptedSequence, s.SeenScopeSequence, s.SeenScopeNeverCounted,
-			})
-			.ToListAsync(ct);
-
 		// Part 4d: whose per-stint row this page may speak about - the scope's own stint belongs to
 		// exactly one account, and that is the only account whose row-level detail this caller is
 		// entitled to (and the only one it has any use for). One keyed read per page.
@@ -253,6 +254,19 @@ public sealed class SyncProjection(
 			.Where(m => m.Id == scope.MembershipId)
 			.Select(m => m.AccountId)
 			.FirstOrDefaultAsync(ct);
+
+		// A superseded context's rows are left out, as IChatAccessAuthority.DescribeParticipantsAsync
+		// leaves the context out: its person reads on through the fresh context, and both would otherwise
+		// be shown as two people.
+		var live = await db.SyncMessageRecipientStates.AsNoTracking()
+			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId)
+				&& (s.Membership.Account.EndedAtUtc == null || s.AccountId == scopeAccountId))
+			.Select(s => new
+			{
+				s.MessageId, s.AccountId, s.MembershipId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason,
+				s.SeenAcceptedSequence, s.SeenScopeSequence, s.SeenScopeNeverCounted,
+			})
+			.ToListAsync(ct);
 
 		// One canonical state per (message, person), never one per stint row: a public mark is one fact
 		// about one person, and emitting the rows of a rejoined person separately would let a surface
@@ -325,6 +339,88 @@ public sealed class SyncProjection(
 		}
 
 		return result.ToLookup(s => s.MessageId, StringComparer.Ordinal);
+	}
+
+	/// <summary>
+	/// The recipient set of each message for its AUTHOR's own scope: the people entitled to it, author
+	/// excluded, plus anyone who has already reported something about it - the denominator of the group
+	/// proportions ("Получателите се броят по хора, като подателят е изключен"). An active scope answers
+	/// with today's rights through the same participant check acceptance counts unread with
+	/// (<see cref="IChatAccessAuthority.DescribeParticipantsAsync"/>), so a removed member whose archive
+	/// covers a message stays in its set and a member added later is in it only for the history shared
+	/// with it. A frozen scope answers from its own freeze-time status snapshot, which already holds one
+	/// row per entitled person.
+	///
+	/// Callers pass only messages the scope's own account wrote: nobody else is told who may read what.
+	/// </summary>
+	public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> RecipientSetsAsync(
+		SyncScopeContext scope, IReadOnlyList<SyncMessageEntity> ownMessages, CancellationToken ct)
+	{
+		Dictionary<string, IReadOnlyList<string>> result = new(StringComparer.Ordinal);
+		if (ownMessages.Count == 0)
+		{
+			return result;
+		}
+
+		string[] ids = [.. ownMessages.Select(m => m.Id)];
+
+		if (scope.IsFrozen)
+		{
+			var frozen = await db.SyncMembershipMessageStatusSnapshots.AsNoTracking()
+				.Where(s => s.MembershipId == scope.MembershipId && ids.Contains(s.MessageId))
+				.Select(s => new { s.MessageId, s.RecipientAccountId })
+				.ToListAsync(ct);
+
+			foreach (SyncMessageEntity message in ownMessages)
+			{
+				result[message.Id] = [.. frozen
+					.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal)
+						&& !string.Equals(s.RecipientAccountId, message.SenderAccountId, StringComparison.Ordinal))
+					.Select(s => s.RecipientAccountId)
+					.Distinct(StringComparer.Ordinal)
+					.Order(StringComparer.Ordinal)];
+			}
+
+			return result;
+		}
+
+		if (!int.TryParse(scope.ChatId, NumberStyles.None, CultureInfo.InvariantCulture, out int legacyChatId))
+		{
+			return result;
+		}
+
+		IReadOnlyList<ChatParticipantAccess> participants = await authority.DescribeParticipantsAsync(legacyChatId, ct);
+
+		// Only current contexts, the same boundary the participants above have.
+		var reported = await db.SyncMessageRecipientStates.AsNoTracking()
+			.Where(s => s.ChatId == scope.ChatId && ids.Contains(s.MessageId) && s.Membership.Account.EndedAtUtc == null)
+			.Select(s => new { s.MessageId, s.AccountId, s.Membership.Account.LegacyUserId })
+			.ToListAsync(ct);
+
+		string[] senders = [.. ownMessages.Select(m => m.SenderAccountId).Distinct(StringComparer.Ordinal)];
+		Dictionary<string, int> senderLegacyUser = await db.SyncAccounts.AsNoTracking()
+			.Where(a => senders.Contains(a.Id))
+			.ToDictionaryAsync(a => a.Id, a => a.LegacyUserId, StringComparer.Ordinal, ct);
+
+		foreach (SyncMessageEntity message in ownMessages)
+		{
+			int? senderUser = senderLegacyUser.TryGetValue(message.SenderAccountId, out int user) ? user : null;
+
+			HashSet<string> recipients = new(participants
+				.Where(p => p.AccountContextId is not null
+					&& p.LegacyUserId != senderUser
+					&& p.Access.PermitsMessageAt(message.CreatedAtUtc))
+				.Select(p => p.AccountContextId!), StringComparer.Ordinal);
+
+			recipients.UnionWith(reported
+				.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal) && s.LegacyUserId != senderUser)
+				.Select(s => s.AccountId));
+			recipients.Remove(message.SenderAccountId);
+
+			result[message.Id] = [.. recipients.Order(StringComparer.Ordinal)];
+		}
+
+		return result;
 	}
 
 	/// <summary>
@@ -444,6 +540,12 @@ public sealed class SyncProjection(
 		long messageBound = await MessageBoundAsync(scope, ct);
 		var last = await PermittedMessagesAsync(scope, from: 0, through: messageBound, limit: 1, newestFirst: true, ct);
 
+		// Today's right of this scope's own account, not the session's fixed view: a block or a removed
+		// contact closes new personal correspondence at once, and an archive never sends.
+		bool canSendNewMessages = !scope.IsFrozen
+			&& int.TryParse(chat.Id, NumberStyles.None, CultureInfo.InvariantCulture, out int legacyChatId)
+			&& (await authority.GetForAccountAsync(unread.AccountContextId, legacyChatId, ct)).CanSendNewMessages;
+
 		return new ChatSnapshot(
 			chat.Id,
 			// The chat's own fixed position in this session: a later page can never replace it with an
@@ -455,7 +557,8 @@ public sealed class SyncProjection(
 			[membership],
 			unread,
 			last.Count > 0 ? last[0].Id : null,
-			last.Count > 0 ? RfcTimestamp.Format(last[0].CreatedAtUtc) : null);
+			last.Count > 0 ? RfcTimestamp.Format(last[0].CreatedAtUtc) : null,
+			canSendNewMessages);
 	}
 
 	/// <summary>

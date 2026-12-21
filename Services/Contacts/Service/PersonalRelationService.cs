@@ -23,9 +23,10 @@ namespace Services.Contacts.Service;
 /// See <see cref="IPersonalRelationService"/>. The only writer of <c>SyncPersonalBlocks</c>, and the
 /// only place a contact removal is written.
 ///
-/// Locking: this module takes no chat lock and allocates no sequence, so it adds nothing to stage 07's
-/// account -&gt; device -&gt; session -&gt; chat -&gt; catalog order; it stops at the device/session row
-/// <see cref="TrustedMutation"/> already takes. A send racing a block still has exactly one
+/// Locking: the relation write itself stops at the device/session row <see cref="TrustedMutation"/>
+/// already takes. Only when the correspondence suspension flips does
+/// <see cref="PersonalCorrespondenceJournal"/> then take the personal chat's counter and the catalog
+/// counters, in stage 07's account -&gt; device -&gt; session -&gt; chat -&gt; catalog order. A send racing a block still has exactly one
 /// serialization point - <c>BaseHub.SendMessage</c>'s <c>LockChatAndAuthorizeAsync</c>, which re-reads
 /// the rights (now including this block) under the chat's own counter row - so either the message
 /// commits before the block is visible, or the send waits and is then refused.
@@ -167,8 +168,12 @@ public sealed class PersonalRelationService(
 
 		// Re-validated, locked, immediately before the row actually commits - see TrustedMutation's own
 		// doc comment; the broadcast below only ever runs after a successful commit.
-		TrustCheckResult trust = await TrustedMutation.RunAsync(
-			db, trustChecker, actingUser, () => mutate(actorId, now, ct), ct);
+		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, actingUser, async () =>
+		{
+			bool wasSuspended = await PersonalCorrespondenceJournal.IsSuspendedAsync(relations, actorId, subjectLegacyUserId, ct);
+			await mutate(actorId, now, ct);
+			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(db, relations, actorId, subjectLegacyUserId, wasSuspended, now, ct);
+		}, ct);
 
 		if (!trust.IsTrusted)
 		{

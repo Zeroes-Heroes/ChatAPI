@@ -150,12 +150,15 @@ public sealed class LiveDeliveryService(
 			foreach (Audience recipient in audience)
 			{
 				MembershipScope scope = recipient.Scope.Scope;
-				ScopeSeenProvenance? scopeSeen = recipient.Scope.IsFrozen
-					|| string.Equals(recipient.AccountContextId, message.SenderAccountId, StringComparison.Ordinal)
+				bool author = string.Equals(recipient.AccountContextId, message.SenderAccountId, StringComparison.Ordinal);
+				ScopeSeenProvenance? scopeSeen = recipient.Scope.IsFrozen || author
 					? null
 					: (await projection.RecipientStateAsync(recipient.Scope, message.Id,
 						recipient.AccountContextId, ct))?.ScopeSeen;
-				string payload = WriteEvent(
+				IReadOnlyList<string>? recipients = author
+					? (await projection.RecipientSetsAsync(recipient.Scope, [message], ct)).GetValueOrDefault(message.Id)
+					: null;
+				string Payload(IReadOnlyList<string>? withRecipients) => WriteEvent(
 					recipient,
 					new SyncChange(
 						task.EventId,
@@ -163,12 +166,20 @@ public sealed class LiveDeliveryService(
 						scope,
 						ChangeKind.Message,
 						Chat: null,
-						Message: new MessageDelivery(envelope, grant, verificationKey, scope, scopeSeen),
+						Message: new MessageDelivery(envelope, grant, verificationKey, scope, scopeSeen, withRecipients),
 						RecipientState: null,
 						DeviceState: null,
 						Unread: null,
 						Membership: null,
 						MembershipEvent: null));
+
+				string payload = Payload(recipients);
+				if (recipients is not null && !FitsHubFrame(payload))
+				{
+					// docs/sync-contract-v1.md: a set that does not fit the hub limit is left to the HTTP
+					// delivery of the same message, which always carries it.
+					payload = Payload(null);
+				}
 
 				sends += await SendToDevicesAsync(devicesOf[recipient.AccountContextId], payload, ct);
 			}
@@ -417,6 +428,14 @@ public sealed class LiveDeliveryService(
 
 		return sends;
 	}
+
+	/// <summary>
+	/// <see cref="SyncProtocol.MaxHubMessageBytes"/> counts the complete SignalR framing, so the event is
+	/// measured inside a JSON hub-protocol invocation with its record separator.
+	/// </summary>
+	private static bool FitsHubFrame(string payload) =>
+		JsonSerializer.SerializeToUtf8Bytes(new { type = 1, target = LiveEvents.SyncChange, arguments = new[] { payload } }).Length + 1
+			<= SyncProtocol.MaxHubMessageBytes;
 
 	private static string WriteEvent(Audience recipient, SyncChange change) =>
 		JsonSerializer.Serialize(

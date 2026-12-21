@@ -112,7 +112,10 @@ is. It is counted per person on both surfaces it travels on:
 - the ACK (`new-message-created.RecipientCount`) — the only moment the author learns it, since no later
   event carries it;
 - `GET /chat/history` (`recipientCount` per message), resolved at the archive's own snapshot for a
-  frozen message.
+  frozen message;
+- v1 `MessageDelivery.recipientAccountContextIds` (history, delta and live), on the author's own scope
+  only, as the set of people rather than a count; the v1 recipient-state rows of a superseded context
+  are left out as well - see docs/sync-contract-v1.md.
 
 The numerators are the per-recipient statuses the same page already carried.
 

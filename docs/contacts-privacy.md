@@ -90,6 +90,8 @@ one sender — asking per recipient would be a pair of queries per device.
 | `personal-relation-changed` (new) | both parties, each with its own copy — the same projection `GET /friends` returns |
 | push (`NotificationForNewMessage`/`NewChat`) | the audience is split once into "knows the sender" and "does not", so one group message is titled with the name for some recipients and `unknown` for the strangers in it |
 | push (accept/reject/block) | resolved for that one recipient; a blocked party therefore reads `unknown`, never the blocker's name |
+| `POST sync/v1/profiles` | v1 identities by account context, from the caller's point of view; ids outside the caller's chats read `unknown` |
+| v1 `ChatSnapshot.canSendNewMessages` | the caller's `ChatAccess.CanSendNewMessages`; a flip journals one `Chat` change per personal chat and one catalog entry per active stint |
 
 `GET /chat/get-chats`, `GET /chat/history` and the hub's message/membership events carry **no profile
 data at all** — only numeric user ids — which is why nothing had to be stripped there. Stage 07 already
@@ -111,9 +113,12 @@ mutation here: a read-time answer is not a write-time authorization.
 
 ## Locks, concurrency and recovery
 
-- **No new lock and no new lock order.** The relation writer takes no chat row and allocates no
-  sequence; it stops at the device/session rows `TrustedMutation` already locks (account → device →
-  session), so it cannot invert stage 07's account → device → session → chat → catalog order.
+- **No new lock order.** The relation write itself stops at the device/session rows `TrustedMutation`
+  already locks (account → device → session). Only when the correspondence suspension between the two
+  people flips does `PersonalCorrespondenceJournal` then take each projected Direct chat's counter
+  (ascending chat id) and the catalog counters of its active stints (ascending legacy user id), which is
+  stage 07's account → device → session → chat → catalog order. The same journal runs after
+  `POST /friends/request-respond` changes a status.
 - **A send racing a block** has exactly one serialization point, the one stage 07 built:
   `BaseHub.SendMessage` calls `LockChatAndAuthorizeAsync`, which takes the chat's
   `SyncChatSequenceCounters` row `FOR UPDATE` inside the write transaction and then re-reads the rights
@@ -160,8 +165,8 @@ dangling.
    `ProfileIdentity` is the single place a later photo field is added.
 3. **Edit/delete (future stage).** `IMessageAuthorshipAuthority` is the gate those operations must pass,
    plus a `TrustedMutation` re-check at the write. Nothing is stubbed.
-4. **Sync-protocol surfaces (stages 13/15).** The v1 wire contract carries no profile data, so when a
-   future surface does render identities it must route them through `IProfileVisibility` rather than
-   reading `Users` directly.
+4. **Sync-protocol surfaces.** `POST sync/v1/profiles` (docs/sync-contract-v1.md) is the v1 identity
+   surface and resolves through `IProfileVisibility`; any further v1 surface that renders identities
+   must do the same rather than read `Users` directly.
 5. **Cross-replica fan-out (stage 21).** `personal-relation-changed` is published through the same
    per-process hub context as every other live event.

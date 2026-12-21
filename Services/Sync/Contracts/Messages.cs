@@ -85,5 +85,7 @@ public sealed record MessageDelivery(
     MembershipScope Scope,
     // Recipient-specific own-stint proof, also needed on first live/delta arrival before any receipt.
     // Not part of the signed message package; validated and stored independently as server metadata.
-    ScopeSeenProvenance? ScopeSeen = null);
+    ScopeSeenProvenance? ScopeSeen = null,
+    // Only on the author's own scope: the people entitled to this message, author excluded.
+    IReadOnlyList<string>? RecipientAccountContextIds = null);
 

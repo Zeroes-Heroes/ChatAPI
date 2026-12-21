@@ -30,7 +30,7 @@ namespace Turbo.Controllers.Sync.Controller;
 [ApiController]
 [Authorize]
 [Route("sync/v1")]
-public class SyncController(ISyncPageService pages) : ControllerBase
+public class SyncController(ISyncPageService pages, ISyncProfileService profiles) : ControllerBase
 {
 	/// <summary>
 	/// A page REQUEST is a handful of identifiers and one opaque cursor; anything larger is refused
@@ -53,8 +53,18 @@ public class SyncController(ISyncPageService pages) : ControllerBase
 	[HttpPost("delta")]
 	public Task<IActionResult> Delta(CancellationToken ct) => ReadAsync(pages.ReadDeltaAsync, ct);
 
-	private async Task<IActionResult> ReadAsync(
-		Func<ClaimsPrincipal, SyncPageRequest, CancellationToken, Task<SyncResult<SyncPage>>> read, CancellationToken ct)
+	/// <summary>Member identities by account context, under the unknown rule; at most <see cref="SyncProtocol.MaxPageItems"/> ids.</summary>
+	[HttpPost("profiles")]
+	public Task<IActionResult> Profiles(CancellationToken ct) => ReadAsync<ProfileQuery, ProfilePage>(profiles.ResolveAsync, ct);
+
+	private Task<IActionResult> ReadAsync(
+		Func<ClaimsPrincipal, SyncPageRequest, CancellationToken, Task<SyncResult<SyncPage>>> read, CancellationToken ct) =>
+		ReadAsync<SyncPageRequest, SyncPage>(read, ct);
+
+	private async Task<IActionResult> ReadAsync<TRequest, TResponse>(
+		Func<ClaimsPrincipal, TRequest, CancellationToken, Task<SyncResult<TResponse>>> read, CancellationToken ct)
+		where TRequest : class
+		where TResponse : class
 	{
 		if (Request.ContentLength > MaxRequestBytes)
 		{
@@ -73,10 +83,10 @@ public class SyncController(ISyncPageService pages) : ControllerBase
 			return Failure(new SyncFailure(SyncErrorCode.InvalidRequest, null), HttpStatusCode.RequestEntityTooLarge);
 		}
 
-		SyncPageRequest? request;
+		TRequest? request;
 		try
 		{
-			request = JsonSerializer.Deserialize<SyncPageRequest>(body, SyncJson);
+			request = JsonSerializer.Deserialize<TRequest>(body, SyncJson);
 		}
 		catch (JsonException)
 		{
@@ -88,7 +98,7 @@ public class SyncController(ISyncPageService pages) : ControllerBase
 			return Failure(new SyncFailure(SyncErrorCode.InvalidRequest, null), HttpStatusCode.BadRequest);
 		}
 
-		SyncResult<SyncPage> result = await read(User, request, ct);
+		SyncResult<TResponse> result = await read(User, request, ct);
 
 		// "Authorization failures are not successful empty pages" - a refusal is a non-success status
 		// carrying the contract's own failure code, never a page with nothing in it.
