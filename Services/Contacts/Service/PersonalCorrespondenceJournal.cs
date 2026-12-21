@@ -9,20 +9,32 @@ using Services.Membership;
 namespace Services.Contacts.Service;
 
 /// <summary>
-/// Tells v1 devices that the per-account send right of a personal chat (<c>ChatSnapshot.CanSendNewMessages</c>)
-/// flipped. The relation writers call it inside their own trusted transaction, after their write: when
-/// the suspension between the two people changed, every projected Direct chat between them gets one
-/// <see cref="SyncChangeKind.Chat"/> journal change, and each active stint's account one catalog entry,
-/// so both the chat stream and the catalog stream carry the new snapshot. Groups are never touched -
-/// "Личното блокиране запазва активното участие и кореспонденцията в общи групи".
+/// Journals a flip of the per-account send right of a personal chat (<c>ChatSnapshot.CanSendNewMessages</c>)
+/// for both streams. Groups are never touched - "Личното блокиране запазва активното участие и
+/// кореспонденцията в общи групи".
 ///
-/// Lock order stays account -&gt; device -&gt; session -&gt; chat -&gt; catalog: the caller already holds its
-/// device/session rows, chat counters are taken in ascending chat id and catalog counters last, in
-/// ascending legacy user id, as the membership writer takes them.
+/// Two concurrent relation changes can lift a suspension only together (both people unblock, or one
+/// unblocks while the other accepts again). Under READ COMMITTED each would read the other's state as
+/// uncommitted and see no flip, so <see cref="LockPairAndReadSuspensionAsync"/> serialises every relation
+/// write of the pair before the "before" state is read.
+///
+/// Lock order stays account -&gt; device -&gt; session -&gt; pair -&gt; chat -&gt; catalog: the caller already
+/// holds its device/session rows, chat counters are taken in ascending chat id and catalog counters
+/// last, in ascending legacy user id, as the membership writer takes them.
 /// </summary>
 public static class PersonalCorrespondenceJournal
 {
-	public static async Task<bool> IsSuspendedAsync(
+	public static async Task<bool> LockPairAndReadSuspensionAsync(
+		AppDbContext db, IPersonalRelationDirectory relations, int legacyUserId, int otherLegacyUserId, CancellationToken ct)
+	{
+		await SyncChatIdentity.LockKeyAsync(db, PairKey(legacyUserId, otherLegacyUserId), ct);
+		return await IsSuspendedAsync(relations, legacyUserId, otherLegacyUserId, ct);
+	}
+
+	private static string PairKey(int legacyUserId, int otherLegacyUserId) =>
+		$"personal-relation:{Math.Min(legacyUserId, otherLegacyUserId)},{Math.Max(legacyUserId, otherLegacyUserId)}";
+
+	private static async Task<bool> IsSuspendedAsync(
 		IPersonalRelationDirectory relations, int legacyUserId, int otherLegacyUserId, CancellationToken ct) =>
 		(await relations.SuspendedCorrespondentsAsync(legacyUserId, [otherLegacyUserId], ct)).Contains(otherLegacyUserId);
 

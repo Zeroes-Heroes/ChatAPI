@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -343,6 +344,23 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 		db.Friendships.Add(friendship);
 		await db.SaveChangesAsync();
 	}
+
+	/// <summary>Two accepted contacts and the projected personal chat between them.</summary>
+	public async Task<(TestMember A, TestMember B, ChatEntity Chat)> PersonalChatAsync(AppDbContext db)
+	{
+		TestMember a = await CreateMemberAsync(db);
+		TestMember b = await CreateMemberAsync(db);
+		await BefriendAsync(db, a.LegacyUserId, b.LegacyUserId);
+
+		ChatEntity chat = await CreateLegacyChatAsync(db, null, a.LegacyUserId, b.LegacyUserId);
+		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
+		{
+			await Membership(db).ProjectCreatedChatAsync(chat.Id, chat.Name, [a.LegacyUserId, b.LegacyUserId]);
+			await tx.CommitAsync();
+		}
+
+		return (a, b, chat);
+	}
 }
 
 internal sealed record TestMember(
@@ -378,6 +396,9 @@ internal sealed class RecordingHubContext : IHubContext<BaseHub>
 	/// <summary>When set, every send stays pending until this completes, so a test can tell whether the caller awaited it.</summary>
 	public TaskCompletionSource? SendGate { get; set; }
 
+	/// <summary>Which sends <see cref="SendGate"/> holds; the others complete at once.</summary>
+	public Func<SentEvent, bool> Gated { get; set; } = _ => true;
+
 	public IHubClients Clients => new RecordingClients(this);
 
 	public IGroupManager Groups => throw new NotSupportedException();
@@ -399,8 +420,9 @@ internal sealed class RecordingHubContext : IHubContext<BaseHub>
 	{
 		public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default)
 		{
-			hub.Sent.Add(new SentEvent(method, args.Length > 0 ? args[0] : null, audience));
-			return hub.SendGate?.Task ?? Task.CompletedTask;
+			SentEvent sent = new(method, args.Length > 0 ? args[0] : null, audience);
+			hub.Sent.Add(sent);
+			return hub.SendGate is not null && hub.Gated(sent) ? hub.SendGate.Task : Task.CompletedTask;
 		}
 	}
 }

@@ -344,11 +344,14 @@ public sealed class SyncPageService(
 			.Take(limit)
 			.ToListAsync(ct);
 
+		IReadOnlyDictionary<string, ChatSnapshot> snapshots = await projection.ChatSnapshotsAsync(
+			[.. rows.Select(row => SyncScopeContext.Of(row, session.SnapshotId))], ct);
+
 		List<PageGroup> groups = [];
 		foreach (SyncSessionBoundaryEntity row in rows)
 		{
 			SyncScopeContext scope = SyncScopeContext.Of(row, session.SnapshotId);
-			ChatSnapshot? snapshot = await projection.ChatSnapshotAsync(scope, ct);
+			ChatSnapshot? snapshot = snapshots.GetValueOrDefault(row.MembershipId);
 			if (snapshot is null)
 			{
 				// An isolated unreadable record is diagnosed and left out, but its ORDINAL still advances -
@@ -386,22 +389,31 @@ public sealed class SyncPageService(
 			.Where(b => b.SyncSessionId == session.Id)
 			.ToDictionaryAsync(b => b.MembershipId, StringComparer.Ordinal, ct);
 
+		// Every catalog entry names the stint it is about. One outside this session's fixed set is a
+		// scope the handshake did not fix - it belongs to a later rights version, not to this view -
+		// so the position advances and nothing is delivered for it.
+		SyncSessionBoundaryEntity? BoundaryOf(string chatId, string? referenceId) =>
+			referenceId is not null
+				&& boundaries.TryGetValue(referenceId, out SyncSessionBoundaryEntity? boundary)
+				&& string.Equals(boundary.ChatId, chatId, StringComparison.Ordinal)
+				? boundary
+				: null;
+
+		IReadOnlyDictionary<string, ChatSnapshot> snapshots = await projection.ChatSnapshotsAsync(
+			[.. entries.Select(e => BoundaryOf(e.ChatId, e.ReferenceId)).OfType<SyncSessionBoundaryEntity>()
+				.Select(b => SyncScopeContext.Of(b, session.SnapshotId))], ct);
+
 		List<PageGroup> groups = [];
 		foreach (var entry in entries)
 		{
-			// Every catalog entry names the stint it is about. One outside this session's fixed set is a
-			// scope the handshake did not fix - it belongs to a later rights version, not to this view -
-			// so the position advances and nothing is delivered for it.
-			if (entry.ReferenceId is null
-				|| !boundaries.TryGetValue(entry.ReferenceId, out SyncSessionBoundaryEntity? boundary)
-				|| !string.Equals(boundary.ChatId, entry.ChatId, StringComparison.Ordinal))
+			if (BoundaryOf(entry.ChatId, entry.ReferenceId) is not SyncSessionBoundaryEntity boundary)
 			{
 				groups.Add(new PageGroup(entry.CatalogSequence, []));
 				continue;
 			}
 
 			SyncScopeContext scope = SyncScopeContext.Of(boundary, session.SnapshotId);
-			ChatSnapshot? snapshot = await projection.ChatSnapshotAsync(scope, ct);
+			ChatSnapshot? snapshot = snapshots.GetValueOrDefault(boundary.MembershipId);
 
 			groups.Add(new PageGroup(
 				entry.CatalogSequence,

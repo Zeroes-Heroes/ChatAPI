@@ -30,7 +30,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 
-		(TestMember a, TestMember b, ChatEntity chat) = await PersonalChatAsync(context, db);
+		(TestMember a, TestMember b, ChatEntity chat) = await context.PersonalChatAsync(db);
 
 		DateTime before = context.Clock.GetUtcNow().UtcDateTime;
 		ChatAccess open = await context.Authority(db).GetAsync(a.Principal, chat.Id);
@@ -65,7 +65,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 
-		(TestMember a, TestMember b, ChatEntity chat) = await PersonalChatAsync(context, db);
+		(TestMember a, TestMember b, ChatEntity chat) = await context.PersonalChatAsync(db);
 
 		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
 		Assert.False((await context.Authority(db).GetAsync(b.Principal, chat.Id)).CanSendNewMessages);
@@ -85,7 +85,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 
-		(TestMember a, TestMember b, ChatEntity chat) = await PersonalChatAsync(context, db);
+		(TestMember a, TestMember b, ChatEntity chat) = await context.PersonalChatAsync(db);
 
 		// Removal is available to EITHER party - b is the TARGET of the original request here, a is the
 		// sender, and the legacy status endpoint only ever let the target act.
@@ -388,39 +388,26 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, responder.LegacyUserId));
 		await db.SaveChangesAsync();
 
+		// Only the responder's copy is held, so completing before it is released means it was not awaited.
+		string responderAudience = responder.LegacyUserId.ToString();
+		context.Hub.Gated = e => e.Event == LiveEvents.FriendRequestAnswer && e.Audience.SequenceEqual([responderAudience]);
 		context.Hub.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		Task<Result> answering = context.Friendships(db).RespondToFriendRequest(
 			sender.LegacyUserId, responder.LegacyUserId, FriendshipStatus.Accepted, responder.Principal);
 
 		using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
-		while (!context.Hub.Sent.ToArray().Any(e => e.Event == LiveEvents.FriendRequestAnswer))
+		while (!context.Hub.Sent.ToArray().Any(context.Hub.Gated))
 		{
-			Assert.False(answering.IsCompleted, "RespondToFriendRequest completed without sending its answer.");
+			Assert.False(answering.IsCompleted, "RespondToFriendRequest completed without sending the responder's copy.");
 			await Task.Delay(10, timeout.Token);
 		}
 
+		await Task.WhenAny(answering, Task.Delay(TimeSpan.FromMilliseconds(200)));
 		Assert.False(answering.IsCompleted);
 		context.Hub.SendGate.SetResult();
 
 		Assert.True((await answering).IsSuccess);
 		Assert.Equal(2, context.Hub.Sent.Count(e => e.Event == LiveEvents.FriendRequestAnswer));
-	}
-
-	/// <summary>Two accepted contacts and the projected personal chat between them.</summary>
-	private static async Task<(TestMember A, TestMember B, ChatEntity Chat)> PersonalChatAsync(MembershipTestContext context, AppDbContext db)
-	{
-		TestMember a = await context.CreateMemberAsync(db);
-		TestMember b = await context.CreateMemberAsync(db);
-		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, b.LegacyUserId);
-
-		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(db, null, a.LegacyUserId, b.LegacyUserId);
-		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
-		{
-			await context.Membership(db).ProjectCreatedChatAsync(chat.Id, chat.Name, [a.LegacyUserId, b.LegacyUserId]);
-			await tx.CommitAsync();
-		}
-
-		return (a, b, chat);
 	}
 }
 

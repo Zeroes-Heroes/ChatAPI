@@ -158,7 +158,7 @@ public sealed class LiveDeliveryService(
 				IReadOnlyList<string>? recipients = author
 					? (await projection.RecipientSetsAsync(recipient.Scope, [message], ct)).GetValueOrDefault(message.Id)
 					: null;
-				string Payload(IReadOnlyList<string>? withRecipients) => WriteEvent(
+				string Payload(IReadOnlyList<string>? withRecipients, bool omitted) => WriteEvent(
 					recipient,
 					new SyncChange(
 						task.EventId,
@@ -166,19 +166,17 @@ public sealed class LiveDeliveryService(
 						scope,
 						ChangeKind.Message,
 						Chat: null,
-						Message: new MessageDelivery(envelope, grant, verificationKey, scope, scopeSeen, withRecipients),
+						Message: new MessageDelivery(envelope, grant, verificationKey, scope, scopeSeen, withRecipients, omitted),
 						RecipientState: null,
 						DeviceState: null,
 						Unread: null,
 						Membership: null,
 						MembershipEvent: null));
 
-				string payload = Payload(recipients);
+				string payload = Payload(recipients, false);
 				if (recipients is not null && !FitsHubFrame(payload))
 				{
-					// docs/sync-contract-v1.md: a set that does not fit the hub limit is left to the HTTP
-					// delivery of the same message, which always carries it.
-					payload = Payload(null);
+					payload = Payload(null, true);
 				}
 
 				sends += await SendToDevicesAsync(devicesOf[recipient.AccountContextId], payload, ct);

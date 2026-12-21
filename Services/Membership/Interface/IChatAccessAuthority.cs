@@ -68,6 +68,13 @@ public interface IChatAccessAuthority
 	Task<ChatAccess> GetForAccountAsync(string accountContextId, int legacyChatId, CancellationToken ct = default);
 
 	/// <summary>
+	/// <see cref="GetForAccountAsync"/> for a list surface, in one round trip; chats the account cannot see
+	/// at all are present with <see cref="ChatAccess.Denied"/>.
+	/// </summary>
+	Task<IReadOnlyDictionary<int, ChatAccess>> GetManyForAccountAsync(
+		string accountContextId, IReadOnlyCollection<int> legacyChatIds, CancellationToken ct = default);
+
+	/// <summary>
 	/// Every CURRENT account context that holds - or has ever held - a stint in this chat, with the same
 	/// <see cref="ChatAccess"/> each of them would get for itself. A superseded context (plan/06 fresh
 	/// start) is left out: it can never read this chat again, so it holds no right to any message in it

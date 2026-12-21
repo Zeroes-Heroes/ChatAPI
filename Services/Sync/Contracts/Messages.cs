@@ -87,5 +87,7 @@ public sealed record MessageDelivery(
     // Not part of the signed message package; validated and stored independently as server metadata.
     ScopeSeenProvenance? ScopeSeen = null,
     // Only on the author's own scope: the people entitled to this message, author excluded.
-    IReadOnlyList<string>? RecipientAccountContextIds = null);
+    IReadOnlyList<string>? RecipientAccountContextIds = null,
+    // True only on a live author delivery whose set did not fit the hub frame: the set must be read over HTTP.
+    bool RecipientSetOmitted = false);
 

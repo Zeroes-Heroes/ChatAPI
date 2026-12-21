@@ -77,17 +77,34 @@ public sealed class ChatAccessAuthority(
 
 	public async Task<ChatAccess> GetForAccountAsync(string accountContextId, int legacyChatId, CancellationToken ct = default)
 	{
+		IReadOnlyDictionary<int, ChatAccess> map = await GetManyForAccountAsync(accountContextId, [legacyChatId], ct);
+		return map.TryGetValue(legacyChatId, out ChatAccess? access) ? access : ChatAccess.Denied;
+	}
+
+	public async Task<IReadOnlyDictionary<int, ChatAccess>> GetManyForAccountAsync(
+		string accountContextId, IReadOnlyCollection<int> legacyChatIds, CancellationToken ct = default)
+	{
+		Dictionary<int, ChatAccess> result = [];
+		if (legacyChatIds.Count == 0)
+		{
+			return result;
+		}
+
 		int? legacyUserId = await db.SyncAccounts.AsNoTracking()
 			.Where(a => a.Id == accountContextId)
 			.Select(a => (int?)a.LegacyUserId)
 			.SingleOrDefaultAsync(ct);
-		if (legacyUserId is null)
+
+		IReadOnlyDictionary<int, ChatAccess> resolved = legacyUserId is null
+			? new Dictionary<int, ChatAccess>()
+			: await ResolveAsync(accountContextId, legacyUserId.Value, [.. legacyChatIds.Distinct()], ct);
+
+		foreach (int chatId in legacyChatIds)
 		{
-			return ChatAccess.Denied;
+			result[chatId] = resolved.TryGetValue(chatId, out ChatAccess? access) ? access : ChatAccess.Denied;
 		}
 
-		IReadOnlyDictionary<int, ChatAccess> map = await ResolveAsync(accountContextId, legacyUserId.Value, [legacyChatId], ct);
-		return map.TryGetValue(legacyChatId, out ChatAccess? access) ? access : ChatAccess.Denied;
+		return result;
 	}
 
 	public async Task<ChatAccess> LockChatAndAuthorizeAsync(ClaimsPrincipal caller, int legacyChatId, CancellationToken ct = default)

@@ -252,7 +252,8 @@ public class FriendshipService(
 		// TrustedMutation's own doc comment; the broadcast to the original sender below only runs after.
 		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
 		{
-			bool wasSuspended = await PersonalCorrespondenceJournal.IsSuspendedAsync(relations, senderUserId, targetUserId, default);
+			bool wasSuspended = await PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
+				dbContext, relations, senderUserId, targetUserId, default);
 			friendship.Status = newStatus;
 			await friendRepo.SaveChangesAsync();
 			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(

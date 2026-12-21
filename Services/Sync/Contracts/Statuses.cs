@@ -123,7 +123,10 @@ public sealed record MessageRecipientState(
     string Version,
     string? ReceivedAtUtc,
     RecipientSeen? Seen,
-    ScopeSeenProvenance? ScopeSeen = null);
+    ScopeSeenProvenance? ScopeSeen = null,
+    // Only on the author's own scope: this recipient's earlier, superseded account contexts in the chat,
+    // which the author's device stops counting as separate people.
+    IReadOnlyList<string>? SupersededAccountContextIds = null);
 
 /// <param name="AccountedThroughSequence">
 /// Part 4d (plan/continuation-04d-visible-seen-unread.md): the position in this chat's change-sequence
