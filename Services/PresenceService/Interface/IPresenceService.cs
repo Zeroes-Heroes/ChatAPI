@@ -11,6 +11,9 @@ namespace Services.Presence.Interface
 	/// </summary>
 	public interface IPresenceService
 	{
+		/// <summary>Raised when the store connection comes back after a failure; entries written or expired meanwhile may be missing until renewed.</summary>
+		event Action? StoreReconnected;
+
 		Task ConnectionOpenedAsync(LiveSessionConnection connection);
 
 		/// <summary>Removes only this connection's entry and its open-chat record.</summary>

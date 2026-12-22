@@ -24,4 +24,12 @@ public sealed record LiveSessionConnection(
 	long TrustVersionAtConnect,
 	DateTimeOffset ExpiresAtUtc,
 	DateTimeOffset ConnectedAtUtc,
-	Action Abort);
+	Action Abort)
+{
+	private volatile bool _trustConfirmed;
+
+	/// <summary>Set once the connect-time trust recheck passed. Until then the connection is registered, so a revoke can abort it, but it is never made present.</summary>
+	public bool TrustConfirmed => _trustConfirmed;
+
+	public void ConfirmTrust() => _trustConfirmed = true;
+}

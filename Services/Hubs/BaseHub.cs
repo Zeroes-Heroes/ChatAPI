@@ -157,10 +157,12 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return;
 		}
 
-		// Only after the trust recheck, so an untrusted connection is never present. A store failure
-		// does not refuse the connection: the next maintenance renewal writes the entry.
+		// Only after the trust recheck, so an untrusted connection is never present; the maintenance
+		// renewal skips the connection until it is confirmed. A store failure does not refuse the
+		// connection: the next renewal writes the entry.
 		if (liveConnection is not null)
 		{
+			liveConnection.ConfirmTrust();
 			await serviceProvider.GetRequiredService<IPresenceService>().ConnectionOpenedAsync(liveConnection);
 		}
 

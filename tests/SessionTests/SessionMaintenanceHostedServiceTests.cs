@@ -100,8 +100,15 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 
 	private LiveSessionConnection Connection(
 		string connectionId, string accountId, string sessionId, string deviceId, long trustVersionAtConnect,
-		DateTimeOffset expiresAtUtc, Action? abort = null) =>
-		new(connectionId, accountId, sessionId, deviceId, 1, trustVersionAtConnect, expiresAtUtc, DateTimeOffset.UtcNow, abort ?? (() => { }));
+		DateTimeOffset expiresAtUtc, Action? abort = null, bool trustConfirmed = true)
+	{
+		LiveSessionConnection connection = new(connectionId, accountId, sessionId, deviceId, 1, trustVersionAtConnect, expiresAtUtc, DateTimeOffset.UtcNow, abort ?? (() => { }));
+		if (trustConfirmed)
+		{
+			connection.ConfirmTrust();
+		}
+		return connection;
+	}
 
 	[Fact]
 	public async Task RunOneMaintenanceTickAsync_AbortsAnIdleConnectionWhoseAccessTokenHasExpired_EvenThoughNothingWasRevoked()
@@ -450,5 +457,113 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		Assert.Equal(1, cleanup.Invocations);
 		Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is InvalidOperationException { Message: "simulated presence failure" });
 		Assert.Single(registry.Snapshot());
+	}
+
+	[Fact]
+	public async Task RunOneMaintenanceTickAsync_DoesNotRenewPresenceOfAConnectionWhoseTrustRecheckHasNotPassed()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-confirmed", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		registry.Register(Connection("conn-checking", "acct-1", "sess-2", "dev-2", 1, clock.GetUtcNow().AddHours(1), trustConfirmed: false));
+		FakePresenceService presence = new();
+
+		SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => new CountingReplayPayloadCleanupService()),
+			registry, presence, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+
+		Assert.Equal(["conn-confirmed"], Assert.Single(presence.Renewals));
+	}
+
+	[Fact]
+	public async Task RunOneMaintenanceTickAsync_WhenPresenceRenewalNeverCompletes_StillReturnsWithinTheDeadlineAndRunsTheReplayCleanup()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-1", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		FakePresenceService presence = new() { RenewBlock = new TaskCompletionSource().Task };
+		CountingReplayPayloadCleanupService cleanup = new();
+
+		SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => cleanup), registry, presence, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+
+		System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+		stopwatch.Stop();
+
+		Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"RunOneMaintenanceTickAsync took {stopwatch.Elapsed} - a hung presence renewal must be abandoned, not awaited.");
+		Assert.Equal(1, cleanup.Invocations);
+
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+		Assert.Single(presence.Renewals);
+		Assert.Equal(2, cleanup.Invocations);
+	}
+
+	[Fact]
+	public async Task RunOneMaintenanceTickAsync_RemovesEveryConnectionThatLeftDuringRenewal_WithoutWaitingForEachInTurn()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-a", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		registry.Register(Connection("conn-b", "acct-1", "sess-2", "dev-2", 1, clock.GetUtcNow().AddHours(1)));
+		TaskCompletionSource removals = new();
+		FakePresenceService presence = new()
+		{
+			DuringRenew = () =>
+			{
+				registry.Unregister("conn-a");
+				registry.Unregister("conn-b");
+			},
+			CloseBlock = removals.Task,
+		};
+
+		SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => new CountingReplayPayloadCleanupService()),
+			registry, presence, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+
+		Task tick = service.RunOneMaintenanceTickAsync(CancellationToken.None);
+		string[] closed = [];
+		for (int i = 0; i < 300 && closed.Length < 2; i++)
+		{
+			await Task.Delay(10);
+			lock (presence.Closed)
+			{
+				closed = [.. presence.Closed.Order()];
+			}
+		}
+
+		Assert.Equal(["conn-a", "conn-b"], closed);
+		removals.SetResult();
+		await tick;
+	}
+
+	[Fact]
+	public async Task StoreReconnected_RenewsPresenceOfTrustConfirmedConnections_OutsideTheTick()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-confirmed", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		registry.Register(Connection("conn-checking", "acct-1", "sess-2", "dev-2", 1, clock.GetUtcNow().AddHours(1), trustConfirmed: false));
+		FakePresenceService presence = new();
+
+		using SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => new CountingReplayPayloadCleanupService()),
+			registry, presence, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+
+		presence.RaiseStoreReconnected();
+		Assert.Empty(presence.Renewals);
+
+		await service.StartAsync(CancellationToken.None);
+		presence.RaiseStoreReconnected();
+		await service.StopAsync(CancellationToken.None);
+		presence.RaiseStoreReconnected();
+
+		Assert.Equal(["conn-confirmed"], Assert.Single(presence.Renewals));
 	}
 }

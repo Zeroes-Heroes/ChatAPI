@@ -8,10 +8,12 @@ on any of its devices (MESSAGE_SYNC_ANALYSIS.md: "При поне едно он�
 ## Model
 
 - One entry per legacy user, device registration and SignalR connection: per user a sorted set
-  `{prefix}u:{legacyUserId}` with members `{deviceRegistrationId}|{connectionId}` scored by their expiry
-  (unix ms). A user is online while at least one member's expiry is in the future.
+  `{prefix}u:{<legacyUserId>}` (the user id in braces is the cluster hash tag) with members
+  `{deviceRegistrationId}|{connectionId}` scored by their expiry (unix ms). A user is online while at
+  least one member's expiry is in the future. Expiry scores and the comparison with "now" use the
+  Redis server clock (`TIME` inside the scripts), never a replica's own clock.
 - The legacy chat a connection has open (`chat-entered`/`chat-exited`) is a field of the hash
-  `{prefix}u:{legacyUserId}:chat`, keyed by the same member. `chat-exited` clears it only when it still
+  `{prefix}u:{<legacyUserId>}:chat`, keyed by the same member. `chat-exited` clears it only when it still
   names that chat; it counts only while its connection's member is unexpired. The legacy Seen marking
   of `chat-entered` does not depend on it.
 - Both keys also carry a Redis EXPIRE of the TTL, so a user whose every connection stopped being renewed
@@ -21,12 +23,15 @@ on any of its devices (MESSAGE_SYNC_ANALYSIS.md: "При поне едно он�
 ## Lifecycle
 
 - **Connect:** the entry is written only after the authoritative trust recheck in
-  `BaseHub.OnConnectedAsync`, so an untrusted connection is never present. A store failure does not
-  refuse the connection.
-- **Renewal:** every `SessionMaintenanceHostedService` tick (15 s) renews the entry of every connection
-  still in this replica's `ISessionConnectionRegistry`, after that tick's revalidation, so an aborted
-  connection is not renewed. The renewal also writes an entry whose connect-time write failed. A replica
-  that dies stops renewing; its connections expire after the TTL.
+  `BaseHub.OnConnectedAsync`, which then marks the registered connection trust-confirmed, so an
+  untrusted connection is never present. A store failure does not refuse the connection.
+- **Renewal:** every `SessionMaintenanceHostedService` tick (15 s) renews the entry of every
+  trust-confirmed connection still in this replica's `ISessionConnectionRegistry`, after that tick's
+  revalidation, so an aborted connection is not renewed. The renewal step has its own 5 s deadline;
+  one that does not finish is abandoned and no new one starts until it returns. The renewal also
+  writes an entry whose connect-time write failed. The same renewal runs at once when the Redis
+  connection is restored after a failure. A replica that dies stops renewing; its connections expire
+  after the TTL.
 - **Disconnect:** removes only its own member and its own open-chat field; the user's other connections
   and devices stay. `OnDisconnectedAsync` unregisters the connection before removing it, and the renewal
   re-checks the registry after writing and removes any connection that left meanwhile, so a renewal

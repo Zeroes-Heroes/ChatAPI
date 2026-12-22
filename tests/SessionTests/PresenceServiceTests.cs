@@ -24,16 +24,16 @@ public sealed class RedisFactAttribute : FactAttribute
 }
 
 /// <summary>
-/// Expiry is decided from <see cref="FakeTimeProvider"/> scores, so no test waits for real time. Every
-/// run writes under its own unique key prefix with a short key TTL and, at the end, removes exactly the
-/// keys it created - nothing else on the shared Redis.
+/// Expiry is decided by the Redis server clock, so the expiry tests wait real time against a TTL of a few
+/// seconds. Every run writes under its own unique key prefix with a short key TTL and, at the end,
+/// removes exactly the keys it created - nothing else on the shared Redis.
 /// </summary>
 public sealed class PresenceServiceTests : IAsyncLifetime
 {
 	private const int TtlSeconds = 30;
+	private const int ShortTtlSeconds = 2;
 
 	private readonly string _prefix = $"sessiontests:presence:{Guid.NewGuid():N}:";
-	private readonly FakeTimeProvider _clock = new(DateTimeOffset.UtcNow);
 	private readonly HashSet<int> _usedUserIds = [];
 	private ConnectionMultiplexer? _redis;
 	private bool _wroteToRedis;
@@ -59,23 +59,29 @@ public sealed class PresenceServiceTests : IAsyncLifetime
 			IDatabase db = _redis.GetDatabase();
 			foreach (int userId in _usedUserIds)
 			{
-				await db.KeyDeleteAsync([(RedisKey)$"{_prefix}u:{userId}", (RedisKey)$"{_prefix}u:{userId}:chat"]);
+				await db.KeyDeleteAsync([(RedisKey)$"{_prefix}u:{{{userId}}}", (RedisKey)$"{_prefix}u:{{{userId}}}:chat"]);
 			}
 		}
 
 		await _redis.DisposeAsync();
 	}
 
-	private PresenceService Service(IConnectionMultiplexer? redis) => new(
-		Options.Create(new PresenceOptions { KeyPrefix = _prefix, TtlSeconds = TtlSeconds }),
-		_clock,
+	private PresenceService Service(IConnectionMultiplexer? redis, int ttlSeconds = TtlSeconds) => new(
+		Options.Create(new PresenceOptions { KeyPrefix = _prefix, TtlSeconds = ttlSeconds }),
 		NullLogger<PresenceService>.Instance,
 		redis);
 
-	private PresenceService Live()
+	private PresenceService Live(int ttlSeconds = TtlSeconds)
 	{
 		_wroteToRedis = true;
-		return Service(_redis ?? throw new InvalidOperationException("Redis is not configured."));
+		return Service(_redis ?? throw new InvalidOperationException("Redis is not configured."), ttlSeconds);
+	}
+
+	private static Task<ConnectionMultiplexer> UnreachableAsync()
+	{
+		ConfigurationOptions options = ConfigurationOptions.Parse("127.0.0.1:1,abortConnect=false,connectTimeout=200,connectRetry=0");
+		options.BacklogPolicy = BacklogPolicy.FailFast;
+		return ConnectionMultiplexer.ConnectAsync(options);
 	}
 
 	private LiveSessionConnection Connection(int userId, string deviceId, string connectionId)
@@ -90,8 +96,7 @@ public sealed class PresenceServiceTests : IAsyncLifetime
 	[Fact]
 	public async Task UnreachableStore_WritesDoNotThrow_AndReadsReportUnavailableNeverOffline()
 	{
-		await using ConnectionMultiplexer unreachable = await ConnectionMultiplexer.ConnectAsync(
-			"127.0.0.1:1,abortConnect=false,connectTimeout=200,connectRetry=0");
+		await using ConnectionMultiplexer unreachable = await UnreachableAsync();
 		PresenceService presence = Service(unreachable);
 		LiveSessionConnection connection = Connection(1, "dev-1", "conn-1");
 
@@ -169,15 +174,15 @@ public sealed class PresenceServiceTests : IAsyncLifetime
 	[RedisFact]
 	public async Task WithoutRenewal_AConnectionExpires_AndRenewalExtendsIt()
 	{
-		PresenceService presence = Live();
+		PresenceService presence = Live(ShortTtlSeconds);
 		LiveSessionConnection renewed = Connection(1, "dev-a", "conn-a");
 		LiveSessionConnection abandoned = Connection(2, "dev-b", "conn-b");
 		await presence.ConnectionOpenedAsync(renewed);
 		await presence.ConnectionOpenedAsync(abandoned);
 
-		_clock.Advance(TimeSpan.FromSeconds(TtlSeconds - 5));
+		await Task.Delay(TimeSpan.FromSeconds(ShortTtlSeconds * 0.6));
 		await presence.RenewAsync([renewed]);
-		_clock.Advance(TimeSpan.FromSeconds(10));
+		await Task.Delay(TimeSpan.FromSeconds(ShortTtlSeconds * 0.6));
 
 		Assert.Equal(PresenceState.Online, await StateOf(presence, 1));
 		Assert.Equal(PresenceState.Offline, await StateOf(presence, 2));
@@ -186,8 +191,7 @@ public sealed class PresenceServiceTests : IAsyncLifetime
 	[RedisFact]
 	public async Task AConnectWriteDuringAnOutage_IsRepairedByTheNextRenewal()
 	{
-		await using ConnectionMultiplexer unreachable = await ConnectionMultiplexer.ConnectAsync(
-			"127.0.0.1:1,abortConnect=false,connectTimeout=200,connectRetry=0");
+		await using ConnectionMultiplexer unreachable = await UnreachableAsync();
 		LiveSessionConnection connection = Connection(1, "dev-a", "conn-a");
 
 		await Service(unreachable).ConnectionOpenedAsync(connection);
@@ -207,6 +211,7 @@ public sealed class PresenceServiceTests : IAsyncLifetime
 
 		await presence.ConnectionClosedAsync(1, "dev-a", "conn-a");
 		await presence.RenewAsync([connection]);
+		Assert.Equal(PresenceState.Online, await StateOf(presence, 1));
 		await presence.ConnectionClosedAsync(1, "dev-a", "conn-a");
 
 		Assert.Equal(PresenceState.Offline, await StateOf(presence, 1));
@@ -235,12 +240,15 @@ public sealed class PresenceServiceTests : IAsyncLifetime
 	[RedisFact]
 	public async Task ChatPresence_OfAnExpiredConnection_IsNotCounted()
 	{
-		PresenceService presence = Live();
+		PresenceService presence = Live(ShortTtlSeconds);
 		await presence.ConnectionOpenedAsync(Connection(1, "dev-a", "conn-a"));
 		await presence.ChatEnteredAsync(1, "dev-a", "conn-a", 10);
 
-		_clock.Advance(TimeSpan.FromSeconds(TtlSeconds + 1));
+		await Task.Delay(TimeSpan.FromSeconds(ShortTtlSeconds * 0.6));
+		await presence.ConnectionOpenedAsync(Connection(1, "dev-b", "conn-b"));
+		await Task.Delay(TimeSpan.FromSeconds(ShortTtlSeconds * 0.6));
 
+		Assert.Equal(PresenceState.Online, await StateOf(presence, 1));
 		Assert.Equal(PresenceState.Offline, await presence.GetChatPresenceAsync(1, 10));
 	}
 

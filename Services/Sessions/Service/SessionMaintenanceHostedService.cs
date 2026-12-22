@@ -27,9 +27,10 @@ namespace Services.Sessions.Service;
 ///    of expired encrypted refresh-replay payloads.
 /// 3. <see cref="ISyncRetention"/> (stage 13) - expired sync sessions and one bounded portion of change-
 ///    journal pruning, at its own much slower cadence (<see cref="SyncRetentionInterval"/>).
-/// 4. <see cref="RenewPresenceAsync"/> - renews the presence entry of every connection this replica still
-///    holds, so a replica that dies stops renewing and its connections expire on their own. No DB; a
-///    presence store failure is logged inside <see cref="IPresenceService"/> and never thrown.
+/// 4. <see cref="RenewPresenceAsync"/> - renews the presence entry of every trust-confirmed connection this
+///    replica still holds, so a replica that dies stops renewing and its connections expire on their own.
+///    No DB; a presence store failure is logged inside <see cref="IPresenceService"/> and never thrown. The
+///    same renewal also runs, outside the tick, whenever <see cref="IPresenceService.StoreReconnected"/> fires.
 ///
 /// PROPAGATION GUARANTEE, stated precisely: each tick runs the jobs in INDEPENDENT try/catch blocks, each
 /// against its OWN <see cref="AppDbContext"/> scope (not a shared one) - a slow/failing/hung cleanup can
@@ -49,8 +50,10 @@ namespace Services.Sessions.Service;
 /// reflects "now". At most ONE abandoned attempt per operation kind is ever outstanding at a time (a new
 /// one is never started while a prior tick's own abandoned attempt has still not returned) - this bounds
 /// resource usage (pooled connections, scopes) to a constant even under a sustained hang, rather than
-/// leaking a fresh hung query/scope every <see cref="PollInterval"/>. Because every tick is now bounded by
-/// <see cref="DbOperationTimeout"/> regardless of whether the underlying I/O cooperates, <c>ExecuteAsync</c>'s
+/// leaking a fresh hung query/scope every <see cref="PollInterval"/>. The presence step is raced the same
+/// way against its own <see cref="PresenceOperationTimeout"/>, with at most one abandoned renewal
+/// outstanding. Because every tick is now bounded by these deadlines regardless of whether the underlying
+/// I/O cooperates, <c>ExecuteAsync</c>'s
 /// otherwise-strictly-sequential tick loop can never wedge permanently on a single hung tick - the
 /// DB-independent token-expiry check and the <see cref="MaxUnverifiedAge"/> fail-closed bound both keep
 /// running on every subsequent tick, exactly as intended, instead of only on tied-to-an-exception failures.
@@ -71,6 +74,9 @@ public sealed class SessionMaintenanceHostedService(
 	/// <summary>Enforced wall-clock deadline for one revalidation query or one cleanup batch-loop - see this class's own doc comment for why this is a real <c>Task.WhenAny</c> race, not merely a <see cref="CancellationToken"/> handed to a potentially-uncooperative call.</summary>
 	private static readonly TimeSpan DbOperationTimeout = TimeSpan.FromSeconds(10);
 
+	/// <summary>Wall-clock deadline for one presence renewal step, raced the same way as <see cref="DbOperationTimeout"/>: a connected but slow Redis waits for its command timeout, which a FailFast backlog does not shorten.</summary>
+	private static readonly TimeSpan PresenceOperationTimeout = TimeSpan.FromSeconds(5);
+
 	/// <summary>How often the stage-13 sync-retention sweep runs - deliberately far slower than <see cref="PollInterval"/>, because its own horizons are measured in days.</summary>
 	private static readonly TimeSpan SyncRetentionInterval = TimeSpan.FromMinutes(5);
 
@@ -86,16 +92,25 @@ public sealed class SessionMaintenanceHostedService(
 	private AbandonedOperation? _outstandingRevalidation;
 	private AbandonedOperation? _outstandingCleanup;
 	private AbandonedOperation? _outstandingRetention;
+	private Task? _outstandingPresenceRenewal;
 
 	/// <summary>When the sync-retention sweep last started; it runs far more slowly than the tick itself (see <see cref="RunSyncRetentionAsync"/>).</summary>
 	private DateTimeOffset _lastSyncRetentionAtUtc = DateTimeOffset.MinValue;
 
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
-		using PeriodicTimer timer = new(PollInterval);
-		while (await timer.WaitForNextTickAsync(stoppingToken))
+		presence.StoreReconnected += OnPresenceStoreReconnected;
+		try
 		{
-			await RunOneMaintenanceTickAsync(stoppingToken);
+			using PeriodicTimer timer = new(PollInterval);
+			while (await timer.WaitForNextTickAsync(stoppingToken))
+			{
+				await RunOneMaintenanceTickAsync(stoppingToken);
+			}
+		}
+		finally
+		{
+			presence.StoreReconnected -= OnPresenceStoreReconnected;
 		}
 	}
 
@@ -103,9 +118,9 @@ public sealed class SessionMaintenanceHostedService(
 	/// Does exactly one tick's worth of work. Public (not merely private, called only from
 	/// <see cref="ExecuteAsync"/>'s timer loop) so tests can exercise this deterministically without
 	/// waiting on the real <see cref="PollInterval"/>/<see cref="PeriodicTimer"/> - see
-	/// SessionMaintenanceHostedServiceTests.cs. Always returns within roughly <see cref="DbOperationTimeout"/>
-	/// times two plus local work, regardless of whether either underlying DB operation hangs - see this
-	/// class's own doc comment.
+	/// SessionMaintenanceHostedServiceTests.cs. Always returns within roughly three <see cref="DbOperationTimeout"/>
+	/// plus one <see cref="PresenceOperationTimeout"/> plus local work, regardless of whether any underlying
+	/// DB or presence operation hangs - see this class's own doc comment.
 	/// </summary>
 	public async Task RunOneMaintenanceTickAsync(CancellationToken ct)
 	{
@@ -122,7 +137,7 @@ public sealed class SessionMaintenanceHostedService(
 
 		try
 		{
-			await RenewPresenceAsync();
+			await RenewPresenceAsync(ct);
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
@@ -261,15 +276,58 @@ public sealed class SessionMaintenanceHostedService(
 		}
 	}
 
-	/// <summary>
-	/// Runs after <see cref="RevalidateLiveConnectionsAsync"/>, so a connection aborted this tick is not
-	/// renewed. A disconnect unregisters before it removes its entry, so a connection missing from the
-	/// registry after the renewal may have been re-added by it; removing it again leaves no ghost.
-	/// </summary>
-	private async Task RenewPresenceAsync()
+	/// <summary>Runs after <see cref="RevalidateLiveConnectionsAsync"/>, so a connection aborted this tick is not renewed.</summary>
+	private async Task RenewPresenceAsync(CancellationToken ct)
 	{
-		IReadOnlyCollection<LiveSessionConnection> renewed = registry.Snapshot();
-		if (renewed.Count == 0)
+		if (_outstandingPresenceRenewal is { } pending)
+		{
+			if (!pending.IsCompleted)
+			{
+				logger.LogWarning("SessionMaintenanceHostedService: the previous presence renewal has still not returned; not starting another this tick.");
+				return;
+			}
+
+			if (pending.IsFaulted)
+			{
+				logger.LogError(pending.Exception, "SessionMaintenanceHostedService: a previously-abandoned presence renewal eventually completed, but faulted.");
+			}
+			_outstandingPresenceRenewal = null;
+		}
+
+		Task renewal = RenewTrustedConnectionsAsync();
+		Task winner = await Task.WhenAny(renewal, Task.Delay(PresenceOperationTimeout, ct));
+		if (winner != renewal)
+		{
+			logger.LogWarning("SessionMaintenanceHostedService: presence renewal exceeded its {TimeoutSeconds}s bound; abandoning it for this tick.", PresenceOperationTimeout.TotalSeconds);
+			_outstandingPresenceRenewal = renewal;
+			return;
+		}
+
+		await renewal;
+	}
+
+	private void OnPresenceStoreReconnected() => _ = RenewPresenceAfterReconnectAsync();
+
+	private async Task RenewPresenceAfterReconnectAsync()
+	{
+		try
+		{
+			await RenewTrustedConnectionsAsync();
+		}
+		catch (Exception ex)
+		{
+			logger.LogError(ex, "SessionMaintenanceHostedService: presence renewal after the store reconnected failed; the next tick retries.");
+		}
+	}
+
+	/// <summary>
+	/// A disconnect unregisters before it removes its entry, so a connection missing from the registry
+	/// after the renewal may have been re-added by it; removing it again leaves no ghost.
+	/// </summary>
+	private async Task RenewTrustedConnectionsAsync()
+	{
+		LiveSessionConnection[] renewed = [.. registry.Snapshot().Where(c => c.TrustConfirmed)];
+		if (renewed.Length == 0)
 		{
 			return;
 		}
@@ -277,10 +335,9 @@ public sealed class SessionMaintenanceHostedService(
 		await presence.RenewAsync(renewed);
 
 		HashSet<string> stillRegistered = registry.Snapshot().Select(c => c.ConnectionId).ToHashSet();
-		foreach (LiveSessionConnection connection in renewed.Where(c => !stillRegistered.Contains(c.ConnectionId)))
-		{
-			await presence.ConnectionClosedAsync(connection.LegacyUserId, connection.DeviceRegistrationId, connection.ConnectionId);
-		}
+		await Task.WhenAll(renewed
+			.Where(c => !stillRegistered.Contains(c.ConnectionId))
+			.Select(c => presence.ConnectionClosedAsync(c.LegacyUserId, c.DeviceRegistrationId, c.ConnectionId)));
 	}
 
 	private static async Task<Dictionary<string, LiveConnectionDbRow>> RunRevalidationQueryAsync(AsyncServiceScope scope, string[] sessionIds, CancellationToken ct)

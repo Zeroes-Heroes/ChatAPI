@@ -11,13 +11,22 @@ internal sealed class FakePresenceService : IPresenceService
 	public readonly Dictionary<int, PresenceState> States = [];
 	public Exception? RenewFailure;
 	public Action? DuringRenew;
+	public Task? RenewBlock;
+	public Task? CloseBlock;
+
+	public event Action? StoreReconnected;
+
+	public void RaiseStoreReconnected() => StoreReconnected?.Invoke();
 
 	public Task ConnectionOpenedAsync(LiveSessionConnection connection) => Task.CompletedTask;
 
 	public Task ConnectionClosedAsync(int userId, string deviceRegistrationId, string connectionId)
 	{
-		Closed.Add(connectionId);
-		return Task.CompletedTask;
+		lock (Closed)
+		{
+			Closed.Add(connectionId);
+		}
+		return CloseBlock ?? Task.CompletedTask;
 	}
 
 	public Task RenewAsync(IReadOnlyCollection<LiveSessionConnection> connections)
@@ -29,7 +38,7 @@ internal sealed class FakePresenceService : IPresenceService
 
 		Renewals.Add([.. connections.Select(c => c.ConnectionId)]);
 		DuringRenew?.Invoke();
-		return Task.CompletedTask;
+		return RenewBlock ?? Task.CompletedTask;
 	}
 
 	public Task ChatEnteredAsync(int userId, string deviceRegistrationId, string connectionId, int chatId) => Task.CompletedTask;
