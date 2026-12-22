@@ -6,7 +6,7 @@ from the real client-side production crypto module (`MessagePackage.build`/`Jws.
 see that file's doc comment for why that substitution is legitimate here and not elsewhere). It is not
 a hand-written or hardcoded vector.
 
-To regenerate: run `npx jest __tests__/crypto/fixtures.generate.test.ts` in `ChatAppClient`, then copy
+To regenerate: run `REGENERATE_CROSS_LANGUAGE_FIXTURE=1 npx jest __tests__/crypto/fixtures.generate.test.ts` in `ChatAppClient`, then copy
 `ChatAppClient/__tests__/crypto/fixtures/cross-language-fixture.json` to this directory. The two repos
 are separate git worktrees, so this copy step is manual, not part of either build.
 
