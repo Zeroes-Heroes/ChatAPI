@@ -1,0 +1,118 @@
+# Replicas, readiness and rollout
+
+How one API replica reports its health, leaves a rolling update without dropping its clients, and
+gives up part of its connections when replicas are added (MESSAGE_SYNC_ANALYSIS.md, plan/21).
+
+## Dependency health
+
+`DependencyHealthMonitor` probes every `Health:ProbeIntervalSeconds` (default 5), each probe bounded by
+`Health:ProbeTimeoutSeconds` (default 3):
+
+| Dependency | Probe | Required when |
+| --- | --- | --- |
+| PostgreSQL | `CanConnectAsync` in its own scope | always |
+| Redis (presence, SignalR backplane) | `PING` on the shared multiplexer | `RedisConnection` is set |
+| RabbitMQ delivery consumer | the consumer is consuming over an open connection | `Delivery:ConnectionUri` is set |
+
+Nothing counts as healthy before the first probe.
+
+- **Readiness** = PostgreSQL reachable and the replica not draining. Redis and RabbitMQ are shared by
+  every replica, so failing readiness on them would take every replica out of the balancer and stop
+  HTTP sync too, which keeps working while the socket path is down.
+- **Live path** = every configured live dependency (Redis, broker consumer) healthy and the replica
+  not draining. While it is unavailable:
+  - `SyncReadiness.LiveReady` is false. The durable initial-restore marker does not depend on it.
+  - `sync-handshake` and `sync-exchange-positions` with `Kind=Check` answer
+    `SyncFailure(Unavailable, retryAfterMs)`. Resume and Acknowledge still record restoration progress.
+  - When it becomes unavailable, every local connection gets a `session-control` notice with reason
+    `DependencyUnavailable`. The connection stays open.
+
+## Endpoints
+
+Anonymous. They return the status only.
+
+| Path | Answer |
+| --- | --- |
+| `GET /health/live` | 200 while the process serves requests |
+| `GET /health/ready` | 200 when ready, 503 otherwise |
+
+HTTPS redirection does not apply under `/health`, because many probes count a redirect as success.
+
+## Draining
+
+A stop signal (SIGTERM, SIGINT, SIGQUIT) is handled by `ReplicaHostLifetime`, which replaces the
+console lifetime:
+
+1. readiness turns off (503) before the stop request returns;
+2. the replica waits `Rollout:ReadinessGraceSeconds` (default 5), so the balancer stops routing to it;
+3. every local connection, oldest first, gets `session-control` with reason `Draining` (bounded by
+   `Rollout:NoticeTimeoutMs`, default 2000). Hub invocations already running on it may then finish until
+   `Rollout:DrainSeconds` (default 15) runs out; after that the connection is closed. Connections are
+   moved in portions of `Rollout:PortionSize` (default 100), `Rollout:PortionIntervalMs` (default 500)
+   apart. Whatever is left when `Rollout:DrainSeconds` runs out goes in one last portion, and its running
+   invocations are cut off;
+4. the replica waits until the closed connections have sent everything queued on them, including the
+   notice, until `Rollout:DrainSeconds` runs out but at least `Rollout:NoticeTimeoutMs`;
+5. only then does the host stop. Hosted services stop as before and leave their work recoverable.
+
+The drain runs before the host stop because SignalR closes every connection on `ApplicationStopping`
+without sending what is still queued on it. The stop order is pinned by `ReplicaRolloutTests`
+(MembershipTests) against a real Kestrel host.
+
+Steps 2-4 take at most `ReadinessGraceSeconds + DrainSeconds + 2 × NoticeTimeoutMs` (24 s with the
+defaults). The host's own stop then takes at most `HostOptions.ShutdownTimeout`, set to 30 s in
+`Program.cs`. The orchestrator's grace period before it kills the process (Kubernetes
+`terminationGracePeriodSeconds`, Docker `stop_grace_period`, which defaults to 10 s) must be longer than
+the sum; `docker-compose.yml` sets 60 s. Raising any of these bounds means raising the grace period too.
+
+A draining replica refuses new live sessions (`Unavailable` on the handshake). It stays draining until
+it is restarted.
+
+## Operations
+
+`Operations__Secret=<operations secret>` enables the endpoints below. Without it they answer 404. Each
+call carries the secret in the `X-Operations-Secret` header; anything else is 401. No user token is
+used.
+
+| Call | Answer |
+| --- | --- |
+| `GET /operations/connections` | `{ connections, movable, draining }`: this replica's hub connections, how many a rebalance may move now, whether it drains |
+| `POST /operations/drain` | 202 `{ connections }`: readiness off, then every connection moved as in "Draining"; the process keeps running. 409 while another drain or rebalance runs |
+| `POST /operations/rebalance` body `{ "count": n }` | 202 `{ selected }`: moves up to `n` of the oldest connections that are at least `Rollout:MinConnectionAgeSeconds` (default 300) old; readiness stays on. 400 for `n < 1`; 409 while draining or while another operation runs |
+
+The age limit keeps a connection that has just moved from being moved again.
+
+## Rolling update
+
+1. Apply migrations once with `--migrate-only` (docs/server-data-migrations.md), including any
+   coordinated exception listed there.
+2. Start the new replicas and wait for `/health/ready`.
+3. Stop the old replicas one at a time with SIGTERM; each drains as above.
+4. Turn on compatibility gates such as `Delivery__PublishStatusChanges` only when every replica runs the
+   new version.
+
+With a single replica the same stop drains it. Its clients reconnect once a replica is ready again.
+
+After adding replicas, read `GET /operations/connections` on each replica and call
+`POST /operations/rebalance` on the busy ones with roughly their excess. The moved clients reconnect
+through the balancer.
+
+## Client obligations
+
+The client reads the `session-control` reason:
+
+- `Expired`, `Revoked`: the session is over.
+- `Draining`: reconnect with a randomised delay and keep the session. Do not sign out.
+- `DependencyUnavailable`: treat the socket as unavailable (no sending) and retry the handshake/Check
+  with backoff. Do not sign out.
+
+## Outside this repository, not verified here
+
+- The production ingress or balancer is not configured in this repository. It must route WebSockets,
+  balance by active connections, and use `/health/ready` for readiness. Without sticky sessions every
+  client must connect with WebSockets and `skipNegotiation`.
+- The Docker `HEALTHCHECK` is still a TCP probe.
+- Runs with two replicas, a real rolling update, a rebalance and measuring the real distribution are
+  left for block 22.
+- Whether the `DependencyUnavailable` notice reaches local connections while Redis itself is down, with
+  the Redis backplane in place, has not been checked.

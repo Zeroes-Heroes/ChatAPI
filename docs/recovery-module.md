@@ -144,7 +144,7 @@ discloses nothing the caller did not authenticate as. It grants nothing either: 
 to mint new ids and enroll into the CURRENT context, where that context's own first-device/approval/
 barrier rules decide, and no second fresh start is performed (the active successor is never ended by it).
 
-Known limit, stated plainly: the connection registry is per-replica (plan 21 territory), so for a phone
+Known limit, stated plainly: the connection registry is per-replica, so for a phone
 that has started over, a connection parked on another replica misses the live event instead of receiving
 the old context's content - the fail-closed side of that limitation.
 

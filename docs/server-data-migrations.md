@@ -181,9 +181,6 @@ journal entry and answer still commit; only the live hop is skipped, and the HTT
 Do not roll back these columns while status tasks remain: that would erase their delivery
 meaning. Turn the gate off first and let the queue drain.
 
-The migration and model changes were reviewed as source only; no migration, build or test
-was executed for this part.
-
 
 ## Observed Seen: acceptance order and original client instants (30 November 2026)
 
@@ -233,6 +230,3 @@ replace - so a public mark accepted after a later-delivered earlier observation 
 backwards on the first read after the rollback. Without the two original-instant columns a
 selected time that fell back to server receipt can no longer be explained at all. If a
 rollback is unavoidable, stop the new writers first and accept both losses explicitly.
-
-The migration, designer and snapshot were hand-written and reviewed as source only; no
-migration, build or test was executed for this part.

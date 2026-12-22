@@ -24,4 +24,7 @@ public interface IDeliveryBroker
 	/// прехвърляне на отговорността").
 	/// </summary>
 	Task RunConsumerAsync(Func<DeliveryTask, CancellationToken, Task<bool>> handler, CancellationToken ct);
+
+	/// <summary>True while <see cref="RunConsumerAsync"/> is consuming over a live connection.</summary>
+	bool IsConsumerConnected { get; }
 }

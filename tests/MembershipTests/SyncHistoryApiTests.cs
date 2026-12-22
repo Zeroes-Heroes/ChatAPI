@@ -7,6 +7,7 @@ using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Services.Authorship.Models;
 using Services.Crypto;
+using Services.Health.Service;
 using Services.Membership.Models;
 using Services.Messaging.Models;
 using Services.Sync.Contracts;
@@ -913,6 +914,60 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		// And the next handshake of this local instance is a Delta one.
 		SyncHandshakeResponse next = await HandshakeAsync(context, db, group.Second, "conn-ready-2");
 		Assert.Equal(SyncMode.Delta, next.Mode);
+	}
+
+	[Fact]
+	public async Task LiveReady_FollowsTheLiveDependenciesAndDraining_WhileRestorationProgressAndItsMarkerDoNot()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await SendAsync(context, db, group.Founder, group.Chat.Id, "content");
+
+		DependencyHealth health = MembershipTestContext.HealthyDependencies();
+		ISyncSessionService sessions = context.SyncSessions(db, health);
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, "conn-health");
+		List<SyncBoundary> boundaries = await AllBoundariesAsync(context, db, group.Second, handshake);
+
+		StreamPosition[] atBoundary =
+		[
+			new StreamPosition(StreamKind.Catalog, null, null, handshake.CatalogBoundary.Through.Sequence),
+			.. boundaries.Select(b => b.Through),
+		];
+
+		SyncPositionBatch Batch(string exchangeId, PositionExchangeKind kind) =>
+			new(SyncProtocol.Version, handshake.SyncSessionId, "conn-health", handshake.RightsVersion, exchangeId, kind, 0, atBoundary, true);
+
+		health.Report(postgres: true, redis: false, broker: true);
+
+		// Restoration progress does not depend on the live path, and neither does its durable marker.
+		Assert.Null((await sessions.ExchangePositionsAsync(group.Second.Principal, "conn-health", Batch("ex-h-resume", PositionExchangeKind.Resume))).Failure);
+		Assert.Null((await sessions.ExchangePositionsAsync(group.Second.Principal, "conn-health", Batch("ex-h-ack", PositionExchangeKind.Acknowledge))).Failure);
+
+		SyncReadiness unavailable = (await sessions.GetReadinessAsync(group.Second.Principal, "conn-health", handshake.SyncSessionId)).Value!;
+		Assert.False(unavailable.LiveReady);
+		Assert.True(unavailable.InitialRestoreComplete);
+
+		SyncFailure checkRefused = (await sessions.ExchangePositionsAsync(group.Second.Principal, "conn-health", Batch("ex-h-check", PositionExchangeKind.Check))).Failure!;
+		Assert.Equal(SyncErrorCode.Unavailable, checkRefused.Code);
+		Assert.True(checkRefused.RetryAfterMs > 0);
+
+		SyncFailure handshakeRefused = (await sessions.HandshakeAsync(
+			group.Second.Principal, "conn-health-2", new SyncHandshakeRequest(SyncProtocol.Version, SessionOf(group.Second)))).Failure!;
+		Assert.Equal(SyncErrorCode.Unavailable, handshakeRefused.Code);
+		Assert.True(handshakeRefused.RetryAfterMs > 0);
+
+		health.Report(postgres: true, redis: true, broker: false);
+		Assert.False((await sessions.GetReadinessAsync(group.Second.Principal, "conn-health", handshake.SyncSessionId)).Value!.LiveReady);
+
+		health.Report(postgres: true, redis: true, broker: true);
+		Assert.True((await sessions.GetReadinessAsync(group.Second.Principal, "conn-health", handshake.SyncSessionId)).Value!.LiveReady);
+		Assert.Null((await sessions.ExchangePositionsAsync(group.Second.Principal, "conn-health", Batch("ex-h-check-2", PositionExchangeKind.Check))).Failure);
+
+		health.BeginDraining();
+		Assert.False((await sessions.GetReadinessAsync(group.Second.Principal, "conn-health", handshake.SyncSessionId)).Value!.LiveReady);
+		Assert.Equal(SyncErrorCode.Unavailable, (await sessions.HandshakeAsync(
+			group.Second.Principal, "conn-health-3", new SyncHandshakeRequest(SyncProtocol.Version, SessionOf(group.Second)))).Failure!.Code);
 	}
 
 	[Fact]

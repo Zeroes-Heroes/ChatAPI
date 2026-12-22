@@ -5,6 +5,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Services.Extensions;
 using Services.Sessions.Authorization;
 using Turbo.Controllers.Chat.Controller;
+using Turbo.Controllers.Operations.Controller;
+using Turbo.Controllers.Operations.Filters;
 using Turbo.Controllers.Sync.Controller;
 using Xunit;
 
@@ -117,5 +119,25 @@ public class ControllerAuthorizationMetadataTests
 		Assert.DoesNotContain(policy.Requirements, requirement => requirement is BootstrapRequirement);
 		Assert.Empty(action.GetCustomAttributes<AllowAnonymousAttribute>(inherit: true));
 		Assert.Empty(typeof(SyncController).GetCustomAttributes<AllowAnonymousAttribute>(inherit: true));
+	}
+
+	public static TheoryData<string> OperationsActions() =>
+	[
+		nameof(OperationsController.Connections),
+		nameof(OperationsController.Drain),
+		nameof(OperationsController.Rebalance),
+	];
+
+	/// <summary>The operations endpoints take no user token (D-2): the operations secret is their only credential, so it must cover every action.</summary>
+	[Theory]
+	[MemberData(nameof(OperationsActions))]
+	public void OperationsEndpoints_AreAnonymousButRequireTheOperationsSecret(string actionName)
+	{
+		MethodInfo action = typeof(OperationsController).GetMethod(actionName)
+			?? throw new InvalidOperationException($"OperationsController.{actionName} not found.");
+
+		Assert.NotEmpty(typeof(OperationsController).GetCustomAttributes<AllowAnonymousAttribute>(inherit: true));
+		Assert.NotEmpty(typeof(OperationsController).GetCustomAttributes<OperationsSecretAttribute>(inherit: true));
+		Assert.Empty(action.GetCustomAttributes<AuthorizeAttribute>(inherit: true));
 	}
 }

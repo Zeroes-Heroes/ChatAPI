@@ -169,8 +169,7 @@ the exclusion itself, which belongs to the stage that owns it, not to an ordinar
 required - null means exactly what a pre-stage-07 row means. Apply it with the usual dedicated step
 (`dotnet Turbo.dll --migrate-only`, see docs/server-data-migrations.md).
 
-Verified against a real PostgreSQL 17 with hand-transcribed DDL (no application or .NET compilation -
-this stage ships under an explicit no-build restriction): the filtered unique index rejects a second
+Verified against a real PostgreSQL 17 with hand-transcribed DDL: the filtered unique index rejects a second
 active stint while allowing any number of frozen ones, an empty permitted range is not representable
 (which is why freezing a stint that was granted no committed message deletes its range row instead of
 storing an impossible one), and the frozen-at position must be a real change sequence.

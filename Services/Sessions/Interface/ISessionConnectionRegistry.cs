@@ -18,8 +18,8 @@ namespace Services.Sessions.Interface;
 /// Connections parked on a DIFFERENT replica are closed within a bounded delay by
 /// <see cref="Service.SessionMaintenanceHostedService"/>'s periodic revalidation sweep, which re-checks
 /// every locally-registered connection against the shared PostgreSQL database (the one piece of
-/// infrastructure every replica already shares) - not by this registry reaching across replicas, which
-/// it cannot do without a backplane (plan 21, explicitly out of scope).
+/// infrastructure every replica already shares) - not by this registry reaching across replicas: it
+/// holds only this process's connections.
 /// </summary>
 public interface ISessionConnectionRegistry
 {

@@ -372,8 +372,7 @@ matching target-model designer and model snapshot. Apply schema before new appli
 No backfill invents historic transition positions. Mixed writers are conservative through the explicit
 counter-version binding above, not through an assumption that old writers clear unknown columns.
 An unknown marker or transition cannot prove a new local subtraction; previously coherent client
-state must be preserved while coverage/provenance is recovered. These changes and their regression
-tests were reviewed as source only; no migration or executable checks were run for this portion.
+state must be preserved while coverage/provenance is recovered.
 
 ## Known consequence: the chat stream has private holes
 

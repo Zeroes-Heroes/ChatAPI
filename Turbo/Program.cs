@@ -1,7 +1,9 @@
 using Database.Context;
 using Services.Extensions;
 using Services.Hubs;
+using Services.Rollout.Service;
 using Services.Utilities;
+using Turbo.Health;
 
 namespace Turbo;
 
@@ -58,6 +60,10 @@ public class Program
 			.InitializeFirebase(builder.Configuration)
 			.AddServices(builder.Configuration)
 			.AddEndpointsApiExplorer()
+			.AddReplicaHealthChecks()
+			.AddSingleton<IHostLifetime, ReplicaHostLifetime>()
+			// docs/replicas-rollout.md: part of the stop budget the orchestrator's grace period must cover.
+			.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(30))
 			.AddControllers();
 
 		WebApplication app = builder.Build();
@@ -72,11 +78,15 @@ public class Program
 
 		app.UseCors("AllowOrigin");
 
-		app.UseHttpsRedirection();
+		// Probes are plain HTTP inside the cluster; a redirect would count as success for many of them.
+		app.UseWhen(
+			context => !context.Request.Path.StartsWithSegments(ReplicaHealthEndpoints.PathPrefix),
+			branch => branch.UseHttpsRedirection());
 		app.UseAuthentication();
 		app.UseAuthorization();
 		app.MapControllers();
 		app.MapHub<BaseHub>("/chatHub");
+		app.MapReplicaHealth();
 
 		app.Run();
 	}

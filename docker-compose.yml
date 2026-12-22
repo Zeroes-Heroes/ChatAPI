@@ -5,6 +5,8 @@ services:
     container_name: Turbo
     env_file: .env
     restart: unless-stopped
+    # docs/replicas-rollout.md "Draining": the default drain plus the host's own stop.
+    stop_grace_period: 60s
     ports:
       - "443:8080"
     image: ${DOCKER_REGISTRY-}chatserverapi

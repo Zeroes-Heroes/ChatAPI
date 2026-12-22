@@ -148,8 +148,7 @@ One additive table, no existing column changes, no backfill. Apply it with the u
 names, every constraint and index name here fits PostgreSQL's 63-character identifier limit (longest: 49),
 verified in SQL.
 
-Verified against a real PostgreSQL 17 with hand-transcribed DDL (no application and no .NET compilation —
-this stage ships under an explicit no-build restriction): the ordered pair is one row, the opposite
+Verified against a real PostgreSQL 17 with hand-transcribed DDL: the ordered pair is one row, the opposite
 direction is a second row, a self-block and a block of a non-existent user are both refused, lifting and
 re-blocking reuse the row, the "who has blocked me" direction uses the secondary index, a legacy
 `Blocked` row still reads with the stage-07 derivation, the union of both sources is what the directory
@@ -165,5 +164,3 @@ dangling.
 3. **Sync-protocol surfaces.** `POST sync/v1/profiles` (docs/sync-contract-v1.md) is the v1 identity
    surface and resolves through `IProfileVisibility`; any further v1 surface that renders identities
    must do the same rather than read `Users` directly.
-4. **Cross-replica fan-out (stage 21).** `personal-relation-changed` is published through the same
-   per-process hub context as every other live event.

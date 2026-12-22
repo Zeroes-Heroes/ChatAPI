@@ -67,6 +67,8 @@ Acknowledge position exchanges bind current connection/session/RightsVersion. Ve
 
 Future hub methods: Handshake, GetBoundaryPage, SendMessage, QueryOperation, Receipt, ExchangePositions (Kind=Resume/Acknowledge/Check). Events: Change (LiveEvent), SessionControl. HTTP history/catalog/delta take SyncPageRequest and return SyncPage or non-success SyncFailure. Authorization failures are not successful empty pages.
 
+SessionControl reasons: Expired and Revoked end the session. Draining means the replica is leaving or giving up connections: the connection is closed right after the notice, the session stays valid, and the client reconnects after a randomised delay. DependencyUnavailable means the live path of this replica is unavailable: the connection stays open, the socket counts as unavailable (no sending), and the client retries Handshake/Check with backoff. While the live path is unavailable or the replica drains, SyncReadiness.LiveReady is false and Handshake and Check fail Unavailable with retryAfterMs; Resume and Acknowledge are unaffected and HTTP sync continues (docs/replicas-rollout.md).
+
 ## Recipients, send right and profiles (block 6)
 
 Additive fields and one HTTP surface; nothing existing changes meaning.

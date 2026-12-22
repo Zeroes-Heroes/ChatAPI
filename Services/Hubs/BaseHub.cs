@@ -129,7 +129,10 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 				// since naturally expired without ever being revoked - a DB-independent, always-available
 				// check (see that class's own doc comment).
 				DateTimeOffset expiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(expSeconds);
-				liveConnection = new LiveSessionConnection(callerContext.ConnectionId, accountId, sessionId, deviceRegistrationId, user.Id(), trustVersion, expiresAtUtc, DateTimeOffset.UtcNow, () => callerContext.Abort());
+				liveConnection = new LiveSessionConnection(callerContext.ConnectionId, accountId, sessionId, deviceRegistrationId, user.Id(), trustVersion, expiresAtUtc, DateTimeOffset.UtcNow, () => callerContext.Abort())
+				{
+					Closed = TransportClosed(callerContext),
+				};
 				connectionRegistry.Register(liveConnection);
 			}
 		}
@@ -167,6 +170,27 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		}
 
 		await base.OnConnectedAsync();
+	}
+
+	/// <summary>
+	/// The WebSocket request ends only after SignalR's transport has finished, so what was queued before has
+	/// been sent, which is what <see cref="LiveSessionConnection.Closed"/> promises.
+	/// </summary>
+	private static Task TransportClosed(HubCallerContext context)
+	{
+		Microsoft.AspNetCore.Http.HttpContext? http = context.GetHttpContext();
+		if (http is null)
+		{
+			return Task.CompletedTask;
+		}
+
+		TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		http.Response.OnCompleted(() =>
+		{
+			closed.TrySetResult();
+			return Task.CompletedTask;
+		});
+		return closed.Task;
 	}
 
 	/// <summary>

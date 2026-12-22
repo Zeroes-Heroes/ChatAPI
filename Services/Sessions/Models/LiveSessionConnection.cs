@@ -28,6 +28,13 @@ public sealed record LiveSessionConnection(
 {
 	private volatile bool _trustConfirmed;
 
+	/// <summary>
+	/// Completes once the connection's transport has finished, so everything written before <see cref="Abort"/>
+	/// has gone out. Until then the host's own stop would close the connection without sending what is
+	/// still queued.
+	/// </summary>
+	public Task Closed { get; init; } = Task.CompletedTask;
+
 	/// <summary>Set once the connect-time trust recheck passed. Until then the connection is registered, so a revoke can abort it, but it is never made present.</summary>
 	public bool TrustConfirmed => _trustConfirmed;
 

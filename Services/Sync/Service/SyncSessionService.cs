@@ -8,6 +8,7 @@ using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Services.Crypto;
+using Services.Health.Interface;
 using Services.Sessions;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
@@ -24,6 +25,7 @@ public sealed class SyncSessionService(
 	AppDbContext db,
 	ISessionTrustChecker trustChecker,
 	ISyncCursorStore cursors,
+	IDependencyHealth dependencyHealth,
 	TimeProvider timeProvider) : ISyncSessionService
 {
 	/// <summary>
@@ -34,6 +36,9 @@ public sealed class SyncSessionService(
 	private static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(24);
 
 	private static readonly JsonSerializerOptions SyncJson = SyncProtocol.CreateJsonOptions();
+
+	/// <summary>The default dependency probe interval, so a retry usually sees a fresh probe.</summary>
+	private const int LiveUnavailableRetryAfterMs = 5000;
 
 	public async Task<SyncResult<SyncHandshakeResponse>> HandshakeAsync(
 		ClaimsPrincipal caller, string connectionId, SyncHandshakeRequest request, CancellationToken ct = default)
@@ -47,6 +52,13 @@ public sealed class SyncSessionService(
 		{
 			// "Unknown protocolVersion fails before mutation."
 			return SyncResult<SyncHandshakeResponse>.Fail(SyncErrorCode.UnsupportedVersion);
+		}
+
+		if (!dependencyHealth.IsLiveAvailable)
+		{
+			// A live dependency is down or this replica is draining: no new live session here. HTTP sync
+			// does not depend on either and continues.
+			return SyncResult<SyncHandshakeResponse>.Fail(SyncErrorCode.Unavailable, LiveUnavailableRetryAfterMs);
 		}
 
 		SyncCallerIdentity? identity = await SyncCallerIdentity.ResolveAsync(db, caller, ct);
@@ -500,6 +512,13 @@ public sealed class SyncSessionService(
 			return SyncResult<SyncPositionBatchResult>.Fail(SyncErrorCode.InvalidRequest);
 		}
 
+		if (batch.Kind == PositionExchangeKind.Check && !dependencyHealth.IsLiveAvailable)
+		{
+			// Only Check confirms the live path; Resume and Acknowledge record restoration progress, which
+			// does not depend on it.
+			return SyncResult<SyncPositionBatchResult>.Fail(SyncErrorCode.Unavailable, LiveUnavailableRetryAfterMs);
+		}
+
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 		SyncSessionGate.Context context = await SyncSessionGate.OpenAsync(db, caller, batch.SyncSessionId, now, ct);
 		if (context.Failure is SyncErrorCode gateFailure)
@@ -761,8 +780,11 @@ public sealed class SyncSessionService(
 		SyncSessionEntity session = context.Session!;
 
 		// "Reconnect or RightsChanged invalidates the exchange and all readiness confirmations" - a
-		// readiness question from another connection is not this session's readiness.
+		// readiness question from another connection is not this session's readiness. Dependency health
+		// is applied here and never inside IsLiveReadyAsync, which also decides the durable initial
+		// restore marker.
 		bool liveReady = string.Equals(session.ConnectionId, connectionId, StringComparison.Ordinal)
+			&& dependencyHealth.IsLiveAvailable
 			&& await IsLiveReadyAsync(session, ct);
 
 		bool restoreComplete = await db.SyncLocalInstances.AsNoTracking()

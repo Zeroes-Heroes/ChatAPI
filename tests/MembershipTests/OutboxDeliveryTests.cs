@@ -555,6 +555,8 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		public Task RunConsumerAsync(Func<DeliveryTask, CancellationToken, Task<bool>> handler, CancellationToken ct) =>
 			throw new NotSupportedException();
+
+		public bool IsConsumerConnected => false;
 	}
 
 	/// <summary>An outbox whose writes always fail, for the one case where nothing durable can be recorded.</summary>

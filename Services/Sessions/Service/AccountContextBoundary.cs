@@ -67,7 +67,7 @@ public sealed class AccountContextBoundary(AppDbContext db, ISessionConnectionRe
 
 		// For an affected phone, user-id fan-out cannot distinguish its contexts, so delivery switches to
 		// that phone's individual connections. Only connections registered on THIS replica are known
-		// (ISessionConnectionRegistry is per-process, plan 21 territory) - a connection parked on another
+		// (ISessionConnectionRegistry is per-process) - a connection parked on another
 		// replica therefore misses this live event rather than receiving the old context's content, which
 		// is the fail-closed side of that limitation.
 		string[] candidateAccountIds = [.. connections.Snapshot().Select(c => c.AccountId).Distinct(StringComparer.Ordinal)];

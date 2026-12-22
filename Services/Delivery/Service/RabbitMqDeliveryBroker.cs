@@ -32,6 +32,9 @@ public sealed class RabbitMqDeliveryBroker(
 
 	private IConnection? _publishConnection;
 	private IChannel? _publishChannel;
+	private volatile bool _consumerConnected;
+
+	public bool IsConsumerConnected => _consumerConnected;
 
 	public async Task PublishAsync(DeliveryTask task, CancellationToken ct = default)
 	{
@@ -88,6 +91,7 @@ public sealed class RabbitMqDeliveryBroker(
 		TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
 		connection.ConnectionShutdownAsync += (_, _) =>
 		{
+			_consumerConnected = false;
 			stopped.TrySetResult();
 			return Task.CompletedTask;
 		};
@@ -138,9 +142,17 @@ public sealed class RabbitMqDeliveryBroker(
 
 		await channel.BasicConsumeAsync(config.LiveQueue, autoAck: false, consumer: consumer, cancellationToken: ct);
 
-		using (ct.Register(() => stopped.TrySetResult()))
+		_consumerConnected = connection.IsOpen;
+		try
 		{
-			await stopped.Task;
+			using (ct.Register(() => stopped.TrySetResult()))
+			{
+				await stopped.Task;
+			}
+		}
+		finally
+		{
+			_consumerConnected = false;
 		}
 	}
 

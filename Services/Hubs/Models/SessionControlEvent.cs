@@ -22,6 +22,6 @@ public class SessionControlEvent
 
 	public string SessionId { get; set; } = null!;
 
-	/// <summary>One of docs/sync-contract-v1.md's SessionControlReason names ("Revoked", "Expired", "Draining", "DependencyUnavailable"), as plain text - this event's only consumer in this stage is "disconnect yourself now", so the exact reason is informational.</summary>
+	/// <summary>One of docs/sync-contract-v1.md's SessionControlReason names ("Revoked", "Expired", "Draining", "DependencyUnavailable"), as plain text. The client acts on it: only Expired and Revoked end the session.</summary>
 	public string Reason { get; set; } = null!;
 }

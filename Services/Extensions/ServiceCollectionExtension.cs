@@ -22,6 +22,9 @@ using Services.Contacts.Service;
 using Services.Delivery;
 using Services.Delivery.Interface;
 using Services.Delivery.Service;
+using Services.Health;
+using Services.Health.Interface;
+using Services.Health.Service;
 using Services.Presence;
 using Services.Crypto.Interface;
 using Services.Crypto.Service;
@@ -66,6 +69,9 @@ using Services.Repositories.User.Interface;
 using Services.Repositories.User.Repository;
 using Services.Resources.Interfaces;
 using Services.Resources.Service;
+using Services.Rollout;
+using Services.Rollout.Interface;
+using Services.Rollout.Service;
 using Services.Token.Interface;
 using Services.Token.Service;
 using Services.User.Interface;
@@ -98,7 +104,10 @@ public static class ServiceCollectionExtension
 			// deployment has no broker, which the two delivery workers report once and then stay idle for.
 			.Configure<DeliveryOptions>(config.GetSection("Delivery"))
 			.Configure<PresenceOptions>(config.GetSection("Presence"))
-			.Configure<PushOptions>(config.GetSection("Push"));
+			.Configure<PushOptions>(config.GetSection("Push"))
+			.Configure<HealthOptions>(config.GetSection("Health"))
+			.Configure<RolloutOptions>(config.GetSection("Rollout"))
+			.Configure<OperationsOptions>(config.GetSection("Operations"));
 
 	/// <summary>
 	/// Adds and configures the swagger.
@@ -365,11 +374,19 @@ public static class ServiceCollectionExtension
 			// Periodic bounded replay-payload cleanup + cross-replica idle-connection revalidation - see
 			// SessionMaintenanceHostedService's own doc comment for why these two small, unrelated jobs
 			// share one timer loop instead of being two near-identical hosted services.
-			.AddHostedService<SessionMaintenanceHostedService>();
+			.AddHostedService<SessionMaintenanceHostedService>()
+			// docs/replicas-rollout.md
+			.AddSingleton<DependencyHealth>()
+			.AddSingleton<IDependencyHealth>(provider => provider.GetRequiredService<DependencyHealth>())
+			.AddSingleton<HubInvocationTracker>()
+			.AddSingleton<IConnectionDrain, ConnectionDrain>()
+			.AddHostedService<DependencyHealthMonitor>();
 
 		ISignalRServerBuilder signalR = services
 			.AddSignalR(options =>
 				{
+					// First, so a drain waits for the whole invocation including the trust check below.
+					options.AddFilter<HubInvocationTracker>();
 					// Re-checks current trust on every hub invocation (including OnConnectedAsync) -
 					// see Services/Hubs/Filters/SessionGuardHubFilter.cs's own doc comment for why
 					// [Authorize]'s connect-time-only check is not enough on its own.

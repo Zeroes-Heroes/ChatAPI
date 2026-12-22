@@ -115,8 +115,6 @@ had for a message nobody is entitled to.
   the device CAN verify - is what this stage adds.
 - **No push.** Push has its own durable queue in PostgreSQL (`SyncPushTasks`, docs/push.md); only the
   live queue is declared on the broker.
-- **No client consumer.** Nothing in the app subscribes to `sync-change` yet: the connection
-  lifecycle and the local writer are stages 14/15. A message therefore reaches the device's socket and
-  is not yet stored locally.
-- **No readiness/drain surface.** Dependency health, rollout and connection redistribution are stage 21.
-  With no broker configured, both workers log once and stay idle; accepted messages stay in the outbox.
+- **No readiness of its own.** The consumer's connection is one input of the replica's live-path
+  health; readiness, drain and rebalance are in docs/replicas-rollout.md. With no broker configured,
+  both workers log once and stay idle; accepted messages stay in the outbox.
