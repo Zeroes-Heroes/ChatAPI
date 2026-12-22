@@ -1,5 +1,7 @@
 using Database.Context;
+using Microsoft.AspNetCore.SignalR.StackExchangeRedis;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -7,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Services.Delivery;
 using Services.Delivery.Interface;
 using Services.Delivery.Models;
+using Services.Extensions;
 using Services.Health;
 using Services.Health.Service;
 using Services.Rollout.Interface;
@@ -134,6 +137,24 @@ public class DependencyHealthTests(DatabaseFixture fixture)
 
 		Assert.True(monitor.Health.IsReady);
 		Assert.False(monitor.Health.IsLiveAvailable);
+	}
+
+	[Fact]
+	public async Task SignalRBackplane_UsesTheMultiplexerTheProbePings()
+	{
+		IConfiguration configuration = new ConfigurationBuilder()
+			.AddInMemoryCollection(new Dictionary<string, string?> { ["RedisConnection"] = "127.0.0.1:1,connectTimeout=200,connectRetry=0" })
+			.Build();
+		ServiceCollection services = new();
+		services.AddLogging();
+		services.AddCaching(configuration);
+		services.AddServices(configuration);
+		await using ServiceProvider provider = services.BuildServiceProvider();
+
+		RedisOptions backplane = provider.GetRequiredService<IOptions<RedisOptions>>().Value;
+
+		Assert.NotNull(backplane.ConnectionFactory);
+		Assert.Same(provider.GetRequiredService<IConnectionMultiplexer>(), await backplane.ConnectionFactory(TextWriter.Null));
 	}
 
 	[Fact]

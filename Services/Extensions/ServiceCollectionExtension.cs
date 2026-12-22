@@ -6,6 +6,7 @@ using MessagePack.Resolvers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.StackExchangeRedis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -410,6 +411,9 @@ public static class ServiceCollectionExtension
 		if (!string.IsNullOrWhiteSpace(redisConnectionString))
 		{
 			signalR.AddStackExchangeRedis(redisConnectionString);
+			// The backplane shares the multiplexer DependencyHealthMonitor pings, so its outage turns LiveReady off.
+			services.AddOptions<RedisOptions>().Configure<IConnectionMultiplexer>(
+				(options, redis) => options.ConnectionFactory = _ => Task.FromResult(redis));
 		}
 
 		return services.AddScoped<SessionGuardHubFilter>();

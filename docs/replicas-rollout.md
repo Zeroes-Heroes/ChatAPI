@@ -11,7 +11,7 @@ gives up part of its connections when replicas are added (MESSAGE_SYNC_ANALYSIS.
 | Dependency | Probe | Required when |
 | --- | --- | --- |
 | PostgreSQL | `CanConnectAsync` in its own scope | always |
-| Redis (presence, SignalR backplane) | `PING` on the shared multiplexer | `RedisConnection` is set |
+| Redis (presence, SignalR backplane) | `PING` on the multiplexer both share | `RedisConnection` is set |
 | RabbitMQ delivery consumer | the consumer is registered and consuming over an open connection and channel | `Delivery:ConnectionUri` is set |
 
 Nothing counts as healthy before the first probe.

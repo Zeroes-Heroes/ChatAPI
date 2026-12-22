@@ -78,15 +78,15 @@ public class ConnectionDrainTests
 		public ConcurrentQueue<string> Order { get; } = new();
 		public SessionConnectionRegistry Registry { get; } = new();
 		public DependencyHealth Health { get; } = new();
-		public FakeTimeProvider Clock { get; } = new(Now);
 		public HubInvocationTracker Invocations { get; } = new();
 		public ConnectionDrain Drain { get; }
 
-		public Harness(RolloutOptions options, NoticeBehaviour behaviour = NoticeBehaviour.Deliver)
+		public Harness(RolloutOptions options, NoticeBehaviour behaviour = NoticeBehaviour.Deliver, TimeProvider? clock = null)
 		{
 			Health.Report(postgres: true, redis: true, broker: true);
 			Drain = new ConnectionDrain(
-				Registry, new RecordingHubContext(Order, behaviour), Health, Invocations, Options.Create(options), Clock, NullLogger<ConnectionDrain>.Instance);
+				Registry, new RecordingHubContext(Order, behaviour), Health, Invocations, Options.Create(options),
+				clock ?? new FakeTimeProvider(Now), NullLogger<ConnectionDrain>.Instance);
 		}
 
 		public void Add(string connectionId, TimeSpan age, Task? closed = null) =>
@@ -118,6 +118,14 @@ public class ConnectionDrainTests
 
 	private sealed class TestHub : Hub;
 
+	/// <summary>Unlike <see cref="FakeTimeProvider"/>, its clock moves with the timers.</summary>
+	private sealed class RunningClock(DateTimeOffset start) : TimeProvider
+	{
+		private readonly Stopwatch _elapsed = Stopwatch.StartNew();
+
+		public override DateTimeOffset GetUtcNow() => start + _elapsed.Elapsed;
+	}
+
 	private sealed class TestCallerContext(string connectionId, CancellationToken aborted) : HubCallerContext
 	{
 		public override string ConnectionId => connectionId;
@@ -133,6 +141,9 @@ public class ConnectionDrainTests
 
 	private static HubInvocationContext Invocation(HubCallerContext caller) =>
 		new(caller, new ServiceCollection().BuildServiceProvider(), new TestHub(), AnyHubMethod, []);
+
+	private static HubLifetimeContext Lifetime(HubCallerContext caller) =>
+		new(caller, new ServiceCollection().BuildServiceProvider(), new TestHub());
 
 	private static async Task WaitUntilAsync(Func<bool> condition)
 	{
@@ -409,6 +420,25 @@ public class ConnectionDrainTests
 	}
 
 	[Fact]
+	public async Task DrainReplica_KeepsTheOverallBound_AsTimePasses_EvenForAConnectionRegisteredDuringIt()
+	{
+		Harness harness = new(Fast(drainSeconds: 1, noticeTimeoutMs: 100, invocationGraceMs: 5000), clock: new RunningClock(Now));
+		harness.Add("c1", TimeSpan.FromMinutes(1));
+		using IDisposable first = harness.Invocations.Begin("c1");
+
+		Stopwatch elapsed = Stopwatch.StartNew();
+		Task drain = harness.Drain.DrainReplicaAsync();
+		await WaitUntilAsync(() => harness.IndexOf(Notice("c1")) >= 0);
+		harness.Add("late", TimeSpan.Zero);
+		using IDisposable second = harness.Invocations.Begin("late");
+		await drain.WaitAsync(TimeSpan.FromSeconds(15));
+
+		// The late connection gets what is left of the 1 s bound, not a grace of its own.
+		Assert.InRange(elapsed.ElapsedMilliseconds, 900, 1700);
+		Assert.Equal(["abort:c1", "abort:late"], harness.Aborted());
+	}
+
+	[Fact]
 	public async Task DrainReplica_ReturnsOnlyOnceTheClosedConnectionsHaveFinishedSending()
 	{
 		Harness harness = new(Fast());
@@ -481,6 +511,7 @@ public class ConnectionDrainTests
 		HubInvocationTracker tracker = new();
 		using CancellationTokenSource aborted = new();
 		TestCallerContext caller = new("c1", aborted.Token);
+		await tracker.OnConnectedAsync(Lifetime(caller), _ => Task.CompletedTask);
 		Assert.True(tracker.DrainAsync("c1").IsCompleted);
 
 		bool started = false;
@@ -497,9 +528,45 @@ public class ConnectionDrainTests
 		aborted.Cancel();
 		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refused.AsTask().WaitAsync(TimeSpan.FromSeconds(15)));
 
-		await tracker.OnDisconnectedAsync(
-			new HubLifetimeContext(caller, new ServiceCollection().BuildServiceProvider(), new TestHub()), null, (_, _) => Task.CompletedTask);
+		await tracker.OnDisconnectedAsync(Lifetime(caller), null, (_, _) => Task.CompletedTask);
 		object? answer = await tracker.InvokeMethodAsync(Invocation(caller), _ => ValueTask.FromResult<object?>("after-reconnect-id-reuse"));
 		Assert.Equal("after-reconnect-id-reuse", answer);
+	}
+
+	[Fact]
+	public async Task HubInvocationTracker_RefusesInvocations_WhenTheDrainReachedTheConnectionWhileItWasStillConnecting()
+	{
+		HubInvocationTracker tracker = new();
+		TestCallerContext caller = new("connecting", CancellationToken.None);
+		await tracker.OnConnectedAsync(Lifetime(caller), _ =>
+		{
+			Assert.True(tracker.DrainAsync("connecting").IsCompleted);
+			return Task.CompletedTask;
+		});
+
+		bool started = false;
+		ValueTask<object?> refused = tracker.InvokeMethodAsync(Invocation(caller), _ =>
+		{
+			started = true;
+			return ValueTask.FromResult<object?>(null);
+		});
+
+		Assert.False(started);
+		Assert.False(refused.IsCompleted);
+	}
+
+	[Fact]
+	public async Task HubInvocationTracker_KeepsNothing_WhenADrainReachesAConnectionThatHasAlreadyDisconnected()
+	{
+		HubInvocationTracker tracker = new();
+		TestCallerContext caller = new("gone", CancellationToken.None);
+		await tracker.OnConnectedAsync(Lifetime(caller), _ => Task.CompletedTask);
+		await tracker.OnDisconnectedAsync(Lifetime(caller), null, (_, _) => Task.CompletedTask);
+
+		Assert.True(tracker.DrainAsync("gone").IsCompleted);
+
+		object? answer = await tracker.InvokeMethodAsync(Invocation(caller), _ => ValueTask.FromResult<object?>("not-draining"))
+			.AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+		Assert.Equal("not-draining", answer);
 	}
 }

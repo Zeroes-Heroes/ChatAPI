@@ -7,7 +7,8 @@ namespace Services.Rollout.Service;
 /// <summary>
 /// Counts the hub invocations running on each connection, so <see cref="ConnectionDrain"/> can let them
 /// finish before it closes the connection: closing cancels <c>Context.ConnectionAborted</c>, which the
-/// invocations pass down to their work.
+/// invocations pass down to their work. A connection has its entry from connect to disconnect, so a drain
+/// that reaches a connection already gone keeps nothing.
 /// </summary>
 public sealed class HubInvocationTracker : IHubFilter
 {
@@ -171,6 +172,26 @@ public sealed class HubInvocationTracker : IHubFilter
 		}
 	}
 
+	public async Task OnConnectedAsync(HubLifetimeContext context, Func<HubLifetimeContext, Task> next)
+	{
+		string connectionId = context.Context.ConnectionId;
+		// Before the hub registers the connection, so a drain that finds it there also finds its entry.
+		lock (_sync)
+		{
+			Entry(connectionId);
+		}
+
+		try
+		{
+			await next(context);
+		}
+		catch
+		{
+			Forget(connectionId);
+			throw;
+		}
+	}
+
 	public async Task OnDisconnectedAsync(HubLifetimeContext context, Exception? exception, Func<HubLifetimeContext, Exception?, Task> next)
 	{
 		try
@@ -196,13 +217,18 @@ public sealed class HubInvocationTracker : IHubFilter
 
 	/// <summary>
 	/// From now on, invocations arriving on the connection are not started and end when it closes. The
-	/// task completes once none of the invocations already running is left.
+	/// task completes once none of the invocations already running is left, at once for a connection that
+	/// has already disconnected.
 	/// </summary>
 	public Task DrainAsync(string connectionId)
 	{
 		lock (_sync)
 		{
-			Running running = Entry(connectionId);
+			if (!_byConnection.TryGetValue(connectionId, out Running? running))
+			{
+				return Task.CompletedTask;
+			}
+
 			running.Draining = true;
 			if (running.Count == 0)
 			{
@@ -255,8 +281,7 @@ public sealed class HubInvocationTracker : IHubFilter
 			{
 				idle = running.Idle;
 				running.Idle = null;
-				// A draining connection keeps its entry until it disconnects, so it keeps refusing to start invocations.
-				if (!running.Draining || running.Disconnected)
+				if (running.Disconnected)
 				{
 					_byConnection.Remove(connectionId);
 				}
