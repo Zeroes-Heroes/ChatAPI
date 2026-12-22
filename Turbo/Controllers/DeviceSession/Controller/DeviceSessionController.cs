@@ -18,8 +18,8 @@ namespace Turbo.Controllers.DeviceSession.Controller;
 /// "Bootstrap" policy (legacy SMS/PIN credential only, no session yet); the refresh pair is
 /// [AllowAnonymous] because a session legitimately needs to refresh after its access token has expired
 /// (account/device/session are always resolved server-side from SessionId, never trusted from the
-/// request - see <see cref="ISessionRefreshCoordinator"/>); revoke requires the default app-session
-/// policy, since only an already-trusted device may revoke a sibling.
+/// request - see <see cref="ISessionRefreshCoordinator"/>); revoke and logout require the default
+/// app-session policy, since only an already-trusted device may revoke a sibling or log itself out.
 ///
 /// Authorization is declared per action, with no class-level [Authorize] (stage 06 fix): ASP.NET Core
 /// ANDs controller and action policies, and this project's app-session and bootstrap requirements are
@@ -196,6 +196,41 @@ public class DeviceSessionController(
 			// but the revoke mutation above already committed regardless - a bug in notification plumbing
 			// must never be reported back to the client as if the revoke itself had failed.
 			logger.LogError(ex, "Revocation notification/enforcement failed for one or more of {Count} ended session(s); the revoke itself already committed.", endedSessionIds.Count);
+		}
+
+		return NoContent();
+	}
+
+	[Authorize]
+	[HttpPost("logout")]
+	public async Task<ActionResult> Logout(CancellationToken ct)
+	{
+		string accountId = User.FindFirstValue(SessionClaimTypes.AccountContextId)
+			?? throw new InvalidOperationException("AppSessionRequirement guarantees this claim is present.");
+		string deviceRegistrationId = User.FindFirstValue(SessionClaimTypes.DeviceRegistrationId)
+			?? throw new InvalidOperationException("AppSessionRequirement guarantees this claim is present.");
+		string sessionId = User.FindFirstValue(SessionClaimTypes.SessionId)
+			?? throw new InvalidOperationException("AppSessionRequirement guarantees this claim is present.");
+
+		IReadOnlyList<string> endedSessionIds;
+		try
+		{
+			endedSessionIds = await trustService.LogOutDeviceAsync(
+				db, accountId, deviceRegistrationId, sessionId, timeProvider.GetUtcNow().UtcDateTime, ct);
+		}
+		catch (SessionNotTrustedException)
+		{
+			return Unauthorized();
+		}
+
+		// Expired, not Revoked: the SessionControlReason contract has no logout member, and the device stays trusted.
+		try
+		{
+			await revocationNotifier.NotifyAllSessionsRevokedAsync(endedSessionIds, WireContracts.SessionControlReason.Expired, CancellationToken.None);
+		}
+		catch (Exception ex)
+		{
+			logger.LogError(ex, "Logout enforcement failed for one or more of {Count} ended session(s); the logout itself already committed.", endedSessionIds.Count);
 		}
 
 		return NoContent();

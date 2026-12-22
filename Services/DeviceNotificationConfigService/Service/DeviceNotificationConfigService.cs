@@ -121,29 +121,6 @@ namespace Services.DeviceNotificationConfig.Service
 				: Result<DeviceNotificationResponseDeviceData>.Failure("Notification data not found", HttpStatusCode.NotFound);
 		}
 
-		public async Task<Result> UnsubscribeDeviceFromNotification(ClaimsPrincipal caller, CancellationToken ct = default)
-		{
-			if (DeviceRegistrationOf(caller) is not string deviceRegistrationId)
-			{
-				return Untrusted();
-			}
-
-			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
-			TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
-			{
-				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
-					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId && r.EndedAtUtc == null, ct);
-				if (binding is not null)
-				{
-					binding.EndedAtUtc = now;
-					binding.UpdatedAtUtc = now;
-					await db.SaveChangesAsync(ct);
-				}
-			}, ct);
-
-			return trust.IsTrusted ? Result.Success() : Untrusted();
-		}
-
 		private static string? DeviceRegistrationOf(ClaimsPrincipal caller) =>
 			caller.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
 

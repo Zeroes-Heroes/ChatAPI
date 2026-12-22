@@ -6,11 +6,17 @@ using Database.Enums.Sync;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
 using Services.DeviceNotificationConfig.Interface;
 using Services.DeviceNotificationConfig.Models;
 using Services.Extensions;
+using Services.Sessions.Interface;
+using Services.Sessions.Service;
 using Services.Utilities;
 using Turbo.Controllers.DeviceNotificationConfig.Controller;
+using Turbo.Controllers.DeviceSession.Controller;
+using WireContracts = Services.Sync.Contracts;
 using Xunit;
 
 namespace MembershipTests;
@@ -18,12 +24,35 @@ namespace MembershipTests;
 /// <summary>
 /// The per account–device push binding behind <c>/notification</c>, against the real trust checker and a
 /// real PostgreSQL: registration never touches the explicit setting, a token lives on one registration,
-/// and logout ends the binding without forgetting the setting.
+/// and logout (<c>POST /device-session/logout</c>) ends the binding and the device's sessions without
+/// forgetting the setting.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public class PushRegistrationTests(DatabaseFixture fixture)
 {
 	private static string NewToken() => $"token-{Guid.NewGuid():N}";
+
+	/// <summary>Binds <paramref name="member"/> and ends that binding by moving its token to another account, the way a binding ends while the session stays live.</summary>
+	/// <remarks>Each call runs on its own context, as each request does, so the caller's context holds no stale binding.</remarks>
+	private static async Task<string> EndBindingAsync(MembershipTestContext context, TestMember member, bool enabled = true)
+	{
+		string token = NewToken();
+		await using (AppDbContext memberDb = context.CreateContext())
+		{
+			IDeviceNotificationConfig registrations = context.PushRegistrations(memberDb);
+			await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(token, "ios"));
+			if (!enabled)
+			{
+				await registrations.ChangeDeviceNotificationStatus(member.Principal, new ChangeStatusRequest(false));
+			}
+		}
+
+		await using AppDbContext otherDb = context.CreateContext();
+		TestMember other = await context.CreateMemberAsync(otherDb);
+		await context.PushRegistrations(otherDb).SubscribeDeviceForNotification(other.Principal, new DeviceNotificationDTO(token, "ios"));
+		Assert.NotNull((await BindingAsync(context, member)).EndedAtUtc);
+		return token;
+	}
 
 	private static async Task<SyncPushRegistrationEntity> BindingAsync(MembershipTestContext context, TestMember member)
 	{
@@ -98,8 +127,7 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
 		string token = NewToken();
 
-		await registrations.SubscribeDeviceForNotification(caller.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
-		await registrations.UnsubscribeDeviceFromNotification(caller.Principal);
+		await EndBindingAsync(context, caller);
 		await registrations.SubscribeDeviceForNotification(holder.Principal, new DeviceNotificationDTO(token, "ios"));
 
 		Assert.True((await registrations.SubscribeDeviceForNotification(caller.Principal, new DeviceNotificationDTO(token, "ios"))).IsSuccess);
@@ -119,8 +147,7 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		TestMember member = await context.CreateMemberAsync(db);
 		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
 
-		await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
-		await registrations.UnsubscribeDeviceFromNotification(member.Principal);
+		await EndBindingAsync(context, member);
 
 		Assert.Equal(HttpStatusCode.NotFound,
 			(HttpStatusCode)(await registrations.ChangeDeviceNotificationStatus(member.Principal, new ChangeStatusRequest(false))).StatusCode);
@@ -128,20 +155,14 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task Unsubscribe_EndsTheBinding_AndAReRegistrationKeepsTheSetting()
+	public async Task AnEndedBinding_ReRegistered_KeepsTheSetting()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		TestMember member = await context.CreateMemberAsync(db);
 		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
-		string token = NewToken();
 
-		await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(token, "ios"));
-		await registrations.ChangeDeviceNotificationStatus(member.Principal, new ChangeStatusRequest(false));
-
-		Assert.True((await registrations.UnsubscribeDeviceFromNotification(member.Principal)).IsSuccess);
-		Assert.True((await registrations.UnsubscribeDeviceFromNotification(member.Principal)).IsSuccess);
-		Assert.NotNull((await BindingAsync(context, member)).EndedAtUtc);
+		string token = await EndBindingAsync(context, member, enabled: false);
 		Assert.Equal(HttpStatusCode.NotFound, (HttpStatusCode)(await registrations.GetDeviceDataForNotification(member.Principal)).StatusCode);
 
 		await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(token, "ios"));
@@ -217,7 +238,157 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		Assert.IsType<OkResult>(await controller.ChangeNotificationStatus(new ChangeStatusRequest(false), default));
 		OkObjectResult state = Assert.IsType<OkObjectResult>(await controller.GetPushNotificationDeviceData(default));
 		Assert.False(Assert.IsType<DeviceNotificationResponseDeviceData>(state.Value).IsNotificationEnabled);
-		Assert.IsType<NoContentResult>(await controller.UnsubscribeFromNotification(default));
-		Assert.Equal(StatusCodes.Status404NotFound, Assert.IsType<ObjectResult>(await controller.GetPushNotificationDeviceData(default)).StatusCode);
+	}
+
+	[Fact]
+	public async Task Logout_EndsTheBindingAndTheDeviceSessions_KeepsTheSettingAndTrust_AndRefusesTheOldToken()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember member = await context.CreateMemberAsync(db);
+		TestMember sibling = await context.AddDeviceAsync(db, member);
+		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
+		await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
+		await registrations.ChangeDeviceNotificationStatus(member.Principal, new ChangeStatusRequest(false));
+		await registrations.SubscribeDeviceForNotification(sibling.Principal, new DeviceNotificationDTO(NewToken(), "android"));
+		context.Clock.Advance(TimeSpan.FromSeconds(1));
+		RecordingRevocationNotifier notifier = new();
+
+		Assert.IsType<NoContentResult>(await LogoutController(context, db, notifier, member.Principal).Logout(default));
+
+		Assert.Equal([(member.Session.Id, WireContracts.SessionControlReason.Expired)], notifier.Calls);
+		await using (AppDbContext verify = context.CreateContext())
+		{
+			SyncPushRegistrationEntity binding = await verify.SyncPushRegistrations.AsNoTracking().SingleAsync(r => r.DeviceRegistrationId == member.Device.Id);
+			Assert.NotNull(binding.EndedAtUtc);
+			Assert.False(binding.NotificationsEnabled);
+			SyncDeviceSessionEntity session = await verify.SyncDeviceSessions.AsNoTracking().SingleAsync(s => s.Id == member.Session.Id);
+			Assert.NotNull(session.EndedAtUtc);
+			Assert.Null(session.CurrentRefreshTokenHash);
+			SyncDeviceRegistrationEntity device = await verify.SyncDeviceRegistrations.AsNoTracking().SingleAsync(d => d.Id == member.Device.Id);
+			Assert.Equal(DeviceTrustState.Trusted, device.TrustState);
+			Assert.Equal(member.Device.TrustVersion, device.TrustVersion);
+			Assert.False((await verify.SyncAccounts.AsNoTracking().SingleAsync(a => a.Id == member.Account.Id)).RevocationBarrierActive);
+			Assert.Null((await verify.SyncDeviceSessions.AsNoTracking().SingleAsync(s => s.Id == sibling.Session.Id)).EndedAtUtc);
+			Assert.Null((await verify.SyncPushRegistrations.AsNoTracking().SingleAsync(r => r.DeviceRegistrationId == sibling.Device.Id)).EndedAtUtc);
+		}
+
+		Assert.Equal(HttpStatusCode.Unauthorized,
+			(HttpStatusCode)(await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"))).StatusCode);
+		Assert.NotNull((await BindingAsync(context, member)).EndedAtUtc);
+		Assert.IsType<UnauthorizedResult>(await LogoutController(context, db, notifier, member.Principal).Logout(default));
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task Logout_RacingAnInFlightRegistration_NeverLeavesAnActiveBindingBehind(bool registrationFirst)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember member = await context.CreateMemberAsync(db);
+		context.Clock.Advance(TimeSpan.FromSeconds(1));
+
+		await using AppDbContext holderDb = context.CreateContext();
+		await using AppDbContext registerDb = context.CreateContext();
+		await using AppDbContext logoutDb = context.CreateContext();
+		int registerPid = await BackendPidAsync(registerDb);
+		int logoutPid = await BackendPidAsync(logoutDb);
+
+		Task<Result> register;
+		Task<ActionResult> logout;
+		await using (IDbContextTransaction hold = await holderDb.Database.BeginTransactionAsync())
+		{
+			await holderDb.Database.ExecuteSqlInterpolatedAsync(
+				$"""SELECT 1 FROM "SyncDeviceRegistrations" WHERE "Id" = {member.Device.Id} FOR UPDATE""");
+
+			Task<Result> StartRegister() => context.PushRegistrations(registerDb)
+				.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
+			Task<ActionResult> StartLogout() => LogoutController(context, logoutDb, new RecordingRevocationNotifier(), member.Principal).Logout(default);
+
+			if (registrationFirst)
+			{
+				register = StartRegister();
+				await WaitUntilWaitingOnALockAsync(db, registerPid);
+				logout = StartLogout();
+				await WaitUntilWaitingOnALockAsync(db, logoutPid);
+			}
+			else
+			{
+				logout = StartLogout();
+				await WaitUntilWaitingOnALockAsync(db, logoutPid);
+				register = StartRegister();
+				await WaitUntilWaitingOnALockAsync(db, registerPid);
+			}
+
+			await hold.CommitAsync();
+		}
+
+		Result registered = await register;
+		Assert.IsType<NoContentResult>(await logout);
+
+		await using AppDbContext verify = context.CreateContext();
+		Assert.NotNull((await verify.SyncDeviceSessions.AsNoTracking().SingleAsync(s => s.Id == member.Session.Id)).EndedAtUtc);
+		SyncPushRegistrationEntity? binding = await verify.SyncPushRegistrations.AsNoTracking().SingleOrDefaultAsync(r => r.DeviceRegistrationId == member.Device.Id);
+		if (registrationFirst)
+		{
+			Assert.True(registered.IsSuccess);
+			Assert.NotNull(binding?.EndedAtUtc);
+		}
+		else
+		{
+			Assert.Equal(HttpStatusCode.Unauthorized, (HttpStatusCode)registered.StatusCode);
+			Assert.Null(binding);
+		}
+	}
+
+	private static DeviceSessionController LogoutController(
+		MembershipTestContext context, AppDbContext db, ISessionRevocationNotifier notifier, System.Security.Claims.ClaimsPrincipal principal) =>
+		new(db, null!, null!, new DeviceTrustService(), notifier, context.Clock, NullLogger<DeviceSessionController>.Instance)
+		{
+			ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = principal } },
+		};
+
+	private static async Task<int> BackendPidAsync(AppDbContext db)
+	{
+		await db.Database.OpenConnectionAsync();
+		await using System.Data.Common.DbCommand command = db.Database.GetDbConnection().CreateCommand();
+		command.CommandText = "SELECT pg_backend_pid()";
+		return Convert.ToInt32(await command.ExecuteScalarAsync());
+	}
+
+	private static async Task WaitUntilWaitingOnALockAsync(AppDbContext observer, int pid)
+	{
+		await observer.Database.OpenConnectionAsync();
+		DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+		while (true)
+		{
+			await using System.Data.Common.DbCommand command = observer.Database.GetDbConnection().CreateCommand();
+			command.CommandText = $"SELECT wait_event_type FROM pg_stat_activity WHERE pid = {pid}";
+			if (await command.ExecuteScalarAsync() as string == "Lock")
+			{
+				return;
+			}
+
+			Assert.True(DateTime.UtcNow < deadline, $"Backend {pid} never waited on a lock.");
+			await Task.Delay(20);
+		}
+	}
+
+	private sealed class RecordingRevocationNotifier : ISessionRevocationNotifier
+	{
+		public List<(string SessionId, WireContracts.SessionControlReason Reason)> Calls { get; } = [];
+
+		public Task NotifySessionRevokedAsync(string sessionId, WireContracts.SessionControlReason reason, CancellationToken ct = default)
+		{
+			Calls.Add((sessionId, reason));
+			return Task.CompletedTask;
+		}
+
+		public Task NotifyAllSessionsRevokedAsync(IReadOnlyList<string> sessionIds, WireContracts.SessionControlReason reason, CancellationToken ct = default)
+		{
+			Calls.AddRange(sessionIds.Select(id => (id, reason)));
+			return Task.CompletedTask;
+		}
 	}
 }

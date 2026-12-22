@@ -45,17 +45,5 @@ namespace Turbo.Controllers.DeviceNotificationConfig.Controller
 
 			return StatusCode(result.StatusCode, result.Error);
 		}
-
-		[HttpDelete]
-		public async Task<IActionResult> UnsubscribeFromNotification(CancellationToken ct)
-		{
-			var result = await deviceNotificationService.UnsubscribeDeviceFromNotification(User, ct);
-			if (result.IsSuccess)
-			{
-				return NoContent();
-			}
-
-			return StatusCode(result.StatusCode, result.Error);
-		}
 	}
 }

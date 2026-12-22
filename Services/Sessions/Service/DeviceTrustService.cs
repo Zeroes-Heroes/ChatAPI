@@ -286,4 +286,53 @@ public sealed class DeviceTrustService : IDeviceTrustService
 
 		return endedSessionIds;
 	}
+
+	public async Task<IReadOnlyList<string>> LogOutDeviceAsync(
+		AppDbContext db, string accountId, string deviceRegistrationId, string actingSessionId, DateTime now, CancellationToken ct = default)
+	{
+		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
+
+		await db.SyncAccounts
+			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {accountId} FOR UPDATE""")
+			.AsNoTracking()
+			.SingleAsync(ct);
+
+		await db.SyncDeviceRegistrations
+			.FromSqlInterpolated($"""SELECT * FROM "SyncDeviceRegistrations" WHERE "AccountId" = {accountId} AND "Id" = {deviceRegistrationId} FOR UPDATE""")
+			.AsNoTracking()
+			.ToListAsync(ct);
+
+		List<string> endedSessionIds = (await db.SyncDeviceSessions
+			.FromSqlInterpolated(
+				$"""
+				SELECT * FROM "SyncDeviceSessions"
+				WHERE "AccountId" = {accountId} AND "DeviceRegistrationId" = {deviceRegistrationId} AND "EndedAtUtc" IS NULL
+				ORDER BY "Id" FOR UPDATE
+				""")
+			.AsNoTracking()
+			.ToListAsync(ct))
+			.Select(s => s.Id)
+			.ToList();
+
+		if (!endedSessionIds.Contains(actingSessionId))
+		{
+			throw new SessionNotTrustedException("Acting session is no longer a live session of this device.");
+		}
+
+		await db.Database.ExecuteSqlInterpolatedAsync(
+			$"""
+			UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = {now}, "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL
+			WHERE "AccountId" = {accountId} AND "DeviceRegistrationId" = {deviceRegistrationId} AND "EndedAtUtc" IS NULL
+			""", ct);
+
+		await db.SyncPushRegistrations
+			.Where(r => r.DeviceRegistrationId == deviceRegistrationId && r.EndedAtUtc == null)
+			.ExecuteUpdateAsync(u => u
+				.SetProperty(r => r.EndedAtUtc, now)
+				.SetProperty(r => r.UpdatedAtUtc, now), ct);
+
+		await tx.CommitAsync(ct);
+
+		return endedSessionIds;
+	}
 }

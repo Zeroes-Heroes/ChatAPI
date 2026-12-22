@@ -14,9 +14,11 @@ mutation (`IDeviceNotificationConfig`).
 | `POST /notification` | `{ "token": string, "os": "ios" \| "android" }` (case-insensitive) | `200`. Binds or re-binds the token, clears an ended binding. A new binding starts enabled; an existing one keeps its setting. The same token active on another registration is ended there. `400` for a missing token (max 512 chars) or unknown `os`. |
 | `PUT /notification` | `{ "isNotificationEnabled": bool }` | `200`, idempotent. The only call that changes the setting. `404` when the registration has no active binding. |
 | `GET /notification` | – | `200 { "isNotificationEnabled": bool }`, or `404` when the registration has no active binding. |
-| `DELETE /notification` | – | `204`, idempotent. Ends the binding (logout); the setting is kept for a later `POST`. |
 
-`401` when the session is not currently trusted. The binding also stops receiving pushes when the device
+`401` when the session is not currently trusted. Logout (`POST /device-session/logout`, see
+[recovery-module.md](recovery-module.md#logout)) ends the binding together with the device's sessions in one
+transaction; the setting is kept. A `POST /notification` in flight at that moment either commits first and
+is ended by the logout, or waits for it and then gets `401`. The binding also stops receiving pushes when the device
 is revoked, its last session ends, its account context is superseded, or the provider reports the token as
 unregistered (APNs `410` / `BadDeviceToken`, FCM `Unregistered` / `SenderIdMismatch`; the binding is ended).
 

@@ -148,6 +148,22 @@ Known limit, stated plainly: the connection registry is per-replica (plan 21 ter
 that has started over, a connection parked on another replica misses the live event instead of receiving
 the old context's content - the fail-closed side of that limitation.
 
+## Logout
+
+`POST /device-session/logout` (app session, no body) logs the caller's own device out
+(MESSAGE_SYNC_ANALYSIS.md:91-95). `DeviceTrustService.LogOutDeviceAsync`, in one transaction that locks
+account → device → sessions:
+
+- ends every live session of the registration and clears its refresh capability;
+- ends the active push binding; the device's push setting is kept.
+
+Logout is not revocation: the registration stays `Trusted` at the same `TrustVersion` and the sticky barrier
+is not set. After commit the ended sessions' connections are aborted with a `SessionControl` notice of reason
+`Expired` (the contract has no logout reason). Answers: `204`, or `401` when the caller's session is no longer
+live (a repeated logout included). A device that logs out and signs in again presents a new registration
+(the client wipes its device key), so the account's trust rules apply: approval or the recovery secret while
+the barrier is down, never `Blocked` because of a logout.
+
 ## Authorization
 
 Both recovery-relevant controllers declare authorization **per action**, with no class-level
@@ -158,7 +174,7 @@ every bootstrap endpoint unreachable. This also fixed the inherited `DeviceSessi
 
 | endpoint | policy |
 | --- | --- |
-| `GET/POST /recovery/envelope`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack` | default (currently trusted app session) |
+| `GET/POST /recovery/envelope`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack`, `POST /device-session/revoke`, `POST /device-session/logout` | default (currently trusted app session) |
 | `POST /recovery/bootstrap-challenge`, `POST /recovery/bootstrap-register`, `POST /recovery/new-context` | `Bootstrap` (legacy SMS/PIN credential) |
 
 ## Tests and what is not proven here

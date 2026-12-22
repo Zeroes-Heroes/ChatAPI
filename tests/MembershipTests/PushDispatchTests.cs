@@ -9,6 +9,7 @@ using Services.Messaging.Models;
 using Services.Presence.Models;
 using Services.Push.Models;
 using Services.Push.Service;
+using Services.Sessions.Service;
 using Services.Sync.Contracts;
 using Services.Utilities;
 using Xunit;
@@ -377,7 +378,7 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		switch (end)
 		{
 			case DeviceEnd.LoggedOut:
-				Assert.True((await context.PushRegistrations(db).UnsubscribeDeviceFromNotification(group.Second.Principal)).IsSuccess);
+				await new DeviceTrustService().LogOutDeviceAsync(db, group.Second.Account.Id, group.Second.Device.Id, group.Second.Session.Id, now);
 				break;
 			case DeviceEnd.SessionEnded:
 				await db.SyncDeviceSessions.Where(s => s.Id == group.Second.Session.Id)

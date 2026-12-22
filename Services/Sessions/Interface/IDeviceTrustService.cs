@@ -104,4 +104,18 @@ public interface IDeviceTrustService
 	Task<IReadOnlyList<string>> RevokeDeviceAsync(
 		AppDbContext db, string accountId, string actingDeviceRegistrationId, long actingTrustVersion,
 		string targetDeviceRegistrationId, DateTime now, string actingSessionId, CancellationToken ct = default);
+
+	/// <summary>
+	/// Logout of the caller's own device (MESSAGE_SYNC_ANALYSIS.md:91-95): ends every live session of the
+	/// registration (clearing refresh capability) and its active push binding (the setting is kept), in one
+	/// transaction committed internally. Logout is not revocation: the registration stays Trusted at the same
+	/// TrustVersion and the account barrier is not touched. Locks account, device, then sessions - the order
+	/// <see cref="RevokeDeviceAsync"/> and <see cref="Service.TrustedMutation"/> use - so a concurrent
+	/// <c>POST /notification</c> either commits first and has its binding ended here, or waits and then finds
+	/// its session ended. The caller notifies the returned sessions after this returns.
+	/// </summary>
+	/// <returns>The ids of every session that was ended.</returns>
+	/// <exception cref="SessionNotTrustedException">The acting session is not a live session of this device.</exception>
+	Task<IReadOnlyList<string>> LogOutDeviceAsync(
+		AppDbContext db, string accountId, string deviceRegistrationId, string actingSessionId, DateTime now, CancellationToken ct = default);
 }

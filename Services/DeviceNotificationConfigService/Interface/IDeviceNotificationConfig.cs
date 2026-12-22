@@ -17,8 +17,5 @@ namespace Services.DeviceNotificationConfig.Interface
 
 		/// <summary>404 when the registration has no active binding.</summary>
 		Task<Result<DeviceNotificationResponseDeviceData>> GetDeviceDataForNotification(ClaimsPrincipal caller, CancellationToken ct = default);
-
-		/// <summary>Ends the binding (logout); the setting is kept for a later re-registration. Idempotent.</summary>
-		Task<Result> UnsubscribeDeviceFromNotification(ClaimsPrincipal caller, CancellationToken ct = default);
 	}
 }
