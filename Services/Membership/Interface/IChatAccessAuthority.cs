@@ -99,10 +99,9 @@ public interface IChatAccessAuthority
 
 	/// <summary>
 	/// Of <paramref name="candidateLegacyUserIds"/>, those whose CURRENT account context is an active
-	/// member of this chat - i.e. who may receive new content. Used for live fan-out and for the push
-	/// dispatch, so a removed or departed member stops receiving new messages immediately while keeping
-	/// their archive. Legacy ids are what SignalR and the device-token table address, so this is the
-	/// shape those two surfaces need; the fresh-start boundary is applied by them, as before.
+	/// member of this chat - i.e. who may receive new content. Used for live fan-out, so a removed or
+	/// departed member stops receiving new messages immediately while keeping their archive. Legacy ids
+	/// are what SignalR addresses; the fresh-start boundary is applied by the caller, as before.
 	/// </summary>
 	Task<IReadOnlyList<int>> ActiveLegacyRecipientsAsync(int legacyChatId, IReadOnlyCollection<int> candidateLegacyUserIds, CancellationToken ct = default);
 }

@@ -1,5 +1,6 @@
 using Database.Context;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace MembershipTests;
@@ -30,10 +31,10 @@ public class DatabaseFixture : IDisposable
 	protected static string MembershipDatabase =>
 		Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_PG_DB") ?? "chatapp_plan07_membership_test";
 
-	public AppDbContext CreateContext()
+	public AppDbContext CreateContext(params IInterceptor[] interceptors)
 	{
 		DbContextOptionsBuilder<AppDbContext> optionsBuilder = new();
-		optionsBuilder.UseNpgsql(ConnectionString);
+		optionsBuilder.UseNpgsql(ConnectionString).AddInterceptors(interceptors);
 		return new AppDbContext(optionsBuilder.Options);
 	}
 
@@ -59,4 +60,17 @@ public sealed class RetentionDatabaseFixture() : DatabaseFixture(
 public sealed class RetentionDatabaseCollection : ICollectionFixture<RetentionDatabaseFixture>
 {
 	public const string Name = "Membership retention database collection";
+}
+
+/// <summary>
+/// For the push dispatcher tests: a claim takes every due task of its database, so the tasks every
+/// accepted message writes in the shared database must not be claimable here.
+/// </summary>
+public sealed class PushDatabaseFixture() : DatabaseFixture(
+	Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_PUSH_PG_DB") ?? $"{MembershipDatabase}_push");
+
+[CollectionDefinition(Name)]
+public sealed class PushDatabaseCollection : ICollectionFixture<PushDatabaseFixture>
+{
+	public const string Name = "Membership push database collection";
 }

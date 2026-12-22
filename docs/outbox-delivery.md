@@ -113,8 +113,8 @@ had for a message nobody is entitled to.
   after its own durable write and successful verify/decrypt, and that surface is a later stage (now
   `docs/sync-receipts.md`). The server's part - handing over the package, the key and the author key so
   the device CAN verify - is what this stage adds.
-- **No push.** The separate push queue, presence suppression and the delayed-task re-check belong to
-  the push stage; only the live queue is declared here.
+- **No push.** Push has its own durable queue in PostgreSQL (`SyncPushTasks`, docs/push.md); only the
+  live queue is declared on the broker.
 - **No client consumer.** Nothing in the app subscribes to `sync-change` yet: the connection
   lifecycle and the local writer are stages 14/15. A message therefore reaches the device's socket and
   is not yet stored locally.

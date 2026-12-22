@@ -12,12 +12,14 @@ using Services.Authorship.Interface;
 using Services.Crypto;
 using Services.Crypto.Interface;
 using Services.Crypto.Models;
+using Services.Extensions;
 using Services.Keys.Interface;
 using Services.Membership;
 using Services.Membership.Interface;
 using Services.Membership.Models;
 using Services.Messaging.Interface;
 using Services.Messaging.Models;
+using Services.NotificationDispatch.Interface;
 using Services.Sessions;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
@@ -41,6 +43,7 @@ public sealed class MessageAcceptanceService(
 	IMessageStatusService statuses,
 	IAccountContextBoundary boundary,
 	ISessionTrustChecker trustChecker,
+	INotificationDispatch notificationDispatch,
 	TimeProvider timeProvider) : IMessageAcceptanceService
 {
 	/// <summary>A transient refusal says how long to wait; a definitive one never does.</summary>
@@ -314,6 +317,7 @@ public sealed class MessageAcceptanceService(
 
 			SyncOutboxEntity outbox = new(chatId, message.Id, changeSequence, now);
 			db.SyncOutbox.Add(outbox);
+			notificationDispatch.StageNewSyncMessage(legacyChatId, message.Id, caller.Id());
 
 			// The message row has to exist before the status rows' foreign keys and before the status
 			// service's own queries can see it.

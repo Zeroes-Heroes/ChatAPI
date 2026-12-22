@@ -223,7 +223,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		IServiceProvider serviceProvider = scope.ServiceProvider;
 		AppDbContext dbContext = serviceProvider.GetRequiredService<AppDbContext>();
 		INotificationDispatch notificationDispatch = serviceProvider.GetRequiredService<INotificationDispatch>();
-		ILogger<BaseHub> logger = serviceProvider.GetRequiredService<ILogger<BaseHub>>();
 		ISessionTrustChecker trustChecker = serviceProvider.GetRequiredService<ISessionTrustChecker>();
 
 		ClaimsPrincipal? user = Context.User;
@@ -279,6 +278,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 			insertedMessage = dbContext.Messages.Add(new MessageEntity(sendMessageEvent.Content, senderId, chatId, DateTime.UtcNow)).Entity;
 			await dbContext.SaveChangesAsync();
+			notificationDispatch.StageNewLegacyMessage(chatId, insertedMessage.Id, senderId);
 
 			// Stage 10, in the SAME transaction and under the SAME chat row: every eligible recipient's
 			// unread goes up by exactly one, and this sender's own older incoming messages become
@@ -334,22 +334,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		// send DOES publish immediately is the sender's own OwnSend marking of its older incoming
 		// messages, committed above.
 		await PublishStatusMarksAsync(contextBoundary, chatId, statusEffects.OwnSendSeen);
-
-		try
-		{
-			// Same fresh-start boundary as the live fan-out above, applied to the push: the payload is the
-			// message text and the old chat id, and a device token is only known by legacy user id.
-			IReadOnlyList<int> notifiableIds = await contextBoundary.NotifiableLegacyUserIdsAsync(
-				receiversIds, chatId, Context.ConnectionAborted);
-			if (notifiableIds.Count > 0)
-			{
-				await notificationDispatch.NotificationForNewMessage([.. notifiableIds], senderId, sendMessageEvent.Content, chatId);
-			}
-		}
-		catch (Exception ex)
-		{
-			logger.LogError(ex, "Failed to dispatch push notifications for chat {ChatId}", chatId);
-		}
 	}
 
 	/// <summary>

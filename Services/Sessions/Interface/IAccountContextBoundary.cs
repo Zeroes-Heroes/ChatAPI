@@ -29,10 +29,9 @@ public interface IAccountContextBoundary
 	Task<LegacyRecipients> ResolveLegacyRecipientsAsync(IReadOnlyCollection<int> legacyUserIds, int legacyChatId, CancellationToken ct = default);
 
 	/// <summary>
-	/// Recipient-side isolation for PUSH delivery, which carries the message text itself. Device tokens
-	/// are registered per legacy user id (<see cref="Database.Entities.DeviceNotificationConfigEntity"/>)
-	/// with no account context, so the only thing decidable here is the phone's CURRENT context: if that
-	/// one must not see the chat, no notification for it may leave. Returns the ids that may be notified.
+	/// Recipient-side isolation for PUSH delivery. A push is addressed to the bindings of a person's CURRENT
+	/// context, so if that one must not see the chat, no notification for it may leave. Returns the ids
+	/// that may be notified.
 	/// </summary>
 	Task<IReadOnlyList<int>> NotifiableLegacyUserIdsAsync(IReadOnlyCollection<int> legacyUserIds, int legacyChatId, CancellationToken ct = default);
 }

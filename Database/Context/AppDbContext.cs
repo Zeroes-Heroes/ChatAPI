@@ -96,6 +96,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 	// to a sample taken arbitrarily long ago.
 	public DbSet<SyncClockSampleEntity> SyncClockSamples { get; set; }
 
+	// Private push (plan/19-push.md): the per account–device binding and the durable delayed task each event writes.
+	public DbSet<SyncPushRegistrationEntity> SyncPushRegistrations { get; set; }
+	public DbSet<SyncPushTaskEntity> SyncPushTasks { get; set; }
+	public DbSet<SyncPushTaskRecipientEntity> SyncPushTaskRecipients { get; set; }
+
 	protected override void OnModelCreating(ModelBuilder modelBuilder)
 	{
 		modelBuilder.ApplyConfiguration(new UserConfiguration());
@@ -159,5 +164,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 		modelBuilder.ApplyConfiguration(new SyncCursorConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncPositionExchangeConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncClockSampleConfiguration());
+
+		modelBuilder.ApplyConfiguration(new SyncPushRegistrationConfiguration());
+		modelBuilder.ApplyConfiguration(new SyncPushTaskConfiguration());
+		modelBuilder.ApplyConfiguration(new SyncPushTaskRecipientConfiguration());
 	}
 }

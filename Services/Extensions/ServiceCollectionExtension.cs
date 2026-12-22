@@ -55,8 +55,9 @@ using Services.Sync.Service;
 using Services.Hubs.Filters;
 using Services.Repositories.Chat.Interface;
 using Services.Repositories.Chat.Repository;
-using Services.Repositories.DeviceNotificationConfig.Interface;
-using Services.Repositories.DeviceNotificationConfig.Repository;
+using Services.Push;
+using Services.Push.Interface;
+using Services.Push.Service;
 using Services.Repositories.Friendship.Interface;
 using Services.Repositories.Friendship.Repository;
 using Services.Repositories.Resources.Interface;
@@ -96,7 +97,8 @@ public static class ServiceCollectionExtension
 			// for the same no-collision reason as MasterSecret above. An absent ConnectionUri means this
 			// deployment has no broker, which the two delivery workers report once and then stay idle for.
 			.Configure<DeliveryOptions>(config.GetSection("Delivery"))
-			.Configure<PresenceOptions>(config.GetSection("Presence"));
+			.Configure<PresenceOptions>(config.GetSection("Presence"))
+			.Configure<PushOptions>(config.GetSection("Push"));
 
 	/// <summary>
 	/// Adds and configures the swagger.
@@ -243,6 +245,7 @@ public static class ServiceCollectionExtension
 		services
 			.AddTransient<ITokenService, TokenService>()
 			.AddScoped<IAppleService, AppleService>()
+			.AddKeyedSingleton(AppleService.HttpClientKey, (_, _) => new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }))
 			.AddScoped<IAppleTokenService, AppleTokenService>()
 			.AddScoped<IUserRepository, UserRepository>()
 			.AddScoped<IFriendshipRepository, FriendshipRepository>()
@@ -253,8 +256,13 @@ public static class ServiceCollectionExtension
 			.AddScoped<IChatService, ChatService>()
 			.AddScoped<IChatRepository, ChatRepository>()
 			.AddScoped<IDeviceNotificationConfig, DeviceNotificationConfigService>()
-			.AddScoped<IDeviceNotificationConfigRepository, DeviceNotificationConfigRepository>()
 			.AddScoped<INotificationDispatch, NotificationDispatchService>()
+			// Private push: events write durable tasks through INotificationDispatch; the hosted dispatcher
+			// claims due tasks, re-checks everything right before sending and is the only caller of the sender.
+			.AddScoped<IPushTaskStore, PushTaskStore>()
+			.AddScoped<IPushDispatchService, PushDispatchService>()
+			.AddScoped<IPushSender, PushSender>()
+			.AddHostedService<PushDispatchHostedService>()
 			.AddSingleton<IPresenceService, PresenceService>()
 			// Stage 05 device/session module (Services/Sessions). Every registration below is
 			// stateless with respect to AppDbContext - every method that needs one takes it as an

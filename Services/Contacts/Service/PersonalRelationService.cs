@@ -5,7 +5,6 @@ using Database.Entities;
 using Database.Enums;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using Services.Contacts.Interface;
 using Services.Contacts.Models;
 using Services.Extensions;
@@ -38,35 +37,11 @@ public sealed class PersonalRelationService(
 	ISessionTrustChecker trustChecker,
 	IHubContext<BaseHub> hubContext,
 	INotificationDispatch notificationDispatch,
-	ILogger<PersonalRelationService> logger,
 	TimeProvider timeProvider) : IPersonalRelationService
 {
-	public async Task<Result<PersonalRelationChange>> BlockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default)
-	{
-		Result<PersonalRelationChange> result = await BlockCoreAsync(actingUser, subjectLegacyUserId, ct);
-		if (!result.IsSuccess)
+	public Task<Result<PersonalRelationChange>> BlockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default) =>
+		MutateAsync(actingUser, subjectLegacyUserId, async (actorId, now, token) =>
 		{
-			return result;
-		}
-
-		try
-		{
-			// Kept from the legacy block path so the existing notification does not silently disappear -
-			// but the dispatcher now resolves the actor's name through IProfileVisibility, and a blocked
-			// party no longer holds a disclosing relation with its blocker, so what it receives is the
-			// "unknown" placeholder rather than a name.
-			await notificationDispatch.NotificationForBlockedFriendship(subjectLegacyUserId, actingUser.Id());
-		}
-		catch (Exception ex)
-		{
-			logger.LogError(ex, "Failed to dispatch the block notification for user {UserId}", subjectLegacyUserId);
-		}
-
-		return result;
-	}
-
-	private Task<Result<PersonalRelationChange>> BlockCoreAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct) =>
-		MutateAsync(actingUser, subjectLegacyUserId, (actorId, now, token) =>
 			// ONE conflict-tolerant statement rather than read-then-insert. TrustedMutation locks the
 			// caller's DEVICE row, which serializes two attempts from the same device but NOT two devices
 			// of the same account blocking the same person at the same moment - and a retry after a lost
@@ -77,7 +52,7 @@ public sealed class PersonalRelationService(
 			//
 			// CreatedAtUtc is preserved while the block is already in force, so a retry cannot move the
 			// moment the block started; only re-blocking a LIFTED row re-dates it.
-			db.Database.ExecuteSqlInterpolatedAsync(
+			await db.Database.ExecuteSqlInterpolatedAsync(
 				$"""
 				INSERT INTO "SyncPersonalBlocks" ("BlockerUserId", "SubjectUserId", "CreatedAtUtc", "LiftedAtUtc")
 				VALUES ({actorId}, {subjectLegacyUserId}, {now}, NULL)
@@ -86,7 +61,13 @@ public sealed class PersonalRelationService(
 				    "CreatedAtUtc" = CASE WHEN "SyncPersonalBlocks"."LiftedAtUtc" IS NULL
 				                          THEN "SyncPersonalBlocks"."CreatedAtUtc"
 				                          ELSE EXCLUDED."CreatedAtUtc" END
-				""", token), ct);
+				""", token);
+
+			// Kept from the legacy block path so the existing notification does not silently disappear; it
+			// carries no profile data.
+			notificationDispatch.StageBlocked(subjectLegacyUserId, actorId);
+			await db.SaveChangesAsync(token);
+		}, ct);
 
 	public Task<Result<PersonalRelationChange>> UnblockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default) =>
 		MutateAsync(actingUser, subjectLegacyUserId, async (actorId, now, token) =>

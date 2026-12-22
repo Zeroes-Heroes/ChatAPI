@@ -1,117 +1,135 @@
-using System.Reflection;
-using Database.Entities;
+using Database.Context;
+using Database.Entities.Sync;
 using Database.Enums;
+using Database.Enums.Sync;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Services.Contacts.Interface;
-using Services.Contacts.Models;
-using Services.NotificationDispatch.Interface;
-using Services.NotificationDispatch.Models;
+using Microsoft.Extensions.Options;
+using Services.Contacts.Service;
+using Services.Membership.Service;
 using Services.NotificationDispatch.Service;
 using Services.Presence.Models;
-using Services.Repositories.DeviceNotificationConfig.Interface;
-using Services.Repositories.User.Interface;
+using Services.Push;
+using Services.Push.Interface;
+using Services.Push.Models;
+using Services.Push.Service;
+using Services.Sessions.Service;
 using Xunit;
 
 namespace SessionTests;
 
-public class NotificationDispatchPresenceTests
+/// <summary>
+/// Presence decides a due push task per person: at least one online device suppresses it for every
+/// device, offline sends, and an unreadable presence defers the task instead of dropping it.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public class NotificationDispatchPresenceTests(DatabaseFixture fixture)
 {
-	private sealed class FakeDeviceRepository : IDeviceNotificationConfigRepository
-	{
-		public readonly List<int> Queried = [];
-
-		private static DeviceData Device(int userId) => new() { OS = OperatingSystemType.ios, Token = $"token-{userId}", IsNotificationEnabled = true };
-
-		public Task<List<DeviceData>> FetchEnabledUserDeviceDataById(int userId)
-		{
-			Queried.Add(userId);
-			return Task.FromResult<List<DeviceData>>([Device(userId)]);
-		}
-
-		public Task<List<DeviceData>> FetchEnabledUsersDevicesDataByIds(int[] userId)
-		{
-			Queried.AddRange(userId);
-			return Task.FromResult<List<DeviceData>>([.. userId.Select(Device)]);
-		}
-
-		public void AddDeviceData(DeviceNotificationConfigEntity notificationEntity) => throw new NotSupportedException();
-		public Task<bool> UpdateDeviceData(int userId, string deviceId, bool isNotificationEnabled) => throw new NotSupportedException();
-		public Task<bool> DoesTokenExistForUser(string deviceToken, int userId) => throw new NotSupportedException();
-		public Task<bool> IsUserDeviceNotificationEnabled(string deviceId, int userId) => throw new NotSupportedException();
-		public Task SaveChangesAsync() => throw new NotSupportedException();
-	}
-
-	private sealed class RecordingAppleService : IAppleService
+	private sealed class RecordingSender : IPushSender
 	{
 		public readonly List<string> Tokens = [];
 
-		public Task SendPushNotification(string deviceToken, AppleNotificationPayload payload)
+		public Task<PushSendResult> SendAsync(OperatingSystemType platform, string token, PushMessage message, CancellationToken ct = default)
 		{
-			Tokens.Add(deviceToken);
-			return Task.CompletedTask;
+			Tokens.Add(token);
+			return Task.FromResult(PushSendResult.Sent);
 		}
 	}
 
-	private sealed class StrangerProfiles : IProfileVisibility
-	{
-		public Task<IReadOnlyDictionary<int, ProfileIdentity>> ResolveAsync(int viewerLegacyUserId, IReadOnlyCollection<int> subjectLegacyUserIds, CancellationToken ct = default) =>
-			Task.FromResult<IReadOnlyDictionary<int, ProfileIdentity>>(subjectLegacyUserIds.ToDictionary(id => id, ProfileIdentity.Unknown));
-
-		public Task<ProfileIdentity> ResolveAsync(int viewerLegacyUserId, int subjectLegacyUserId, CancellationToken ct = default) =>
-			Task.FromResult(ProfileIdentity.Unknown(subjectLegacyUserId));
-
-		public Task<IReadOnlySet<int>> ViewersWhoKnowAsync(int subjectLegacyUserId, IReadOnlyCollection<int> viewerLegacyUserIds, CancellationToken ct = default) =>
-			Task.FromResult<IReadOnlySet<int>>(new HashSet<int>());
-	}
-
-	public class UnusedProxy : DispatchProxy
-	{
-		protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-			throw new NotSupportedException($"{targetMethod?.Name} is not used by these tests.");
-	}
-
+	// PostgreSQL keeps microseconds, so the clock starts on one for stored instants to compare equal.
+	private readonly FakeTimeProvider _clock = new(DateTimeOffset.UnixEpoch.AddMicroseconds((DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).Ticks / 10));
 	private readonly FakePresenceService _presence = new();
-	private readonly FakeDeviceRepository _devices = new();
-	private readonly RecordingAppleService _apple = new();
+	private readonly RecordingSender _sender = new();
+	private readonly IOptions<PushOptions> _options = Options.Create(new PushOptions { DelaySeconds = 5, PresenceRetrySeconds = 10 });
 
-	private NotificationDispatchService Dispatch() => new(
-		_devices, DispatchProxy.Create<IUserRepository, UnusedProxy>(), _apple, _presence, new StrangerProfiles(),
-		NullLogger<NotificationDispatchService>.Instance);
-
-	[Fact]
-	public async Task NotificationForNewMessage_SendsOnlyToOfflineRecipients_NeverToOnlineOrUnavailableOnes()
+	private PushDispatchService Dispatcher(AppDbContext db)
 	{
-		_presence.States[1] = PresenceState.Online;
-		_presence.States[2] = PresenceState.Offline;
-		_presence.States[3] = PresenceState.Unavailable;
-
-		await Dispatch().NotificationForNewMessage([1, 2, 3], 9, "hello", 42);
-
-		Assert.Equal([2], _devices.Queried);
-		Assert.Equal(["token-2"], _apple.Tokens);
+		PersonalRelationDirectory relations = new(db);
+		AccountContextBoundary boundary = new(db, new SessionConnectionRegistry());
+		return new PushDispatchService(
+			db, new ChatAccessAuthority(db, boundary, relations), boundary, _presence,
+			new ProfileVisibilityService(db, relations), _sender, new PushTaskStore(db, _options, _clock), _clock,
+			NullLogger<PushDispatchService>.Instance);
 	}
 
-	[Fact]
-	public async Task NotificationForNewMessage_SkipsTheSender()
+	private async Task<PushTaskClaim?> ClaimOwnAsync(long taskId)
 	{
-		await Dispatch().NotificationForNewMessage([9, 2], 9, "hello", 42);
+		await using AppDbContext db = fixture.CreateContext();
+		PushTaskStore store = new(db, _options, _clock);
+		string owner = $"test-{Guid.NewGuid():N}";
+		while (true)
+		{
+			IReadOnlyList<PushTaskClaim> claims = await store.ClaimAsync(owner, 100);
+			if (claims.FirstOrDefault(c => c.Id == taskId) is PushTaskClaim own)
+			{
+				return own;
+			}
 
-		Assert.Equal(["token-2"], _apple.Tokens);
+			if (claims.Count == 0)
+			{
+				return null;
+			}
+		}
+	}
+
+	private static async Task<string> RegisteredRecipientAsync(AppDbContext db, SyncAccountEntity account)
+	{
+		var (spki, _) = TestData.NewDeviceKey();
+		SyncDeviceRegistrationEntity device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
+		SyncLocalInstanceEntity instance = await TestData.CreateLocalInstanceAsync(db, device);
+		await TestData.CreateSessionAsync(db, account, device, instance, $"refresh-{Guid.NewGuid():N}");
+
+		string token = $"token-{Guid.NewGuid():N}";
+		db.SyncPushRegistrations.Add(new SyncPushRegistrationEntity(device.Id, OperatingSystemType.ios, token, DateTime.UtcNow.AddMinutes(-1)));
+		await db.SaveChangesAsync();
+		return token;
 	}
 
 	[Theory]
-	[InlineData(PresenceState.Online, false)]
-	[InlineData(PresenceState.Unavailable, false)]
-	[InlineData(PresenceState.Offline, true)]
-	public async Task SingleRecipientPush_IsSentOnlyWhenTheRecipientIsOffline(PresenceState state, bool sent)
+	[InlineData(PresenceState.Online, false, SyncPushTaskStatus.Completed)]
+	[InlineData(PresenceState.Offline, true, SyncPushTaskStatus.Completed)]
+	[InlineData(PresenceState.Unavailable, false, SyncPushTaskStatus.Pending)]
+	public async Task ADueFriendRequestPush_IsSentOnlyWhenTheRecipientIsOffline_AndWaitsWhenPresenceIsUnreadable(
+		PresenceState state, bool sent, SyncPushTaskStatus status)
 	{
-		_presence.States[5] = state;
+		await using AppDbContext db = fixture.CreateContext();
+		SyncAccountEntity requester = await TestData.CreateAccountAsync(db);
+		SyncAccountEntity recipient = await TestData.CreateAccountAsync(db);
+		string token = await RegisteredRecipientAsync(db, recipient);
+		_presence.States[recipient.LegacyUserId] = state;
 
-		await Dispatch().NotificationForNewFriendshipRequest(5, "someone");
+		new NotificationDispatchService(db, _options, _clock).StageFriendRequest(recipient.LegacyUserId, requester.LegacyUserId);
+		await db.SaveChangesAsync();
+		SyncPushTaskEntity task = await db.SyncPushTasks.AsNoTracking()
+			.SingleAsync(t => t.SubjectUserId == requester.LegacyUserId && t.Kind == SyncPushKind.FriendRequest);
+		Assert.Equal(_clock.GetUtcNow().UtcDateTime.AddSeconds(5), task.DueAtUtc);
 
-		string[] expectedTokens = sent ? ["token-5"] : [];
-		int[] expectedQueried = sent ? [5] : [];
-		Assert.Equal(expectedTokens, _apple.Tokens);
-		Assert.Equal(expectedQueried, _devices.Queried);
+		_clock.Advance(TimeSpan.FromSeconds(5));
+		PushTaskClaim claim = (await ClaimOwnAsync(task.Id))!;
+		await using (AppDbContext dispatchDb = fixture.CreateContext())
+		{
+			await Dispatcher(dispatchDb).DispatchAsync(claim);
+		}
+
+		Assert.Equal(sent ? [token] : [], _sender.Tokens);
+		await using AppDbContext read = fixture.CreateContext();
+		SyncPushTaskEntity after = await read.SyncPushTasks.AsNoTracking().Include(t => t.Recipients).SingleAsync(t => t.Id == task.Id);
+		Assert.Equal(status, after.Status);
+		SyncPushOutcome? expected = state switch
+		{
+			PresenceState.Online => SyncPushOutcome.Online,
+			PresenceState.Offline => SyncPushOutcome.Sent,
+			_ => null,
+		};
+		Assert.Equal(expected, Assert.Single(after.Recipients).Outcome);
+
+		if (state == PresenceState.Unavailable)
+		{
+			_presence.States[recipient.LegacyUserId] = PresenceState.Offline;
+			_clock.Advance(TimeSpan.FromSeconds(10));
+			await using AppDbContext retryDb = fixture.CreateContext();
+			Assert.Equal(PushDispatchOutcome.Completed, await Dispatcher(retryDb).DispatchAsync((await ClaimOwnAsync(task.Id))!));
+			Assert.Equal([token], _sender.Tokens);
+		}
 	}
 }

@@ -90,6 +90,7 @@ public class FriendshipService(
 				friendRepo.AddFriendship(senderUserId, targetUser.Id);
 			else
 				friendship.Status = FriendshipStatus.Pending;
+			notificationDispatcher.StageFriendRequest(targetUser.Id, senderUserId);
 			await friendRepo.SaveChangesAsync();
 			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(
 				dbContext, relations, senderUserId, targetUser.Id, wasSuspended, DateTime.UtcNow, default);
@@ -127,15 +128,6 @@ public class FriendshipService(
 					senderUserId, senderAsSeenByTarget.Name, senderAsSeenByTarget.Phone,
 					(int)FriendshipStatus.Pending, IsInitiator: false, senderAsSeenByTarget.IsKnown,
 					BlockedByMe: false, CorrespondenceSuspended: true));
-
-		try
-		{
-			await notificationDispatcher.NotificationForNewFriendshipRequest(targetUser.Id, senderAsSeenByTarget.Name);
-		}
-		catch (Exception ex)
-		{
-			Console.Write(ex);
-		}
 
 		ProfileIdentity targetAsSeenBySender = await profiles.ResolveAsync(senderUserId, targetUser.Id);
 
@@ -211,30 +203,6 @@ public class FriendshipService(
 		return [.. result];
 	}
 
-	private async Task NotifyFriendshipStatusChange(int senderUserId, int targetUserId, FriendshipStatus newStatus)
-	{
-		try
-		{
-			switch (newStatus)
-			{
-				case FriendshipStatus.Accepted:
-					await notificationDispatcher.NotificationAcceptFriendship(senderUserId, targetUserId);
-					break;
-				case FriendshipStatus.Rejected:
-					await notificationDispatcher.NotificationForRejectedFriendship(senderUserId, targetUserId);
-					break;
-
-				// Blocked never reaches here: RespondToFriendRequest delegates it to
-				// IPersonalRelationService, which owns the write, both live copies AND the push - so the
-				// two entrypoints that can block (this one and POST /friends/block) behave identically.
-			}
-		}
-		catch (Exception ex)
-		{
-			Console.Write(ex);
-		}
-	}
-
 	/// <summary>
 	/// Updates the status of a friendship.
 	/// </summary>
@@ -277,6 +245,10 @@ public class FriendshipService(
 			bool wasSuspended = await PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
 				dbContext, relations, senderUserId, targetUserId, default);
 			friendship.Status = newStatus;
+			if (newStatus is FriendshipStatus.Accepted)
+				notificationDispatcher.StageFriendAccepted(senderUserId, targetUserId);
+			else if (newStatus is FriendshipStatus.Rejected)
+				notificationDispatcher.StageFriendRejected(senderUserId, targetUserId);
 			await friendRepo.SaveChangesAsync();
 			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(
 				dbContext, relations, senderUserId, targetUserId, wasSuspended, DateTime.UtcNow, default);
@@ -286,8 +258,6 @@ public class FriendshipService(
 		{
 			return Result.Failure("Session is not currently trusted.", HttpStatusCode.Unauthorized);
 		}
-
-		await NotifyFriendshipStatusChange(senderUserId, targetUserId, newStatus);
 
 		await hubContext.Clients.GetUserById(senderUserId).SendAsync(FriendRequestAnswer, new FriendRequestModelAnswerModel(targetUserId, (int)newStatus));
 		// The answer can flip the v1 send right on both accounts, so the responder's other devices need

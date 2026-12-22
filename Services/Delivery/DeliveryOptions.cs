@@ -19,7 +19,7 @@ public sealed class DeliveryOptions
 	/// <summary>Durable direct exchange every delivery task is published to.</summary>
 	public string Exchange { get; set; } = "chat.delivery";
 
-	/// <summary>The shared live-delivery queue every replica competes on. The push queue is deliberately separate and belongs to the push stage.</summary>
+	/// <summary>The shared live-delivery queue every replica competes on. Push does not use the broker: its durable queue is <c>SyncPushTasks</c> (docs/push.md).</summary>
 	public string LiveQueue { get; set; } = "chat.delivery.live";
 
 	/// <summary>Routing key binding <see cref="LiveQueue"/> to <see cref="Exchange"/>; a publish that routes nowhere fails rather than being confirmed.</summary>

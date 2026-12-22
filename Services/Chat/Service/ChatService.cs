@@ -55,7 +55,7 @@ internal class ChatService(
 		// Stage 07: the membership rules that must hold AT the insert - no existing chat with exactly this
 		// active participant set, and nobody being invited has blocked the creator - are checked inside this
 		// same transaction, under the participant-set advisory lock, and the sync chat/membership rows are
-		// projected here too, so the chat and its membership commit together or not at all.
+		// projected here too, so the chat, its membership and its push task commit together or not at all.
 		ChatEntity? chatEntity = null;
 		TrustCheckResult trust;
 		try
@@ -65,6 +65,8 @@ internal class ChatService(
 				await membershipService.GuardChatCreationAsync(chatCreatorId, participants);
 				chatEntity = await chatRepository.AddChat(new ChatEntity(createChatRequest.ChatName, userEntities));
 				await membershipService.ProjectCreatedChatAsync(chatEntity.Id, chatEntity.Name, participants);
+				notificationDispatch.StageNewChat(participants, chatCreatorId, chatEntity.Id);
+				await dbContext.SaveChangesAsync();
 			});
 		}
 		catch (ChatMembershipRefusedException ex)
@@ -80,15 +82,6 @@ internal class ChatService(
 
 		ChatCreatedEvent chatCreatedEvent = new(chatEntity!.Id, chatEntity.Name, chatEntity.Users.Select(u => u.Id).ToArray());
 		await SendEventChatCreated(chatCreatedEvent);
-
-		try
-		{
-			await notificationDispatch.NotificationForNewChat(participants, chatCreatorId, chatEntity.Id);
-		}
-		catch (Exception ex)
-		{
-			Console.Write(ex);
-		}
 
 		return Result.Success();
 	}

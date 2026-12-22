@@ -5,6 +5,7 @@ using Database.Enums.Sync;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Services.Chat.Interface;
@@ -23,7 +24,7 @@ namespace MembershipTests;
 /// from the REAL <see cref="ServiceCollectionExtension.AddServices"/> registrations (so the repositories,
 /// the trust checker and the stage-07 membership writer are the production ones, sharing one
 /// <see cref="AppDbContext"/> and one transaction), over a real PostgreSQL. Only the two edges a test
-/// process cannot have are substituted: the live socket and the push provider.
+/// process cannot have are substituted: the live socket and, where the audience is asserted, the push task writer.
 ///
 /// What these cases pin down is that the participant set is canonicalised ONCE: the two-friends rule,
 /// the duplicate/blocking guard and the chat kind that is then persisted forever must all be decided
@@ -159,7 +160,7 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 		}
 
 		Assert.False(creation.IsCompleted);
-		Assert.Empty(harness.Push.NewChats);
+		Assert.Single(harness.Push.NewChats);
 
 		harness.Context.Hub.SendGate.SetResult();
 		Result result = await creation;
@@ -168,7 +169,29 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 		Assert.Single(harness.Push.NewChats);
 	}
 
-	private Harness CreateHarness()
+	[Fact]
+	public async Task CreateChat_CommitsItsPushTaskWithTheChat_SoACrashRightAfterTheCommitLosesNoPush()
+	{
+		using Harness harness = CreateHarness(realPush: true, new ThrowAfterCommitInterceptor());
+		await using AppDbContext setup = fixture.CreateContext();
+		TestMember creator = await harness.Context.CreateMemberAsync(setup);
+		TestMember second = await harness.Context.CreateMemberAsync(setup);
+		TestMember third = await harness.Context.CreateMemberAsync(setup);
+
+		CreateChatRequest request = new() { UserIds = [creator.LegacyUserId, second.LegacyUserId, third.LegacyUserId], ChatName = "Trip" };
+		await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Chats.CreateChat(request, creator.LegacyUserId, creator.Principal));
+
+		await using AppDbContext read = fixture.CreateContext();
+		ChatEntity chat = await read.Chats.AsNoTracking().SingleAsync(c => c.Users.Any(u => u.Id == creator.LegacyUserId));
+		SyncPushTaskEntity task = await read.SyncPushTasks.AsNoTracking().Include(t => t.Recipients)
+			.SingleAsync(t => t.Kind == SyncPushKind.NewChat && t.SubjectUserId == creator.LegacyUserId);
+		Assert.Equal(chat.Id, task.LegacyChatId);
+		Assert.Equal(
+			new[] { second.LegacyUserId, third.LegacyUserId }.Order().ToArray(),
+			task.Recipients.Select(r => r.RecipientUserId).Order().ToArray());
+	}
+
+	private Harness CreateHarness(bool realPush = false, IInterceptor? interceptor = null)
 	{
 		MembershipTestContext context = new(fixture);
 		RecordingDispatch push = new();
@@ -181,10 +204,13 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 		// ChatService, ChatRepository, the membership writer and the trust checker must share ONE
 		// context, because the chat insert, the membership projection and the trust lock are one
 		// transaction - which is exactly what the production (scoped) registration gives them.
-		services.AddScoped(_ => fixture.CreateContext());
+		services.AddScoped(_ => fixture.CreateContext(interceptor is null ? [] : [interceptor]));
 		services.AddSingleton<TimeProvider>(context.Clock);
 		services.AddSingleton<IHubContext<BaseHub>>(context.Hub);
-		services.AddScoped<INotificationDispatch>(_ => push);
+		if (!realPush)
+		{
+			services.AddScoped<INotificationDispatch>(_ => push);
+		}
 
 		ServiceProvider provider = services.BuildServiceProvider();
 		IServiceScope scope = provider.CreateScope();
@@ -213,26 +239,25 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 		}
 	}
 
-	/// <summary>Records the push fan-out instead of reaching Firebase/APNs; the audience it is given is asserted.</summary>
+	/// <summary>Records the new-chat push audience it is given, which is asserted, instead of writing a task.</summary>
 	internal sealed class RecordingDispatch : INotificationDispatch
 	{
 		public List<NewChatPush> NewChats { get; } = [];
 
-		public Task NotificationForNewChat(int[] chatParticipantIds, int chatCreatorId, int chatId)
-		{
+		public void StageNewChat(int[] chatParticipantIds, int chatCreatorId, int chatId) =>
 			NewChats.Add(new NewChatPush(chatParticipantIds, chatCreatorId, chatId));
-			return Task.CompletedTask;
-		}
 
-		public Task NotificationForNewMessage(int[] receiversIds, int senderUserId, string message, int chatId) => Task.CompletedTask;
+		public void StageNewSyncMessage(int legacyChatId, string messageId, int senderUserId) { }
 
-		public Task NotificationForNewFriendshipRequest(int receiverUserId, string name) => Task.CompletedTask;
+		public void StageNewLegacyMessage(int legacyChatId, int messageId, int senderUserId) { }
 
-		public Task NotificationAcceptFriendship(int notificationRecipientId, int requestSenderId) => Task.CompletedTask;
+		public void StageFriendRequest(int receiverUserId, int requestSenderId) { }
 
-		public Task NotificationForRejectedFriendship(int notificationRecipientId, int requestSenderId) => Task.CompletedTask;
+		public void StageFriendAccepted(int notificationRecipientId, int requestSenderId) { }
 
-		public Task NotificationForBlockedFriendship(int notificationRecipientId, int requestSenderId) => Task.CompletedTask;
+		public void StageFriendRejected(int notificationRecipientId, int requestSenderId) { }
+
+		public void StageBlocked(int notificationRecipientId, int blockerUserId) { }
 	}
 
 	internal sealed record NewChatPush(int[] ParticipantIds, int CreatorId, int ChatId);

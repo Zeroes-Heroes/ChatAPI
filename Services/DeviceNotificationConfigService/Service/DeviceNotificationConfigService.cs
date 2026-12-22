@@ -1,63 +1,152 @@
-using Database.Entities;
+using System.Net;
+using System.Security.Claims;
+using Database.Context;
+using Database.Entities.Sync;
 using Database.Enums;
+using Microsoft.EntityFrameworkCore;
 using Services.DeviceNotificationConfig.Interface;
 using Services.DeviceNotificationConfig.Models;
-using Services.Repositories.DeviceNotificationConfig.Interface;
-using Services.Repositories.User.Interface;
+using Services.Membership;
+using Services.Sessions;
+using Services.Sessions.Interface;
+using Services.Sessions.Models;
+using Services.Sessions.Service;
 using Services.Utilities;
 
 namespace Services.DeviceNotificationConfig.Service
 {
-	public class DeviceNotificationConfigService(IDeviceNotificationConfigRepository deviceNotificationConfigRepo, IUserRepository userRepo) : IDeviceNotificationConfig
+	/// <inheritdoc/>
+	public class DeviceNotificationConfigService(AppDbContext db, ISessionTrustChecker trustChecker, TimeProvider timeProvider) : IDeviceNotificationConfig
 	{
-		public async Task<Result> SubscribeDeviceForNotification(DeviceNotificationDTO deviceData, int userId, string deviceId)
+		private const int MaxTokenLength = 512;
+
+		public async Task<Result> SubscribeDeviceForNotification(ClaimsPrincipal caller, DeviceNotificationDTO deviceData, CancellationToken ct = default)
 		{
-			bool isExistingOperatingSystemCheck = Enum.TryParse(deviceData.OS, true, out OperatingSystemType operatingSystemType);
-			if (!isExistingOperatingSystemCheck)
+			if (string.IsNullOrWhiteSpace(deviceData?.Token) || deviceData.Token.Length > MaxTokenLength)
+			{
+				return Result.Failure("A device token is required.");
+			}
+
+			if (!Enum.TryParse(deviceData.OS, true, out OperatingSystemType platform) || !Enum.IsDefined(platform))
 			{
 				return Result.Failure($"This operating system {deviceData.OS} is not supported");
 			}
 
-			bool doesTokenExistForUser = await deviceNotificationConfigRepo.DoesTokenExistForUser(deviceData.Token, userId);
-			if (doesTokenExistForUser)
+			if (DeviceRegistrationOf(caller) is not string deviceRegistrationId)
 			{
-				return Result.Failure("Something went wrong with your device token");
+				return Untrusted();
 			}
 
-			int userDeviceId = await userRepo.GetUserDeviceIdByDeviceId(deviceId, userId);
+			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+			TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
+			{
+				await SyncChatIdentity.LockKeyAsync(db, $"push-token:{deviceData.Token}", ct);
 
-			DeviceNotificationConfigEntity notificationEntity = new(operatingSystemType, deviceData.Token, IsNotificationEnabled: true, userId, userDeviceId);
+				foreach (SyncPushRegistrationEntity other in await db.SyncPushRegistrations
+					.Where(r => r.Token == deviceData.Token && r.EndedAtUtc == null && r.DeviceRegistrationId != deviceRegistrationId)
+					.ToListAsync(ct))
+				{
+					other.EndedAtUtc = now;
+					other.UpdatedAtUtc = now;
+				}
 
-			deviceNotificationConfigRepo.AddDeviceData(notificationEntity);
+				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
+					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId, ct);
+				if (binding is null)
+				{
+					db.SyncPushRegistrations.Add(new SyncPushRegistrationEntity(deviceRegistrationId, platform, deviceData.Token, now));
+				}
+				else
+				{
+					binding.Platform = platform;
+					binding.Token = deviceData.Token;
+					binding.EndedAtUtc = null;
+					binding.UpdatedAtUtc = now;
+				}
 
-			await deviceNotificationConfigRepo.SaveChangesAsync();
+				await db.SaveChangesAsync(ct);
+			}, ct);
 
-			return Result.Success();
+			return trust.IsTrusted ? Result.Success() : Untrusted();
 		}
 
-		public async Task<Result> ChangeDeviceNotificationStatus(int userId, string deviceId, ChangeStatusRequest request)
+		public async Task<Result> ChangeDeviceNotificationStatus(ClaimsPrincipal caller, ChangeStatusRequest request, CancellationToken ct = default)
 		{
-			bool result = await deviceNotificationConfigRepo.UpdateDeviceData(userId, deviceId, request.IsNotificationEnabled);
-			if (!result)
+			if (DeviceRegistrationOf(caller) is not string deviceRegistrationId)
 			{
-				return Result.Failure("No data found or the new record is the same as the old record");
+				return Untrusted();
 			}
 
-			await deviceNotificationConfigRepo.SaveChangesAsync();
+			bool found = false;
+			TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
+			{
+				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
+					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId, ct);
+				if (binding is null)
+				{
+					return;
+				}
 
-			return Result.Success();
+				found = true;
+				if (binding.NotificationsEnabled != request.IsNotificationEnabled)
+				{
+					binding.NotificationsEnabled = request.IsNotificationEnabled;
+					binding.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+					await db.SaveChangesAsync(ct);
+				}
+			}, ct);
+
+			if (!trust.IsTrusted)
+			{
+				return Untrusted();
+			}
+
+			return found ? Result.Success() : Result.Failure("Notification data not found", HttpStatusCode.NotFound);
 		}
 
-		public async Task<Result<DeviceNotificationResponseDeviceData>> GetDeviceDataForNotification(string deviceId, int userId)
+		public async Task<Result<DeviceNotificationResponseDeviceData>> GetDeviceDataForNotification(ClaimsPrincipal caller, CancellationToken ct = default)
 		{
-			bool? isNotificationEnabled = await deviceNotificationConfigRepo.IsUserDeviceNotificationEnabled(deviceId, userId);
-			if (isNotificationEnabled == null)
+			if (DeviceRegistrationOf(caller) is not string deviceRegistrationId)
 			{
-				return Result<DeviceNotificationResponseDeviceData>.Failure("Notification data not found");
+				return Result<DeviceNotificationResponseDeviceData>.Failure("Session is not currently trusted.", HttpStatusCode.Unauthorized);
 			}
 
-			DeviceNotificationResponseDeviceData pushNotificationData = new(isNotificationEnabled ?? false);
-			return Result<DeviceNotificationResponseDeviceData>.Success(pushNotificationData);
+			bool? enabled = await db.SyncPushRegistrations.AsNoTracking()
+				.Where(r => r.DeviceRegistrationId == deviceRegistrationId && r.EndedAtUtc == null)
+				.Select(r => (bool?)r.NotificationsEnabled)
+				.FirstOrDefaultAsync(ct);
+
+			return enabled is bool value
+				? Result<DeviceNotificationResponseDeviceData>.Success(new DeviceNotificationResponseDeviceData(value))
+				: Result<DeviceNotificationResponseDeviceData>.Failure("Notification data not found", HttpStatusCode.NotFound);
 		}
+
+		public async Task<Result> UnsubscribeDeviceFromNotification(ClaimsPrincipal caller, CancellationToken ct = default)
+		{
+			if (DeviceRegistrationOf(caller) is not string deviceRegistrationId)
+			{
+				return Untrusted();
+			}
+
+			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+			TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
+			{
+				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
+					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId && r.EndedAtUtc == null, ct);
+				if (binding is not null)
+				{
+					binding.EndedAtUtc = now;
+					binding.UpdatedAtUtc = now;
+					await db.SaveChangesAsync(ct);
+				}
+			}, ct);
+
+			return trust.IsTrusted ? Result.Success() : Untrusted();
+		}
+
+		private static string? DeviceRegistrationOf(ClaimsPrincipal caller) =>
+			caller.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
+
+		private static Result Untrusted() => Result.Failure("Session is not currently trusted.", HttpStatusCode.Unauthorized);
 	}
 }

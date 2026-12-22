@@ -42,8 +42,8 @@ on any of its devices (MESSAGE_SYNC_ANALYSIS.md: "При поне едно он�
 - Writes never throw into connect, disconnect or the hub methods; the failure is logged and the next
   renewal repairs the entry.
 - Reads answer per recipient `Online`, `Offline` or `Unavailable`. `Unavailable` is never treated as
-  offline: `NotificationDispatchService` sends nothing for such a recipient and logs it. Until the
-  delayed push task exists, that push is not retried.
+  offline: the push dispatcher sends nothing to that recipient yet and re-checks the task later, without
+  limit (docs/push.md).
 - Presence is not an input of LiveReady or sync.
 
 ## Legacy keys

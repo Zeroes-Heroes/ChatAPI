@@ -36,10 +36,11 @@ internal static class SyncChatIdentity
 	}
 
 	/// <summary>
-	/// Transaction-scoped advisory lock over a stable 64-bit key, for the two serialization points that
-	/// have no row of their own to lock: creating a chat for an exact participant set (two concurrent
-	/// creations of the same set must not both pass the duplicate check) and projecting a pre-stage-07
-	/// legacy chat on first use (two concurrent mutations must not both insert the same SyncChats row).
+	/// Transaction-scoped advisory lock over a stable 64-bit key, for the serialization points that have
+	/// no row of their own to lock: creating a chat for an exact participant set (two concurrent
+	/// creations of the same set must not both pass the duplicate check), projecting a pre-stage-07
+	/// legacy chat on first use (two concurrent mutations must not both insert the same SyncChats row)
+	/// and binding one push token (two registrations must not both hold it).
 	/// A key collision only costs extra serialization, never correctness, and PostgreSQL advisory locks
 	/// are cluster-wide, so this holds across API replicas.
 	/// </summary>

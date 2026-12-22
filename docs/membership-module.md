@@ -78,7 +78,8 @@ rights list any more - which is exactly why every surface now goes through the a
 | --- | --- | --- |
 | `GET /chat/get-chats` | legacy participants | membership: active set, or the composition as of this caller's own removal |
 | `send-message` | legacy participant | active stint, re-checked **inside** the write transaction under the chat lock |
-| recipients / push | legacy participants | `ActiveLegacyRecipientsAsync` (current contexts with an active stint) |
+| live recipients | legacy participants | `ActiveLegacyRecipientsAsync` (current contexts with an active stint) |
+| push | legacy participants | the participants whose open stint covers the message, decided when the push task is due (docs/push.md) |
 | reconnect sweep | every undelivered message | only messages this membership's windows permit |
 | `chat-entered` | marks everything Seen | a frozen archive marks nothing and registers no presence |
 

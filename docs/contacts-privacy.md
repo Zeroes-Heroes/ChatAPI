@@ -78,18 +78,17 @@ deliberately **directional**: after A blocks B, A still sees B (its own block li
 `Pending` discloses on purpose: a friend request is an explicit disclosure by whoever typed that phone
 number, and its recipient needs the identity to answer it at all.
 
-`ViewersWhoKnowAsync` is the transposed question, for the push fan-out: one message, many recipients,
-one sender — asking per recipient would be a pair of queries per device.
+`ViewersWhoKnowAsync` is the transposed question: one subject, many viewers, in one round trip.
 
 ### Where the answer is actually used
 
 | Surface | What changed |
 | --- | --- |
 | `GET /friends` | names/phones resolved; the block projected over status and `isInitiator`; a block with **no** friendship behind it is listed too (otherwise it could never be lifted); the caller's status/role filters applied **after** all of that |
-| `friend-request` event + its push | the sender's identity resolved from the RECIPIENT's point of view |
+| `friend-request` event | the sender's identity resolved from the RECIPIENT's point of view |
 | `personal-relation-changed` (new) | both parties, each with its own copy — the same projection `GET /friends` returns |
-| push (`NotificationForNewMessage`/`NewChat`) | the audience is split once into "knows the sender" and "does not", so one group message is titled with the name for some recipients and `unknown` for the strangers in it |
-| push (accept/reject/block) | resolved for that one recipient; a blocked party therefore reads `unknown`, never the blocker's name |
+| push (messages) | the sender's name in the title is resolved per recipient when the task is dispatched, so one group message is titled with the name for some recipients and `unknown` for the strangers in it; the body is always `Private` (docs/push.md) |
+| push (new chat, friend request/accept/reject, block) | no profile data: fixed title, body `Private` |
 | `POST sync/v1/profiles` | v1 identities by account context, from the caller's point of view; ids outside the caller's chats read `unknown` |
 | v1 `ChatSnapshot.canSendNewMessages` | the caller's `ChatAccess.CanSendNewMessages`; a flip journals one `Chat` change per personal chat and one catalog entry per active stint |
 
@@ -159,14 +158,12 @@ dangling.
 
 ## Later-stage obligations (not defects of this stage)
 
-1. **Push body (stage 19).** "Тялото е „Private“ или еквивалентен общ текст" — this stage makes the push's
-   *profile data* follow the unknown rule; the body is still the message text.
-2. **Profile photo.** `UserEntity` has `Name` and `Phone` only, so "снимка" has nothing to hide yet.
+1. **Profile photo.** `UserEntity` has `Name` and `Phone` only, so "снимка" has nothing to hide yet.
    `ProfileIdentity` is the single place a later photo field is added.
-3. **Edit/delete (future stage).** `IMessageAuthorshipAuthority` is the gate those operations must pass,
+2. **Edit/delete (future stage).** `IMessageAuthorshipAuthority` is the gate those operations must pass,
    plus a `TrustedMutation` re-check at the write. Nothing is stubbed.
-4. **Sync-protocol surfaces.** `POST sync/v1/profiles` (docs/sync-contract-v1.md) is the v1 identity
+3. **Sync-protocol surfaces.** `POST sync/v1/profiles` (docs/sync-contract-v1.md) is the v1 identity
    surface and resolves through `IProfileVisibility`; any further v1 surface that renders identities
    must do the same rather than read `Users` directly.
-5. **Cross-replica fan-out (stage 21).** `personal-relation-changed` is published through the same
+4. **Cross-replica fan-out (stage 21).** `personal-relation-changed` is published through the same
    per-process hub context as every other live event.

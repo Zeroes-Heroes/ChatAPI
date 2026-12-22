@@ -1839,6 +1839,138 @@ namespace Database.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncPushRegistrationEntity", b =>
+                {
+                    b.Property<string>("DeviceRegistrationId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("EndedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("NotificationsEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Platform")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Token")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("DeviceRegistrationId");
+
+                    b.HasIndex("Token")
+                        .IsUnique()
+                        .HasDatabaseName("IX_SyncPushRegistrations_Token_Active")
+                        .HasFilter("\"EndedAtUtc\" IS NULL");
+
+                    b.ToTable("SyncPushRegistrations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncPushRegistrations_EndedNotBeforeCreated", "\"EndedAtUtc\" IS NULL OR \"EndedAtUtc\" >= \"CreatedAtUtc\"");
+                        });
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncPushTaskEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("DueAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("FailureCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("LeasedUntilUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("LegacyChatId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("LegacyMessageId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("NextAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SubjectUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SyncMessageId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LegacyMessageId")
+                        .IsUnique()
+                        .HasFilter("\"LegacyMessageId\" IS NOT NULL");
+
+                    b.HasIndex("SyncMessageId")
+                        .IsUnique()
+                        .HasFilter("\"SyncMessageId\" IS NOT NULL");
+
+                    b.HasIndex("Status", "DueAtUtc", "Id");
+
+                    b.ToTable("SyncPushTasks", (string)null);
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncPushTaskRecipientEntity", b =>
+                {
+                    b.Property<long>("TaskId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("RecipientUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("Outcome")
+                        .HasColumnType("integer");
+
+                    b.HasKey("TaskId", "RecipientUserId");
+
+                    b.ToTable("SyncPushTaskRecipients", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncPushTaskRecipients_OutcomeRequiresDecision", "(\"Outcome\" IS NULL) = (\"DecidedAtUtc\" IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", b =>
                 {
                     b.Property<string>("AccountId")
@@ -3180,6 +3312,30 @@ namespace Database.Migrations
                     b.Navigation("Session");
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncPushRegistrationEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "DeviceRegistration")
+                        .WithOne()
+                        .HasForeignKey("Database.Entities.Sync.SyncPushRegistrationEntity", "DeviceRegistrationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncPushRegistrations_DeviceRegistrationId_SyncDeviceRegistrations");
+
+                    b.Navigation("DeviceRegistration");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncPushTaskRecipientEntity", b =>
+                {
+                    b.HasOne("Database.Entities.Sync.SyncPushTaskEntity", "Task")
+                        .WithMany("Recipients")
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_SyncPushTaskRecipients_TaskId_SyncPushTasks");
+
+                    b.Navigation("Task");
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncRecoveryEnvelopeEntity", b =>
                 {
                     b.HasOne("Database.Entities.Sync.SyncAccountEntity", "Account")
@@ -3425,6 +3581,11 @@ namespace Database.Migrations
             modelBuilder.Entity("Database.Entities.Sync.SyncMessageEntity", b =>
                 {
                     b.Navigation("Key");
+                });
+
+            modelBuilder.Entity("Database.Entities.Sync.SyncPushTaskEntity", b =>
+                {
+                    b.Navigation("Recipients");
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncSessionEntity", b =>

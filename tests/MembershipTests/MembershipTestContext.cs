@@ -30,7 +30,14 @@ using Services.Membership.Interface;
 using Services.Membership.Service;
 using Services.Messaging.Interface;
 using Services.Messaging.Service;
+using Services.DeviceNotificationConfig.Interface;
+using Services.DeviceNotificationConfig.Service;
 using Services.NotificationDispatch.Interface;
+using Services.NotificationDispatch.Service;
+using Services.Presence.Interface;
+using Services.Push;
+using Services.Push.Interface;
+using Services.Push.Service;
 using Services.Repositories.Friendship.Repository;
 using Services.Repositories.User.Repository;
 using Services.Sessions;
@@ -96,11 +103,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			db, Authority(db), new SessionTrustChecker(db, Clock),
 			Options.Create(config ?? DeliveryConfiguration()), new SeenTimestampSelector(db), Clock);
 
-	/// <summary>
-	/// Stage 09's relation writer, over the same real trust checker every other mutation uses. The push
-	/// dispatcher is a no-op sink: a real one would send to Apple/Firebase, which a test process must not
-	/// do, and nothing in these tests asserts on it.
-	/// </summary>
+	/// <summary>Stage 09's relation writer, over the same real trust checker and push task writer every other mutation uses.</summary>
 	public IPersonalRelationService PersonalRelations(AppDbContext db) =>
 		new PersonalRelationService(
 			db,
@@ -108,8 +111,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			Profiles(db),
 			new SessionTrustChecker(db, Clock),
 			Hub,
-			new NoOpNotificationDispatch(),
-			NullLogger<PersonalRelationService>.Instance,
+			PushQueue(db),
 			Clock);
 
 	/// <summary>The legacy friendship writer, over the same relation services and trust checker as <see cref="PersonalRelations"/>.</summary>
@@ -118,7 +120,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			new UserRepository(db),
 			new FriendshipRepository(db),
 			Hub,
-			new NoOpNotificationDispatch(),
+			PushQueue(db),
 			db,
 			new SessionTrustChecker(db, Clock),
 			Relations(db),
@@ -151,7 +153,37 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			Statuses(db),
 			new AccountContextBoundary(db, new Services.Sessions.Service.SessionConnectionRegistry()),
 			new SessionTrustChecker(db, Clock),
+			PushQueue(db),
 			Clock);
+
+	/// <summary>Push bounds with a small failure limit so exhausting it is observable.</summary>
+	public static PushOptions PushConfiguration() => new()
+	{
+		DelaySeconds = 5,
+		ClaimBatchSize = 100,
+		LeaseSeconds = 60,
+		PresenceRetrySeconds = 10,
+		RetryBaseSeconds = 5,
+		RetryMaxSeconds = 300,
+		MaxAttempts = 3,
+	};
+
+	/// <summary>The real push task writer every event path uses, over this context's clock.</summary>
+	public INotificationDispatch PushQueue(AppDbContext db) =>
+		new NotificationDispatchService(db, Options.Create(PushConfiguration()), Clock);
+
+	public IPushTaskStore PushTasks(AppDbContext db) =>
+		new PushTaskStore(db, Options.Create(PushConfiguration()), Clock);
+
+	/// <summary>The real dispatcher over the real rights, boundary and profile services; presence and the provider are the two fakes.</summary>
+	public IPushDispatchService PushDispatch(AppDbContext db, IPresenceService presence, IPushSender sender) =>
+		new PushDispatchService(
+			db, Authority(db), new AccountContextBoundary(db, new Services.Sessions.Service.SessionConnectionRegistry()),
+			presence, Profiles(db), sender, PushTasks(db), Clock, NullLogger<PushDispatchService>.Instance);
+
+	/// <summary>The real registration service behind <c>/notification</c>.</summary>
+	public IDeviceNotificationConfig PushRegistrations(AppDbContext db) =>
+		new DeviceNotificationConfigService(db, new SessionTrustChecker(db, Clock), Clock);
 
 	/// <summary>Stage 12's bounds, with a small attempt limit so exhausting it is observable.</summary>
 	/// <param name="publishStatusChanges">
@@ -372,20 +404,6 @@ internal sealed record TestMember(
 	SyncLocalInstanceEntity Instance,
 	SyncDeviceSessionEntity Session,
 	ClaimsPrincipal Principal);
-
-/// <summary>
-/// The one genuinely unavailable seam for the relation writer: push delivery leaves the process. Every
-/// other collaborator above is the real service over the real database.
-/// </summary>
-internal sealed class NoOpNotificationDispatch : INotificationDispatch
-{
-	public Task NotificationForNewMessage(int[] receiversIds, int senderUserId, string message, int chatId) => Task.CompletedTask;
-	public Task NotificationForNewChat(int[] chatParticipantIds, int chatCreatorId, int chatId) => Task.CompletedTask;
-	public Task NotificationForNewFriendshipRequest(int receiverUserId, string name) => Task.CompletedTask;
-	public Task NotificationAcceptFriendship(int notificationRecipientId, int requestSenderId) => Task.CompletedTask;
-	public Task NotificationForRejectedFriendship(int notificationRecipientId, int requestSenderId) => Task.CompletedTask;
-	public Task NotificationForBlockedFriendship(int notificationRecipientId, int requestSenderId) => Task.CompletedTask;
-}
 
 /// <summary>One recorded live publication: the event name, its payload and the audience it was addressed to.</summary>
 internal sealed record SentEvent(string Event, object? Payload, IReadOnlyList<string> Audience);

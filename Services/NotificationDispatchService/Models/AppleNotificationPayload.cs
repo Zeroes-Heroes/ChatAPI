@@ -13,6 +13,9 @@ public class AppleNotificationPayload
 
 	[JsonPropertyName("chatId")]
 	public string ChatId { get; set; }
+
+	[JsonPropertyName("accountContextId")]
+	public string AccountContextId { get; set; } = null!;
 }
 
 public class ApplePushNotification

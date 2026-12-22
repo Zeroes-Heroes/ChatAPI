@@ -37,10 +37,7 @@ public interface IProfileVisibility
 
 	/// <summary>
 	/// The transposed question: of these VIEWERS, which ones may see <paramref name="subjectLegacyUserId"/>?
-	/// Same rule, evaluated once for the whole audience. The push fan-out needs exactly this - one message
-	/// to many recipients, each of whom may or may not have a disclosing relation with the one sender -
-	/// and asking <see cref="ResolveAsync(int, int, CancellationToken)"/> per recipient would be one pair
-	/// of queries per device.
+	/// Same rule, evaluated once for the whole audience.
 	/// </summary>
 	Task<IReadOnlySet<int>> ViewersWhoKnowAsync(
 		int subjectLegacyUserId, IReadOnlyCollection<int> viewerLegacyUserIds, CancellationToken ct = default);

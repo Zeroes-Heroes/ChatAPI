@@ -109,11 +109,9 @@ moment of the fresh start. `IAccountContextBoundary` applies it at the surfaces 
 `ChatService.GetChats`, `BaseHub`'s connect-time undelivered scan, `SendMessage`, `ChatEntered`, and -
 because SignalR addresses users by legacy id - recipient-side delivery (`ResolveLegacyRecipientsAsync`
 switches an affected phone to per-connection targeting). Push is the same problem without a connection
-to target: a device token is registered per legacy user id only, so `NotifiableLegacyUserIdsAsync` drops
-any phone whose CURRENT context excludes the chat before `NotificationForNewMessage` is dispatched (the
-payload is the message text plus the old chat id). An ended context has no live session left either way,
-so nothing legitimate is lost. `NotificationForNewChat` needs no filtering - a newly created chat is
-never excluded. For every account that never started over, all of this is empty and behaviour is
+to target: the push dispatcher addresses a person's CURRENT context only, and `NotifiableLegacyUserIdsAsync`
+drops any phone whose current context excludes the chat (docs/push.md). An ended context has no live
+session left either way, so nothing legitimate is lost. For every account that never started over, all of this is empty and behaviour is
 unchanged.
 
 `POST /recovery/new-context` is **idempotent per the caller's own operation id**. The device mints and

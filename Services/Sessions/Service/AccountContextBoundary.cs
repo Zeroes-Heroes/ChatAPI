@@ -98,7 +98,7 @@ public sealed class AccountContextBoundary(AppDbContext db, ISessionConnectionRe
 
 		// Only the phone's CURRENT context can be addressed (a push has no connection to target), and an
 		// ended context has no live session left either way - so a phone whose current context excludes
-		// this chat is dropped entirely rather than being sent the old context's message text.
+		// this chat is dropped entirely rather than being told about the old context's chat.
 		List<int> blocked = await db.SyncLegacyContextExclusions.AsNoTracking()
 			.Where(e => e.LegacyChatId == legacyChatId
 				&& e.Account.EndedAtUtc == null
