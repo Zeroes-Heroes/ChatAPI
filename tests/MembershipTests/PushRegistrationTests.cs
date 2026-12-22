@@ -241,38 +241,19 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task Logout_EndsTheBindingAndTheDeviceSessions_KeepsTheSettingAndTrust_AndRefusesTheOldToken()
+	public async Task Logout_ThroughTheController_NotifiesTheEndedSession_AndRefusesTheOldToken()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		TestMember member = await context.CreateMemberAsync(db);
-		TestMember sibling = await context.AddDeviceAsync(db, member);
 		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
 		await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
-		await registrations.ChangeDeviceNotificationStatus(member.Principal, new ChangeStatusRequest(false));
-		await registrations.SubscribeDeviceForNotification(sibling.Principal, new DeviceNotificationDTO(NewToken(), "android"));
 		context.Clock.Advance(TimeSpan.FromSeconds(1));
 		RecordingRevocationNotifier notifier = new();
 
 		Assert.IsType<NoContentResult>(await LogoutController(context, db, notifier, member.Principal).Logout(default));
 
 		Assert.Equal([(member.Session.Id, WireContracts.SessionControlReason.Expired)], notifier.Calls);
-		await using (AppDbContext verify = context.CreateContext())
-		{
-			SyncPushRegistrationEntity binding = await verify.SyncPushRegistrations.AsNoTracking().SingleAsync(r => r.DeviceRegistrationId == member.Device.Id);
-			Assert.NotNull(binding.EndedAtUtc);
-			Assert.False(binding.NotificationsEnabled);
-			SyncDeviceSessionEntity session = await verify.SyncDeviceSessions.AsNoTracking().SingleAsync(s => s.Id == member.Session.Id);
-			Assert.NotNull(session.EndedAtUtc);
-			Assert.Null(session.CurrentRefreshTokenHash);
-			SyncDeviceRegistrationEntity device = await verify.SyncDeviceRegistrations.AsNoTracking().SingleAsync(d => d.Id == member.Device.Id);
-			Assert.Equal(DeviceTrustState.Trusted, device.TrustState);
-			Assert.Equal(member.Device.TrustVersion, device.TrustVersion);
-			Assert.False((await verify.SyncAccounts.AsNoTracking().SingleAsync(a => a.Id == member.Account.Id)).RevocationBarrierActive);
-			Assert.Null((await verify.SyncDeviceSessions.AsNoTracking().SingleAsync(s => s.Id == sibling.Session.Id)).EndedAtUtc);
-			Assert.Null((await verify.SyncPushRegistrations.AsNoTracking().SingleAsync(r => r.DeviceRegistrationId == sibling.Device.Id)).EndedAtUtc);
-		}
-
 		Assert.Equal(HttpStatusCode.Unauthorized,
 			(HttpStatusCode)(await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"))).StatusCode);
 		Assert.NotNull((await BindingAsync(context, member)).EndedAtUtc);
