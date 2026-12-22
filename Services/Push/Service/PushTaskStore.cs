@@ -17,6 +17,10 @@ public sealed class PushTaskStore(AppDbContext db, IOptions<PushOptions> options
 	private const int Completed = (int)SyncPushTaskStatus.Completed;
 	private const int Failed = (int)SyncPushTaskStatus.Failed;
 
+	// Above this the doubling already exceeds any sane RetryMaxSeconds; uncapped, power(2, n) overflows a double
+	// past ~1024 failures and the release itself fails.
+	private const int MaxBackoffExponent = 30;
+
 	public async Task<IReadOnlyList<PushTaskClaim>> ClaimAsync(string owner, int max, CancellationToken ct = default)
 	{
 		if (max <= 0)
@@ -50,6 +54,17 @@ public sealed class PushTaskStore(AppDbContext db, IOptions<PushOptions> options
 		await transaction.CommitAsync(ct);
 
 		return [.. rows.Select(r => new PushTaskClaim(r.Id, owner))];
+	}
+
+	public async Task<bool> RenewAsync(PushTaskClaim claim, CancellationToken ct = default)
+	{
+		DateTime leasedUntil = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(options.Value.LeaseSeconds);
+
+		return await db.Database.ExecuteSqlInterpolatedAsync($"""
+			UPDATE "SyncPushTasks"
+			SET "LeasedUntilUtc" = {leasedUntil}
+			WHERE "Id" = {claim.Id} AND "Status" = {Leased} AND "LeaseOwner" = {claim.Owner}
+			""", ct) == 1;
 	}
 
 	public async Task<bool> CompleteAsync(PushTaskClaim claim, CancellationToken ct = default)
@@ -91,7 +106,7 @@ public sealed class PushTaskStore(AppDbContext db, IOptions<PushOptions> options
 					WHEN "FailureCount" + 1 >= {config.MaxAttempts} THEN NULL
 					ELSE {now} + make_interval(secs => LEAST(
 						{(double)config.RetryMaxSeconds},
-						{(double)config.RetryBaseSeconds} * power(2, "FailureCount")))
+						{(double)config.RetryBaseSeconds} * power(2, LEAST("FailureCount", {MaxBackoffExponent}))))
 				END,
 				"LeaseOwner" = NULL, "LeasedUntilUtc" = NULL, "LastError" = {Truncate(reason)}
 			WHERE "Id" = {claim.Id} AND "Status" = {Leased} AND "LeaseOwner" = {claim.Owner}
@@ -109,7 +124,7 @@ public sealed class PushTaskStore(AppDbContext db, IOptions<PushOptions> options
 				"Status" = {Pending},
 				"NextAttemptAtUtc" = {now} + make_interval(secs => LEAST(
 					{(double)config.RetryMaxSeconds},
-					{(double)config.RetryBaseSeconds} * power(2, "FailureCount"))),
+					{(double)config.RetryBaseSeconds} * power(2, LEAST("FailureCount", {MaxBackoffExponent})))),
 				"LeaseOwner" = NULL, "LeasedUntilUtc" = NULL, "LastError" = {Truncate(reason)}
 			WHERE "Id" = {claim.Id} AND "Status" = {Leased} AND "LeaseOwner" = {claim.Owner}
 			""", ct) == 1;

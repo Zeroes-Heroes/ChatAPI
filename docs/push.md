@@ -12,7 +12,7 @@ mutation (`IDeviceNotificationConfig`).
 | Call | Body | Result |
 | --- | --- | --- |
 | `POST /notification` | `{ "token": string, "os": "ios" \| "android" }` (case-insensitive) | `200`. Binds or re-binds the token, clears an ended binding. A new binding starts enabled; an existing one keeps its setting. The same token active on another registration is ended there. `400` for a missing token (max 512 chars) or unknown `os`. |
-| `PUT /notification` | `{ "isNotificationEnabled": bool }` | `200`, idempotent. The only call that changes the setting. `404` without a binding. |
+| `PUT /notification` | `{ "isNotificationEnabled": bool }` | `200`, idempotent. The only call that changes the setting. `404` when the registration has no active binding. |
 | `GET /notification` | – | `200 { "isNotificationEnabled": bool }`, or `404` when the registration has no active binding. |
 | `DELETE /notification` | – | `204`, idempotent. Ends the binding (logout); the setting is kept for a later `POST`. |
 
@@ -36,7 +36,9 @@ The legacy `DeviceNotifications` table is neither read nor written.
 A duplicate or refused v1 send writes nothing; one task per message is enforced by unique indexes.
 
 `PushDispatchHostedService` (every replica) claims due tasks with `FOR UPDATE SKIP LOCKED` and a lease, and
-dispatches each in its own scope. For every undecided person, right before sending:
+dispatches each in its own scope. The lease is renewed before every provider call and, under the task's row
+lock, before the outcomes are recorded; a dispatcher that lost it stops without sending or recording anything
+more. Each provider call is bounded by `SendTimeoutSeconds`. For every undecided person, right before sending:
 
 1. message kinds: an open (not frozen) stint whose window contains the message, and no suspended personal
    correspondence; otherwise `NoRights`. The author is never a recipient;
@@ -81,7 +83,7 @@ no message content is sent.
 ## Configuration
 
 Section `Push` (env `Push__<Key>`): `DelaySeconds` (5), `PollSeconds` (2), `ClaimBatchSize` (50),
-`LeaseSeconds` (60), `PresenceRetrySeconds` (10), `RetryBaseSeconds` (5), `RetryMaxSeconds` (300),
+`LeaseSeconds` (60), `SendTimeoutSeconds` (10), `PresenceRetrySeconds` (10), `RetryBaseSeconds` (5), `RetryMaxSeconds` (300),
 `MaxAttempts` (8).
 
 Provider credentials are flat keys, supplied by the deployment environment only:

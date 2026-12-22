@@ -85,6 +85,48 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		Assert.Equal(HttpStatusCode.NotFound, (HttpStatusCode)(await registrations.GetDeviceDataForNotification(first.Principal)).StatusCode);
 	}
 
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task AnExistingBindingMovingToATokenHeldByAnotherAccount_EndsThatBinding_InEitherKeyOrder(bool callerKeySortsFirst)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember a = await context.CreateMemberAsync(db);
+		TestMember b = await context.CreateMemberAsync(db);
+		(TestMember caller, TestMember holder) = (string.CompareOrdinal(a.Device.Id, b.Device.Id) < 0) == callerKeySortsFirst ? (a, b) : (b, a);
+		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
+		string token = NewToken();
+
+		await registrations.SubscribeDeviceForNotification(caller.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
+		await registrations.UnsubscribeDeviceFromNotification(caller.Principal);
+		await registrations.SubscribeDeviceForNotification(holder.Principal, new DeviceNotificationDTO(token, "ios"));
+
+		Assert.True((await registrations.SubscribeDeviceForNotification(caller.Principal, new DeviceNotificationDTO(token, "ios"))).IsSuccess);
+
+		SyncPushRegistrationEntity moved = await BindingAsync(context, caller);
+		Assert.Equal(token, moved.Token);
+		Assert.Null(moved.EndedAtUtc);
+		Assert.NotNull((await BindingAsync(context, holder)).EndedAtUtc);
+		Assert.Equal(HttpStatusCode.NotFound, (HttpStatusCode)(await registrations.GetDeviceDataForNotification(holder.Principal)).StatusCode);
+	}
+
+	[Fact]
+	public async Task ChangeStatus_OnAnEndedBinding_IsNotFound_AndKeepsTheSetting()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember member = await context.CreateMemberAsync(db);
+		IDeviceNotificationConfig registrations = context.PushRegistrations(db);
+
+		await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
+		await registrations.UnsubscribeDeviceFromNotification(member.Principal);
+
+		Assert.Equal(HttpStatusCode.NotFound,
+			(HttpStatusCode)(await registrations.ChangeDeviceNotificationStatus(member.Principal, new ChangeStatusRequest(false))).StatusCode);
+		Assert.True((await BindingAsync(context, member)).NotificationsEnabled);
+	}
+
 	[Fact]
 	public async Task Unsubscribe_EndsTheBinding_AndAReRegistrationKeepsTheSetting()
 	{

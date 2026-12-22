@@ -571,6 +571,94 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task EverySend_RenewsTheLease_SoNoOtherDispatcherCanClaimTheTaskWhileItIsSending()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await RegisterAsync(context, db, group.Second);
+		await RegisterAsync(context, db, group.Third);
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		PushTaskClaim claim = (await ClaimOwnAsync(context, task.Id))!;
+
+		bool claimedByAnother = false;
+		_sender.AfterSend = async () =>
+		{
+			context.Clock.Advance(TimeSpan.FromSeconds(59));
+			claimedByAnother |= await ClaimOwnAsync(context, task.Id) is not null;
+		};
+
+		await using AppDbContext dispatchDb = context.CreateContext();
+		Assert.Equal(PushDispatchOutcome.Completed, await context.PushDispatch(dispatchDb, _presence, _sender).DispatchAsync(claim));
+
+		Assert.False(claimedByAnother);
+		Assert.Equal(2, _sender.Sent.Count);
+		Assert.Equal(SyncPushTaskStatus.Completed, (await TaskAsync(context, task.Id)).Status);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task ALeaseTakenOverMidDispatch_StopsTheOldOwner_BeforeItSendsOrRecordsAnythingMore(bool anotherPersonIsStillToBeSent)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await RegisterAsync(context, db, group.Second);
+		if (anotherPersonIsStillToBeSent)
+		{
+			await RegisterAsync(context, db, group.Third);
+		}
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		PushTaskClaim stale = (await ClaimOwnAsync(context, task.Id))!;
+
+		PushTaskClaim? takeover = null;
+		_sender.AfterSend = async () =>
+		{
+			if (takeover is null)
+			{
+				context.Clock.Advance(TimeSpan.FromSeconds(61));
+				takeover = await ClaimOwnAsync(context, task.Id);
+			}
+		};
+
+		await using AppDbContext staleDb = context.CreateContext();
+		Assert.Equal(PushDispatchOutcome.LeaseLost, await context.PushDispatch(staleDb, _presence, _sender).DispatchAsync(stale));
+
+		Assert.NotNull(takeover);
+		Assert.Single(_sender.Sent);
+		SyncPushTaskEntity row = await TaskAsync(context, task.Id);
+		Assert.Empty(row.Recipients);
+		Assert.Equal(SyncPushTaskStatus.Leased, row.Status);
+		Assert.Equal(takeover.Owner, row.LeaseOwner);
+	}
+
+	[Fact]
+	public async Task TheRetryBackoff_StaysAtItsMaximum_AfterAnyNumberOfFailures()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		await db.SyncPushTasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u.SetProperty(t => t.FailureCount, 5000));
+		PushTaskClaim claim = (await ClaimOwnAsync(context, task.Id))!;
+
+		await using AppDbContext storeDb = context.CreateContext();
+		Assert.True(await context.PushTasks(storeDb).ReleaseForRetryKeepingPendingAsync(claim, "provider down"));
+
+		SyncPushTaskEntity row = await TaskAsync(context, task.Id);
+		Assert.Equal(SyncPushTaskStatus.Pending, row.Status);
+		Assert.Equal(5001, row.FailureCount);
+		Assert.Equal(context.Clock.GetUtcNow().UtcDateTime.AddSeconds(300), row.NextAttemptAtUtc);
+	}
+
+	[Fact]
 	public async Task ConcurrentClaims_TakeEachTaskOnce()
 	{
 		MembershipTestContext context = new(fixture);

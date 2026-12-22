@@ -18,14 +18,22 @@ internal sealed class RecordingPushSender : IPushSender
 
 	public Dictionary<string, PushSendResult> Results { get; } = [];
 
-	public Task<PushSendResult> SendAsync(OperatingSystemType platform, string token, PushMessage message, CancellationToken ct = default)
+	/// <summary>Runs after each recorded send, while the dispatcher is still waiting on it.</summary>
+	public Func<Task>? AfterSend { get; set; }
+
+	public async Task<PushSendResult> SendAsync(OperatingSystemType platform, string token, PushMessage message, CancellationToken ct = default)
 	{
 		lock (Sent)
 		{
 			Sent.Add(new SentPush(platform, token, message));
 		}
 
-		return Task.FromResult(Results.GetValueOrDefault(token, PushSendResult.Sent));
+		if (AfterSend is not null)
+		{
+			await AfterSend();
+		}
+
+		return Results.GetValueOrDefault(token, PushSendResult.Sent);
 	}
 
 	public SentPush[] To(string token) => [.. Sent.Where(s => s.Token == token)];

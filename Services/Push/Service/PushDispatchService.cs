@@ -4,6 +4,7 @@ using Database.Entities.Sync;
 using Database.Enums;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Services.Constants;
 using Services.Contacts.Interface;
@@ -127,7 +128,12 @@ public sealed class PushDispatchService(
 					continue;
 				}
 
-				(bool anySent, string? error) = await SendToDevicesAsync(task, userId, devices[userId], now, ct);
+				(bool anySent, string? error, bool leaseLost) = await SendToDevicesAsync(claim, task, userId, devices[userId], now, ct);
+				if (leaseLost)
+				{
+					return PushDispatchOutcome.LeaseLost;
+				}
+
 				if (error is not null)
 				{
 					failure = error;
@@ -138,7 +144,16 @@ public sealed class PushDispatchService(
 			}
 		}
 
-		await db.SaveChangesAsync(ct);
+		await using (IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct))
+		{
+			if (!await store.RenewAsync(claim, ct))
+			{
+				return PushDispatchOutcome.LeaseLost;
+			}
+
+			await db.SaveChangesAsync(ct);
+			await transaction.CommitAsync(ct);
+		}
 
 		if (failure is not null)
 		{
@@ -248,10 +263,11 @@ public sealed class PushDispatchService(
 	/// <summary>
 	/// Sends to every device of one person. A provider failure on any device leaves the person undecided, so
 	/// the whole person is retried; the per-task collapse id makes the repeat replace what an earlier attempt
-	/// already showed.
+	/// already showed. The lease is renewed before every send, so no other dispatcher can claim the task while
+	/// this one is still sending; once it is lost, nothing more is sent.
 	/// </summary>
-	private async Task<(bool AnySent, string? Error)> SendToDevicesAsync(
-		SyncPushTaskEntity task, int userId, IEnumerable<Device> devices, DateTime now, CancellationToken ct)
+	private async Task<(bool AnySent, string? Error, bool LeaseLost)> SendToDevicesAsync(
+		PushTaskClaim claim, SyncPushTaskEntity task, int userId, IEnumerable<Device> devices, DateTime now, CancellationToken ct)
 	{
 		bool anySent = false;
 		string? error = null;
@@ -261,6 +277,11 @@ public sealed class PushDispatchService(
 		{
 			PushMessage message = new(
 				title, PrivateBody, RouteOf(task.Kind), task.LegacyChatId?.ToString(CultureInfo.InvariantCulture), device.AccountId, $"push-{task.Id}");
+
+			if (!await store.RenewAsync(claim, ct))
+			{
+				return (anySent, error, true);
+			}
 
 			PushSendResult result = await sender.SendAsync(device.Platform, device.Token, message, ct);
 			switch (result.Status)
@@ -283,7 +304,7 @@ public sealed class PushDispatchService(
 			}
 		}
 
-		return (anySent, error);
+		return (anySent, error, false);
 	}
 
 	private async Task<string> TitleAsync(SyncPushTaskEntity task, int recipientUserId, CancellationToken ct) => task.Kind switch

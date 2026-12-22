@@ -5,6 +5,6 @@ namespace Services.NotificationDispatch.Interface
 {
 	public interface IAppleService
 	{
-		Task<PushSendResult> SendPushNotification(string deviceToken, AppleNotificationPayload payload, string collapseId);
+		Task<PushSendResult> SendPushNotification(string deviceToken, AppleNotificationPayload payload, string collapseId, CancellationToken ct = default);
 	}
 }

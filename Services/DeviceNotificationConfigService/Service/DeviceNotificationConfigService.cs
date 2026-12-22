@@ -42,13 +42,13 @@ namespace Services.DeviceNotificationConfig.Service
 			{
 				await SyncChatIdentity.LockKeyAsync(db, $"push-token:{deviceData.Token}", ct);
 
-				foreach (SyncPushRegistrationEntity other in await db.SyncPushRegistrations
+				// Ended in its own statement first: the active-token unique index is checked per statement, and
+				// EF would order these updates and the caller's re-pointed binding by key, not by that index.
+				await db.SyncPushRegistrations
 					.Where(r => r.Token == deviceData.Token && r.EndedAtUtc == null && r.DeviceRegistrationId != deviceRegistrationId)
-					.ToListAsync(ct))
-				{
-					other.EndedAtUtc = now;
-					other.UpdatedAtUtc = now;
-				}
+					.ExecuteUpdateAsync(u => u
+						.SetProperty(r => r.EndedAtUtc, now)
+						.SetProperty(r => r.UpdatedAtUtc, now), ct);
 
 				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
 					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId, ct);
@@ -81,7 +81,7 @@ namespace Services.DeviceNotificationConfig.Service
 			TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
 			{
 				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
-					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId, ct);
+					.FirstOrDefaultAsync(r => r.DeviceRegistrationId == deviceRegistrationId && r.EndedAtUtc == null, ct);
 				if (binding is null)
 				{
 					return;

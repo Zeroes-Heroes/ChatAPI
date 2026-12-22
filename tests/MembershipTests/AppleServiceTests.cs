@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using Database.Enums;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -9,7 +10,9 @@ using Services.Extensions;
 using Services.NotificationDispatch.Interface;
 using Services.NotificationDispatch.Models;
 using Services.NotificationDispatch.Service;
+using Services.Push;
 using Services.Push.Models;
+using Services.Push.Service;
 using Services.Token.Interface;
 using Services.Utilities.Models;
 using Xunit;
@@ -27,10 +30,17 @@ public class AppleServiceTests
 
 		public Queue<HttpResponseMessage> Responses { get; } = [];
 
-		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+		public bool NeverAnswers { get; set; }
+
+		protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 		{
 			Requests.Add(request);
-			return Task.FromResult(Responses.Count > 0 ? Responses.Dequeue() : new HttpResponseMessage(HttpStatusCode.OK));
+			if (NeverAnswers)
+			{
+				await Task.Delay(Timeout.Infinite, cancellationToken);
+			}
+
+			return Responses.Count > 0 ? Responses.Dequeue() : new HttpResponseMessage(HttpStatusCode.OK);
 		}
 	}
 
@@ -109,6 +119,20 @@ public class AppleServiceTests
 		Assert.NotEmpty(_logger.Lines);
 		Assert.All(_logger.Lines, line => Assert.DoesNotContain(DeviceToken[..16], line.Message, StringComparison.OrdinalIgnoreCase));
 		Assert.Equal(LogLevel.Debug, Assert.Single(_logger.Lines, line => line.Message.Contains(hash, StringComparison.Ordinal)).Level);
+	}
+
+	[Fact]
+	public async Task AnApnsCallThatNeverAnswers_IsEndedByTheSendTimeout_AsAFailure()
+	{
+		_handler.NeverAnswers = true;
+		PushSender sender = new(_service, Options.Create(new PushOptions { SendTimeoutSeconds = 1 }));
+		PushMessage message = new("title", "Private", "Chats", "1", "context", "push-1");
+
+		Task<PushSendResult> send = sender.SendAsync(OperatingSystemType.ios, DeviceToken, message);
+
+		Assert.Same(send, await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(30))));
+		Assert.Equal(PushSendStatus.Failed, (await send).Status);
+		Assert.Single(_handler.Requests);
 	}
 
 	[Fact]

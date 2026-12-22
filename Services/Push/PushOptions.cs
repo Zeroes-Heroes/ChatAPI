@@ -14,6 +14,9 @@ public sealed class PushOptions
 	/// <summary>How long a claimed task stays owned by one dispatcher; an expired lease is claimed again by any replica.</summary>
 	public int LeaseSeconds { get; set; } = 60;
 
+	/// <summary>Upper bound of one provider call; kept well below <see cref="LeaseSeconds"/>, which is renewed before every send.</summary>
+	public int SendTimeoutSeconds { get; set; } = 10;
+
 	/// <summary>Wait before re-checking a recipient whose presence could not be read. Repeated without limit: an unreadable presence never drops a push.</summary>
 	public int PresenceRetrySeconds { get; set; } = 10;
 

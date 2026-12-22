@@ -27,7 +27,7 @@ namespace Services.NotificationDispatch.Service
 
 		private readonly NotificationSettings notificationSettings = notificationSettings.Value;
 
-		public async Task<PushSendResult> SendPushNotification(string deviceToken, AppleNotificationPayload payload, string collapseId)
+		public async Task<PushSendResult> SendPushNotification(string deviceToken, AppleNotificationPayload payload, string collapseId, CancellationToken ct = default)
 		{
 			string token = await appleTokenService.GetPushNotificationToken();
 			string jsonPayload = System.Text.Json.JsonSerializer.Serialize(payload);
@@ -47,7 +47,7 @@ namespace Services.NotificationDispatch.Service
 			request.Headers.Add("apns-push-type", "alert");
 			request.Headers.Add("apns-collapse-id", collapseId);
 
-			using HttpResponseMessage response = await httpClient.SendAsync(request);
+			using HttpResponseMessage response = await httpClient.SendAsync(request, ct);
 
 			logger.LogInformation("APNs response: {StatusCode} {ReasonPhrase}", (int)response.StatusCode, response.ReasonPhrase);
 
@@ -56,7 +56,7 @@ namespace Services.NotificationDispatch.Service
 				return PushSendResult.Sent;
 			}
 
-			string body = await response.Content.ReadAsStringAsync();
+			string body = await response.Content.ReadAsStringAsync(ct);
 			logger.LogError("APNs error. Status: {StatusCode}, Body: {Body}", (int)response.StatusCode, body);
 
 			bool unregistered = response.StatusCode == HttpStatusCode.Gone

@@ -12,6 +12,12 @@ public interface IPushTaskStore
 	/// <summary>Leases up to <paramref name="max"/> tasks that are due, or whose lease expired.</summary>
 	Task<IReadOnlyList<PushTaskClaim>> ClaimAsync(string owner, int max, CancellationToken ct = default);
 
+	/// <summary>
+	/// Extends the lease by <see cref="PushOptions.LeaseSeconds"/> while this owner still holds it. Inside a
+	/// transaction it also row-locks the task until the commit, so a concurrent claim skips it.
+	/// </summary>
+	Task<bool> RenewAsync(PushTaskClaim claim, CancellationToken ct = default);
+
 	Task<bool> CompleteAsync(PushTaskClaim claim, CancellationToken ct = default);
 
 	/// <summary>Back to Pending after <see cref="PushOptions.PresenceRetrySeconds"/>; not counted as a failure.</summary>
