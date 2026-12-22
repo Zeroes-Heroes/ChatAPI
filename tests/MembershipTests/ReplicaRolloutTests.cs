@@ -350,21 +350,9 @@ public class ReplicaRolloutTests
 		await app.StopAsync();
 	}
 
+	/// <summary>Which secrets pass is pinned by the filter tests below; this only shows the filter guards the endpoints over HTTP.</summary>
 	[Fact]
-	public async Task OperationsEndpoints_DoNotExistWithoutASecret()
-	{
-		await using WebApplication app = BuildReplica();
-		await app.StartAsync();
-		using HttpClient http = new() { BaseAddress = new Uri(app.Urls.Single()) };
-
-		Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/operations/connections")).StatusCode);
-		Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync("/operations/drain", null)).StatusCode);
-
-		await app.StopAsync();
-	}
-
-	[Fact]
-	public async Task OperationsEndpoints_AnswerOnlyTheConfiguredSecret_AndCountThisReplicasConnections()
+	public async Task OperationsEndpoints_AreGuardedByTheSecret_AndCountThisReplicasConnections()
 	{
 		await using WebApplication app = BuildReplica(operationsSecret: "test-operations-secret");
 		app.Services.GetRequiredService<DependencyHealth>().Report(postgres: true, redis: true, broker: true);
@@ -372,10 +360,6 @@ public class ReplicaRolloutTests
 		using HttpClient http = new() { BaseAddress = new Uri(app.Urls.Single()) };
 
 		Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync("/operations/connections")).StatusCode);
-
-		using HttpRequestMessage wrong = new(HttpMethod.Get, "/operations/connections");
-		wrong.Headers.Add(OperationsSecretAttribute.HeaderName, "test-operations-secret-but-longer");
-		Assert.Equal(HttpStatusCode.Unauthorized, (await http.SendAsync(wrong)).StatusCode);
 
 		using ClientWebSocket socket = await ConnectAsync(app.Urls.Single());
 		await WaitUntilAsync(() => app.Services.GetRequiredService<ISessionConnectionRegistry>().Snapshot().Count == 1);

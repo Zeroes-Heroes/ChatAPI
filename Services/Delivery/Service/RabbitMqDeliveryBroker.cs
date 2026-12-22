@@ -86,17 +86,24 @@ public sealed class RabbitMqDeliveryBroker(
 		await DeclareTopologyAsync(channel, config, ct);
 		await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: config.PrefetchCount, global: false, cancellationToken: ct);
 
-		// Completes when the connection goes away or the host is stopping; the hosted service then
-		// reconnects with backoff.
+		// Completes when consuming stops for any reason - the connection or the channel goes away, the
+		// broker cancels the consumer (its queue was deleted), or the host is stopping; the hosted service
+		// then reconnects with backoff.
 		TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-		connection.ConnectionShutdownAsync += (_, _) =>
+		// Completed before the flag is cleared, so the start below never leaves the flag set after a stop.
+		Task StopConsuming()
 		{
-			_consumerConnected = false;
 			stopped.TrySetResult();
+			_consumerConnected = false;
 			return Task.CompletedTask;
-		};
+		}
+
+		connection.ConnectionShutdownAsync += (_, _) => StopConsuming();
+		channel.ChannelShutdownAsync += (_, _) => StopConsuming();
 
 		AsyncEventingBasicConsumer consumer = new(channel);
+		consumer.UnregisteredAsync += (_, _) => StopConsuming();
+		consumer.ShutdownAsync += (_, _) => StopConsuming();
 		consumer.ReceivedAsync += async (_, delivery) =>
 		{
 			bool acknowledge;
@@ -142,7 +149,12 @@ public sealed class RabbitMqDeliveryBroker(
 
 		await channel.BasicConsumeAsync(config.LiveQueue, autoAck: false, consumer: consumer, cancellationToken: ct);
 
-		_consumerConnected = connection.IsOpen;
+		_consumerConnected = true;
+		if (stopped.Task.IsCompleted || !connection.IsOpen || !channel.IsOpen)
+		{
+			_consumerConnected = false;
+		}
+
 		try
 		{
 			using (ct.Register(() => stopped.TrySetResult()))

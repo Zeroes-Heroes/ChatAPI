@@ -7,7 +7,9 @@ using Database.Context;
 using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Services.Crypto;
+using Services.Health;
 using Services.Health.Interface;
 using Services.Sessions;
 using Services.Sessions.Interface;
@@ -26,6 +28,7 @@ public sealed class SyncSessionService(
 	ISessionTrustChecker trustChecker,
 	ISyncCursorStore cursors,
 	IDependencyHealth dependencyHealth,
+	IOptions<HealthOptions> healthOptions,
 	TimeProvider timeProvider) : ISyncSessionService
 {
 	/// <summary>
@@ -37,8 +40,8 @@ public sealed class SyncSessionService(
 
 	private static readonly JsonSerializerOptions SyncJson = SyncProtocol.CreateJsonOptions();
 
-	/// <summary>The default dependency probe interval, so a retry usually sees a fresh probe.</summary>
-	private const int LiveUnavailableRetryAfterMs = 5000;
+	/// <summary>One dependency probe interval, so a retry usually sees a fresh probe.</summary>
+	private int LiveUnavailableRetryAfterMs => healthOptions.Value.ProbeIntervalSeconds * 1000;
 
 	public async Task<SyncResult<SyncHandshakeResponse>> HandshakeAsync(
 		ClaimsPrincipal caller, string connectionId, SyncHandshakeRequest request, CancellationToken ct = default)

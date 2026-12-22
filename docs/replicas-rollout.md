@@ -12,7 +12,7 @@ gives up part of its connections when replicas are added (MESSAGE_SYNC_ANALYSIS.
 | --- | --- | --- |
 | PostgreSQL | `CanConnectAsync` in its own scope | always |
 | Redis (presence, SignalR backplane) | `PING` on the shared multiplexer | `RedisConnection` is set |
-| RabbitMQ delivery consumer | the consumer is consuming over an open connection | `Delivery:ConnectionUri` is set |
+| RabbitMQ delivery consumer | the consumer is registered and consuming over an open connection and channel | `Delivery:ConnectionUri` is set |
 
 Nothing counts as healthy before the first probe.
 
@@ -46,11 +46,14 @@ console lifetime:
 1. readiness turns off (503) before the stop request returns;
 2. the replica waits `Rollout:ReadinessGraceSeconds` (default 5), so the balancer stops routing to it;
 3. every local connection, oldest first, gets `session-control` with reason `Draining` (bounded by
-   `Rollout:NoticeTimeoutMs`, default 2000). Hub invocations already running on it may then finish until
-   `Rollout:DrainSeconds` (default 15) runs out; after that the connection is closed. Connections are
-   moved in portions of `Rollout:PortionSize` (default 100), `Rollout:PortionIntervalMs` (default 500)
-   apart. Whatever is left when `Rollout:DrainSeconds` runs out goes in one last portion, and its running
-   invocations are cut off;
+   `Rollout:NoticeTimeoutMs`, default 2000). Hub invocations already running on it may then finish for
+   `Rollout:InvocationGraceMs` (default 5000); after that the connection is closed and whatever still runs
+   is cut off. Invocations arriving on it after the notice are not started; they fail when it closes.
+   Connections are moved in portions of `Rollout:PortionSize` (default 100) that start
+   `Rollout:PortionIntervalMs` (default 500) apart, without waiting for earlier portions. Every connection
+   is moved within `Rollout:DrainSeconds` (default 15): when the portions would not fit, each of them grows
+   evenly (above about 1700 connections with the defaults). Connections registered during this step are
+   moved right after it;
 4. the replica waits until the closed connections have sent everything queued on them, including the
    notice, until `Rollout:DrainSeconds` runs out but at least `Rollout:NoticeTimeoutMs`;
 5. only then does the host stop. Hosted services stop as before and leave their work recoverable.
@@ -78,7 +81,7 @@ used.
 | --- | --- |
 | `GET /operations/connections` | `{ connections, movable, draining }`: this replica's hub connections, how many a rebalance may move now, whether it drains |
 | `POST /operations/drain` | 202 `{ connections }`: readiness off, then every connection moved as in "Draining"; the process keeps running. 409 while another drain or rebalance runs |
-| `POST /operations/rebalance` body `{ "count": n }` | 202 `{ selected }`: moves up to `n` of the oldest connections that are at least `Rollout:MinConnectionAgeSeconds` (default 300) old; readiness stays on. 400 for `n < 1`; 409 while draining or while another operation runs |
+| `POST /operations/rebalance` body `{ "count": n }` | 202 `{ selected }`: moves up to `n` of the oldest connections that are at least `Rollout:MinConnectionAgeSeconds` (default 300) old, as in "Draining" step 3 but always in portions of `Rollout:PortionSize`, however long that takes; readiness stays on. 400 for `n < 1`; 409 while draining or while another operation runs |
 
 The age limit keeps a connection that has just moved from being moved again.
 

@@ -7,6 +7,7 @@ using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Services.Authorship.Models;
 using Services.Crypto;
+using Services.Health;
 using Services.Health.Service;
 using Services.Membership.Models;
 using Services.Messaging.Models;
@@ -925,7 +926,7 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		await SendAsync(context, db, group.Founder, group.Chat.Id, "content");
 
 		DependencyHealth health = MembershipTestContext.HealthyDependencies();
-		ISyncSessionService sessions = context.SyncSessions(db, health);
+		ISyncSessionService sessions = context.SyncSessions(db, health, new HealthOptions { ProbeIntervalSeconds = 7 });
 		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, "conn-health");
 		List<SyncBoundary> boundaries = await AllBoundariesAsync(context, db, group.Second, handshake);
 
@@ -950,12 +951,12 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 
 		SyncFailure checkRefused = (await sessions.ExchangePositionsAsync(group.Second.Principal, "conn-health", Batch("ex-h-check", PositionExchangeKind.Check))).Failure!;
 		Assert.Equal(SyncErrorCode.Unavailable, checkRefused.Code);
-		Assert.True(checkRefused.RetryAfterMs > 0);
+		Assert.Equal(7000, checkRefused.RetryAfterMs);
 
 		SyncFailure handshakeRefused = (await sessions.HandshakeAsync(
 			group.Second.Principal, "conn-health-2", new SyncHandshakeRequest(SyncProtocol.Version, SessionOf(group.Second)))).Failure!;
 		Assert.Equal(SyncErrorCode.Unavailable, handshakeRefused.Code);
-		Assert.True(handshakeRefused.RetryAfterMs > 0);
+		Assert.Equal(7000, handshakeRefused.RetryAfterMs);
 
 		health.Report(postgres: true, redis: true, broker: false);
 		Assert.False((await sessions.GetReadinessAsync(group.Second.Principal, "conn-health", handshake.SyncSessionId)).Value!.LiveReady);

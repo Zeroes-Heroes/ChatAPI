@@ -6,8 +6,11 @@ public sealed class RolloutOptions
 	/// <summary>How long a draining replica keeps its connections after readiness turns off, so the balancer stops routing new connections to it first.</summary>
 	public int ReadinessGraceSeconds { get; set; } = 5;
 
-	/// <summary>Upper bound on moving every local connection, including letting their running hub invocations finish; whatever is left when it runs out is moved in one last portion.</summary>
+	/// <summary>Upper bound on draining every local connection, including their invocation grace; portions grow when the configured ones would not fit.</summary>
 	public int DrainSeconds { get; set; } = 15;
+
+	/// <summary>How long hub invocations already running on one connection may finish after its notice before the connection is closed anyway.</summary>
+	public int InvocationGraceMs { get; set; } = 5000;
 
 	public int PortionSize { get; set; } = 100;
 

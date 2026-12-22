@@ -24,6 +24,7 @@ using Services.Delivery.Interface;
 using Services.Delivery.Service;
 using Services.Friendship.Interface;
 using Services.Friendship.Service;
+using Services.Health;
 using Services.Health.Interface;
 using Services.Health.Service;
 using Services.Keys.Interface;
@@ -242,8 +243,9 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			Authority(db),
 			NullLogger<SyncProjection>.Instance);
 
-	public ISyncSessionService SyncSessions(AppDbContext db, IDependencyHealth? health = null) =>
-		new SyncSessionService(db, new SessionTrustChecker(db, Clock), Cursors(db), health ?? HealthyDependencies(), Clock);
+	public ISyncSessionService SyncSessions(AppDbContext db, IDependencyHealth? health = null, HealthOptions? healthOptions = null) =>
+		new SyncSessionService(
+			db, new SessionTrustChecker(db, Clock), Cursors(db), health ?? HealthyDependencies(), Options.Create(healthOptions ?? new HealthOptions()), Clock);
 
 	public static DependencyHealth HealthyDependencies()
 	{

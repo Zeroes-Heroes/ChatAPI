@@ -1,6 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Services.Health.Service;
@@ -19,9 +23,10 @@ namespace SessionTests;
 
 /// <summary>
 /// <see cref="ConnectionDrain"/> against the real registry and a recording hub context: the notice goes
-/// to each connection before that connection is closed, portions are kept apart, the overall bound
-/// holds, a failing or hanging notice never keeps a connection open, running hub invocations finish
-/// before their connection is closed unless the bound has run out, a drain waits for the closed
+/// to each connection before that connection is closed, portions are kept apart and never wait for a
+/// slow connection, the overall bound holds without a last burst, a failing or hanging notice never keeps
+/// a connection open, running hub invocations finish before their connection is closed unless their grace
+/// has run out, connections registered during a drain are drained too, a drain waits for the closed
 /// connections to finish sending, and a rebalance moves only old enough connections while readiness
 /// stays on.
 /// </summary>
@@ -97,15 +102,37 @@ public class ConnectionDrainTests
 		public string[] Aborted() => [.. Order.Where(e => e.StartsWith("abort:", StringComparison.Ordinal))];
 	}
 
-	private static RolloutOptions Fast(int portionSize = 100, int drainSeconds = 15, int intervalMs = 10, int noticeTimeoutMs = 2000) => new()
+	private static RolloutOptions Fast(
+		int portionSize = 100, int drainSeconds = 15, int intervalMs = 10, int noticeTimeoutMs = 2000, int invocationGraceMs = 5000) => new()
 	{
 		ReadinessGraceSeconds = 0,
 		DrainSeconds = drainSeconds,
 		PortionSize = portionSize,
 		PortionIntervalMs = intervalMs,
 		NoticeTimeoutMs = noticeTimeoutMs,
+		InvocationGraceMs = invocationGraceMs,
 		MinConnectionAgeSeconds = 300,
 	};
+
+	private static string Notice(string id) => $"notice:{id}:{LiveEvents.SessionControl}:sess-{id}:Draining";
+
+	private sealed class TestHub : Hub;
+
+	private sealed class TestCallerContext(string connectionId, CancellationToken aborted) : HubCallerContext
+	{
+		public override string ConnectionId => connectionId;
+		public override string? UserIdentifier => null;
+		public override ClaimsPrincipal? User => null;
+		public override IDictionary<object, object?> Items { get; } = new Dictionary<object, object?>();
+		public override IFeatureCollection Features { get; } = new FeatureCollection();
+		public override CancellationToken ConnectionAborted => aborted;
+		public override void Abort() => throw new NotSupportedException();
+	}
+
+	private static readonly MethodInfo AnyHubMethod = typeof(TestHub).GetMethod(nameof(Hub.Dispose))!;
+
+	private static HubInvocationContext Invocation(HubCallerContext caller) =>
+		new(caller, new ServiceCollection().BuildServiceProvider(), new TestHub(), AnyHubMethod, []);
 
 	private static async Task WaitUntilAsync(Func<bool> condition)
 	{
@@ -137,7 +164,7 @@ public class ConnectionDrainTests
 	}
 
 	[Fact]
-	public async Task DrainReplica_MovesOldestFirst_InPortionsThatDoNotOverlap()
+	public async Task DrainReplica_MovesOldestFirst_InPortions()
 	{
 		Harness harness = new(Fast(portionSize: 2));
 		for (int i = 1; i <= 5; i++)
@@ -155,6 +182,69 @@ public class ConnectionDrainTests
 			int firstNoticeAfter = portions[p].Min(id => harness.IndexOf($"notice:{id}:{LiveEvents.SessionControl}:sess-{id}:Draining"));
 			Assert.True(lastAbortBefore < firstNoticeAfter);
 		}
+	}
+
+	[Fact]
+	public async Task DrainReplica_StartsTheNextPortions_WhileAConnectionOfAnEarlierOneIsStillBusy()
+	{
+		Harness harness = new(Fast(portionSize: 1, invocationGraceMs: 10_000));
+		harness.Add("busy", TimeSpan.FromMinutes(3));
+		harness.Add("c2", TimeSpan.FromMinutes(2));
+		harness.Add("c3", TimeSpan.FromMinutes(1));
+		IDisposable invocation = harness.Invocations.Begin("busy");
+
+		Task drain = harness.Drain.DrainReplicaAsync();
+		await WaitUntilAsync(() => harness.Aborted().Length == 2);
+
+		Assert.Equal(["abort:c2", "abort:c3"], harness.Aborted());
+		Assert.False(drain.IsCompleted);
+
+		invocation.Dispose();
+		await drain.WaitAsync(TimeSpan.FromSeconds(15));
+		Assert.Equal("abort:busy", harness.Aborted().Last());
+	}
+
+	[Fact]
+	public async Task DrainReplica_GrowsEveryPortionEvenly_WhenTheConfiguredOnesWouldNotFitTheBound()
+	{
+		// 3000 ms - 900 ms grace - 100 ms notice leaves room for portions starting at 0, 1000 and 2000 ms.
+		Harness harness = new(Fast(portionSize: 1, drainSeconds: 3, intervalMs: 1000, noticeTimeoutMs: 100, invocationGraceMs: 900));
+		List<IDisposable> running = [];
+		for (int i = 1; i <= 6; i++)
+		{
+			harness.Add($"c{i}", TimeSpan.FromMinutes(10 - i));
+			running.Add(harness.Invocations.Begin($"c{i}"));
+		}
+
+		Task drain = harness.Drain.DrainReplicaAsync();
+		int Notices() => harness.Order.Count(e => e.StartsWith("notice:", StringComparison.Ordinal));
+		foreach (int expected in new[] { 2, 4, 6 })
+		{
+			await WaitUntilAsync(() => Notices() >= expected);
+			Assert.Equal(expected, Notices());
+		}
+
+		running.ForEach(r => r.Dispose());
+		await drain.WaitAsync(TimeSpan.FromSeconds(15));
+		Assert.Equal(6, harness.Aborted().Length);
+	}
+
+	[Fact]
+	public async Task DrainReplica_AlsoDrainsAConnectionRegisteredWhileItRuns()
+	{
+		Harness harness = new(Fast());
+		harness.Add("c1", TimeSpan.FromMinutes(1));
+		IDisposable invocation = harness.Invocations.Begin("c1");
+
+		Task drain = harness.Drain.DrainReplicaAsync();
+		await WaitUntilAsync(() => harness.IndexOf(Notice("c1")) >= 0);
+		harness.Add("late", TimeSpan.Zero);
+		invocation.Dispose();
+		await drain.WaitAsync(TimeSpan.FromSeconds(15));
+
+		Assert.True(harness.IndexOf(Notice("late")) >= 0);
+		Assert.True(harness.IndexOf(Notice("late")) < harness.IndexOf("abort:late"));
+		Assert.True(harness.IndexOf("abort:c1") < harness.IndexOf(Notice("late")));
 	}
 
 	[Fact]
@@ -205,6 +295,21 @@ public class ConnectionDrainTests
 		Assert.True(harness.IndexOf($"notice:old-1:{LiveEvents.SessionControl}:sess-old-1:Draining") < harness.IndexOf("abort:old-1"));
 		Assert.True(harness.Health.IsReady);
 		Assert.False(harness.Health.IsDraining);
+	}
+
+	[Fact]
+	public async Task Rebalance_KeepsTheConfiguredPortions_WhateverTheDrainBound()
+	{
+		Harness harness = new(Fast(portionSize: 1, drainSeconds: 0, intervalMs: 1000));
+		harness.Add("old-1", TimeSpan.FromMinutes(30));
+		harness.Add("old-2", TimeSpan.FromMinutes(20));
+
+		Assert.True(harness.Drain.TryStartRebalance(2, out _));
+		await WaitUntilAsync(() => harness.Aborted().Length >= 1);
+		Assert.Equal(["abort:old-1"], harness.Aborted());
+
+		await WaitUntilAsync(() => harness.Aborted().Length == 2);
+		Assert.Equal("abort:old-2", harness.Aborted().Last());
 	}
 
 	[Fact]
@@ -280,6 +385,18 @@ public class ConnectionDrainTests
 	}
 
 	[Fact]
+	public async Task DrainReplica_ClosesAConnectionWithARunningInvocation_OnceItsGraceHasRunOut()
+	{
+		Harness harness = new(Fast(invocationGraceMs: 100));
+		harness.Add("busy", TimeSpan.FromMinutes(1));
+		using IDisposable invocation = harness.Invocations.Begin("busy");
+
+		await harness.Drain.DrainReplicaAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+		Assert.Equal(["abort:busy"], harness.Aborted());
+	}
+
+	[Fact]
 	public async Task DrainReplica_ClosesAConnectionWithARunningInvocation_OnceTheBoundHasRunOut()
 	{
 		Harness harness = new(Fast(drainSeconds: 0));
@@ -322,12 +439,10 @@ public class ConnectionDrainTests
 	public async Task HubInvocationTracker_IsIdleOnlyWhenEveryInvocationOnThatConnectionHasEnded()
 	{
 		HubInvocationTracker tracker = new();
-		Assert.True(tracker.WhenIdleAsync("c1").IsCompleted);
-
 		IDisposable first = tracker.Begin("c1");
 		IDisposable second = tracker.Begin("c1");
 		using IDisposable other = tracker.Begin("c2");
-		Task idle = tracker.WhenIdleAsync("c1");
+		Task idle = tracker.DrainAsync("c1");
 
 		first.Dispose();
 		first.Dispose();
@@ -335,7 +450,56 @@ public class ConnectionDrainTests
 
 		second.Dispose();
 		await idle.WaitAsync(TimeSpan.FromSeconds(15));
-		Assert.True(tracker.WhenIdleAsync("c1").IsCompleted);
-		Assert.False(tracker.WhenIdleAsync("c2").IsCompleted);
+		Assert.True(tracker.DrainAsync("c1").IsCompleted);
+		Assert.False(tracker.DrainAsync("c2").IsCompleted);
+	}
+
+	[Fact]
+	public async Task HubInvocationTracker_CountsASynchronouslyCompletedInvocation_UntilItsCallerHasTakenTheAnswer()
+	{
+		HubInvocationTracker tracker = new();
+		ValueTask<object?> answer = tracker.InvokeMethodAsync(
+			Invocation(new TestCallerContext("c1", CancellationToken.None)), _ => ValueTask.FromResult<object?>("done"));
+		Task idle = tracker.DrainAsync("c1");
+		Assert.False(idle.IsCompleted);
+
+		bool idleWhenAnswered = true;
+		async Task TakeAnswerAsync()
+		{
+			Assert.Equal("done", await answer);
+			idleWhenAnswered = idle.IsCompleted;
+		}
+
+		await TakeAnswerAsync().WaitAsync(TimeSpan.FromSeconds(15));
+		Assert.False(idleWhenAnswered);
+		await idle.WaitAsync(TimeSpan.FromSeconds(15));
+	}
+
+	[Fact]
+	public async Task HubInvocationTracker_DoesNotStartAnInvocationArrivingWhileDraining_AndEndsItWithTheConnection()
+	{
+		HubInvocationTracker tracker = new();
+		using CancellationTokenSource aborted = new();
+		TestCallerContext caller = new("c1", aborted.Token);
+		Assert.True(tracker.DrainAsync("c1").IsCompleted);
+
+		bool started = false;
+		ValueTask<object?> refused = tracker.InvokeMethodAsync(Invocation(caller), _ =>
+		{
+			started = true;
+			return ValueTask.FromResult<object?>(null);
+		});
+
+		Assert.False(started);
+		Assert.False(refused.IsCompleted);
+		Assert.True(tracker.DrainAsync("c1").IsCompleted);
+
+		aborted.Cancel();
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refused.AsTask().WaitAsync(TimeSpan.FromSeconds(15)));
+
+		await tracker.OnDisconnectedAsync(
+			new HubLifetimeContext(caller, new ServiceCollection().BuildServiceProvider(), new TestHub()), null, (_, _) => Task.CompletedTask);
+		object? answer = await tracker.InvokeMethodAsync(Invocation(caller), _ => ValueTask.FromResult<object?>("after-reconnect-id-reuse"));
+		Assert.Equal("after-reconnect-id-reuse", answer);
 	}
 }

@@ -43,13 +43,21 @@ public sealed class ConnectionDrain(
 		health.BeginDraining();
 		await Task.Delay(TimeSpan.FromSeconds(options.Value.ReadinessGraceSeconds), timeProvider, ct);
 
-		LiveSessionConnection[] connections = [.. registry.Snapshot().OrderBy(c => c.ConnectedAtUtc)];
+		LiveSessionConnection[] connections = OldestFirst(registry.Snapshot());
 		logger.LogInformation("Draining {Count} connection(s) from this replica.", connections.Length);
 		DateTimeOffset deadline = Deadline();
 		await MoveAsync(connections, deadline, ct);
 
+		HashSet<string> moved = [.. connections.Select(c => c.ConnectionId)];
+		LiveSessionConnection[] late = OldestFirst(registry.Snapshot().Where(c => !moved.Contains(c.ConnectionId)));
+		if (late.Length > 0)
+		{
+			logger.LogInformation("Draining {Count} connection(s) registered during the drain.", late.Length);
+			await MoveAsync(late, deadline, ct);
+		}
+
 		TimeSpan closeBound = Max(deadline - timeProvider.GetUtcNow(), TimeSpan.FromMilliseconds(options.Value.NoticeTimeoutMs));
-		if (!await CompletesWithinAsync(Task.WhenAll(connections.Select(c => c.Closed)), closeBound))
+		if (!await CompletesWithinAsync(Task.WhenAll(connections.Concat(late).Select(c => c.Closed)), closeBound))
 		{
 			logger.LogWarning("Drained connections did not all finish closing within {Bound}.", closeBound);
 		}
@@ -76,10 +84,10 @@ public sealed class ConnectionDrain(
 			return false;
 		}
 
-		LiveSessionConnection[] chosen = [.. Movable(registry.Snapshot()).OrderBy(c => c.ConnectedAtUtc).Take(Math.Max(0, count))];
+		LiveSessionConnection[] chosen = [.. OldestFirst(Movable(registry.Snapshot())).Take(Math.Max(0, count))];
 		selected = chosen.Length;
 		logger.LogInformation("Rebalancing {Count} connection(s) away from this replica.", chosen.Length);
-		RunInBackground(() => MoveAsync(chosen, Deadline(), CancellationToken.None));
+		RunInBackground(() => MoveAsync(chosen, deadline: null, CancellationToken.None));
 		return true;
 	}
 
@@ -92,9 +100,14 @@ public sealed class ConnectionDrain(
 		return connections.Where(c => c.ConnectedAtUtc <= oldest);
 	}
 
+	private static LiveSessionConnection[] OldestFirst(IEnumerable<LiveSessionConnection> connections) =>
+		[.. connections.OrderBy(c => c.ConnectedAtUtc)];
+
 	private DateTimeOffset Deadline() => timeProvider.GetUtcNow() + TimeSpan.FromSeconds(options.Value.DrainSeconds);
 
 	private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+	private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
 	private async Task<bool> CompletesWithinAsync(Task task, TimeSpan bound)
 	{
@@ -128,33 +141,47 @@ public sealed class ConnectionDrain(
 			}
 		});
 
-	private async Task MoveAsync(IReadOnlyList<LiveSessionConnection> connections, DateTimeOffset deadline, CancellationToken ct)
+	/// <summary>
+	/// Portions start <see cref="RolloutOptions.PortionIntervalMs"/> apart whatever the connections of earlier
+	/// portions are still doing. With a deadline, every portion grows evenly when the configured size would
+	/// not fit before it, so the last one still gets its notice and its invocation grace in time.
+	/// </summary>
+	private async Task MoveAsync(IReadOnlyList<LiveSessionConnection> connections, DateTimeOffset? deadline, CancellationToken ct)
 	{
 		RolloutOptions config = options.Value;
-		TimeSpan interval = TimeSpan.FromMilliseconds(config.PortionIntervalMs);
+		TimeSpan interval = TimeSpan.FromMilliseconds(Math.Max(0, config.PortionIntervalMs));
 		int portionSize = Math.Max(1, config.PortionSize);
-
-		int next = 0;
-		while (next < connections.Count)
+		if (deadline is DateTimeOffset end && interval > TimeSpan.Zero)
 		{
-			int take = timeProvider.GetUtcNow() + interval >= deadline ? connections.Count - next : portionSize;
-			await Task.WhenAll(connections.Skip(next).Take(take).Select(connection => MoveOneAsync(connection, deadline)));
-			next += take;
+			TimeSpan lastStart = end - timeProvider.GetUtcNow() - InvocationGrace() - TimeSpan.FromMilliseconds(config.NoticeTimeoutMs);
+			long portions = lastStart > TimeSpan.Zero ? lastStart.Ticks / interval.Ticks + 1 : 1;
+			portionSize = (int)Math.Max(portionSize, (connections.Count + portions - 1) / portions);
+		}
 
-			if (next < connections.Count)
+		List<Task> moving = new(connections.Count);
+		for (int next = 0; next < connections.Count; next += portionSize)
+		{
+			if (next > 0)
 			{
 				await Task.Delay(interval, timeProvider, ct);
 			}
+
+			moving.AddRange(connections.Skip(next).Take(portionSize).Select(connection => MoveOneAsync(connection, deadline)));
 		}
+
+		await Task.WhenAll(moving);
 	}
 
-	/// <summary>Hub invocations already running get until the drain's deadline to finish; once it has passed they are cut off.</summary>
-	private async Task MoveOneAsync(LiveSessionConnection connection, DateTimeOffset deadline)
+	private TimeSpan InvocationGrace() => TimeSpan.FromMilliseconds(Math.Max(0, options.Value.InvocationGraceMs));
+
+	private async Task MoveOneAsync(LiveSessionConnection connection, DateTimeOffset? deadline)
 	{
 		await SendNoticeAsync(connection, WireContracts.SessionControlReason.Draining);
-		if (!await CompletesWithinAsync(invocations.WhenIdleAsync(connection.ConnectionId), deadline - timeProvider.GetUtcNow()))
+
+		TimeSpan grace = deadline is DateTimeOffset end ? Min(InvocationGrace(), end - timeProvider.GetUtcNow()) : InvocationGrace();
+		if (!await CompletesWithinAsync(invocations.DrainAsync(connection.ConnectionId), grace))
 		{
-			logger.LogWarning("Hub invocations on drained connection {ConnectionId} were still running at the drain's deadline.", connection.ConnectionId);
+			logger.LogWarning("Hub invocations on drained connection {ConnectionId} were still running when their grace ran out.", connection.ConnectionId);
 		}
 
 		try

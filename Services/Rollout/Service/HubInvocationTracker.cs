@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+using System.Threading.Tasks.Sources;
 using Microsoft.AspNetCore.SignalR;
 
 namespace Services.Rollout.Service;
@@ -12,6 +14,8 @@ public sealed class HubInvocationTracker : IHubFilter
 	private sealed class Running
 	{
 		public int Count;
+		public bool Draining;
+		public bool Disconnected;
 		public TaskCompletionSource? Idle;
 	}
 
@@ -28,28 +32,107 @@ public sealed class HubInvocationTracker : IHubFilter
 		}
 	}
 
-	private readonly object _sync = new();
-	private readonly Dictionary<string, Running> _byConnection = [];
-
-	public ValueTask<object?> InvokeMethodAsync(HubInvocationContext invocationContext, Func<HubInvocationContext, ValueTask<object?>> next)
+	/// <summary>
+	/// SignalR writes an invocation's answer in its continuation of the task this filter returns, and a
+	/// write after the connection is closed is dropped. This source stays pending until SignalR has
+	/// registered that continuation and then runs it inline, so the invocation counts as running until
+	/// the continuation first yields, even when the hub method completed synchronously.
+	/// </summary>
+	private sealed class Answer(IDisposable invocation) : IValueTaskSource<object?>
 	{
-		IDisposable invocation = Begin(invocationContext.Context.ConnectionId);
-		// SignalR writes the invocation's answer only after this filter's task completes, and a write after
-		// the connection is closed is dropped. Completing this source without asynchronous continuations
-		// runs that write inline, so the invocation still counts as running until its answer is queued.
-		TaskCompletionSource<object?> answered = new();
-		_ = RunAsync();
-		return new ValueTask<object?>(answered.Task);
+		private readonly object _sync = new();
+		private Action<object?>? _continuation;
+		private object? _state;
+		private ExecutionContext? _executionContext;
+		private bool _awaited;
+		private bool _completed;
+		private object? _result;
+		private ExceptionDispatchInfo? _error;
 
-		async Task RunAsync()
+		public void SetResult(object? result) => Complete(result, null);
+
+		public void SetException(Exception error) => Complete(null, ExceptionDispatchInfo.Capture(error));
+
+		public ValueTaskSourceStatus GetStatus(short token)
+		{
+			lock (_sync)
+			{
+				if (!_awaited || !_completed)
+				{
+					return ValueTaskSourceStatus.Pending;
+				}
+
+				return _error is null ? ValueTaskSourceStatus.Succeeded
+					: _error.SourceException is OperationCanceledException ? ValueTaskSourceStatus.Canceled
+					: ValueTaskSourceStatus.Faulted;
+			}
+		}
+
+		public object? GetResult(short token)
+		{
+			lock (_sync)
+			{
+				_error?.Throw();
+				return _result;
+			}
+		}
+
+		public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+		{
+			ExecutionContext? executionContext = (flags & ValueTaskSourceOnCompletedFlags.FlowExecutionContext) != 0 ? ExecutionContext.Capture() : null;
+			bool completed;
+			lock (_sync)
+			{
+				_awaited = true;
+				completed = _completed;
+				if (!completed)
+				{
+					_continuation = continuation;
+					_state = state;
+					_executionContext = executionContext;
+				}
+			}
+
+			if (completed)
+			{
+				// Running it inline here would re-enter SignalR's method before it has finished suspending.
+				ThreadPool.UnsafeQueueUserWorkItem(_ => Resume(continuation, state, executionContext), null);
+			}
+		}
+
+		private void Complete(object? result, ExceptionDispatchInfo? error)
+		{
+			Action<object?>? continuation;
+			object? state;
+			ExecutionContext? executionContext;
+			lock (_sync)
+			{
+				_result = result;
+				_error = error;
+				_completed = true;
+				continuation = _continuation;
+				state = _state;
+				executionContext = _executionContext;
+			}
+
+			if (continuation is not null)
+			{
+				Resume(continuation, state, executionContext);
+			}
+		}
+
+		private void Resume(Action<object?> continuation, object? state, ExecutionContext? executionContext)
 		{
 			try
 			{
-				answered.SetResult(await next(invocationContext));
-			}
-			catch (Exception ex)
-			{
-				answered.SetException(ex);
+				if (executionContext is null)
+				{
+					continuation(state);
+				}
+				else
+				{
+					ExecutionContext.Run(executionContext, s => continuation(s), state);
+				}
 			}
 			finally
 			{
@@ -58,35 +141,108 @@ public sealed class HubInvocationTracker : IHubFilter
 		}
 	}
 
+	private readonly object _sync = new();
+	private readonly Dictionary<string, Running> _byConnection = [];
+
+	public ValueTask<object?> InvokeMethodAsync(HubInvocationContext invocationContext, Func<HubInvocationContext, ValueTask<object?>> next)
+	{
+		string connectionId = invocationContext.Context.ConnectionId;
+		if (!TryEnter(connectionId))
+		{
+			// Started after its connection began draining, it could be cut off midway by the close, so it
+			// never starts and fails with the connection, like an invocation lost in transport.
+			return new ValueTask<object?>(EndWithConnectionAsync(invocationContext.Context.ConnectionAborted));
+		}
+
+		Answer answer = new(new Invocation(this, connectionId));
+		_ = RunAsync();
+		return new ValueTask<object?>(answer, 0);
+
+		async Task RunAsync()
+		{
+			try
+			{
+				answer.SetResult(await next(invocationContext));
+			}
+			catch (Exception ex)
+			{
+				answer.SetException(ex);
+			}
+		}
+	}
+
+	public async Task OnDisconnectedAsync(HubLifetimeContext context, Exception? exception, Func<HubLifetimeContext, Exception?, Task> next)
+	{
+		try
+		{
+			await next(context, exception);
+		}
+		finally
+		{
+			Forget(context.Context.ConnectionId);
+		}
+	}
+
 	/// <summary>Marks one invocation on the connection as running until the result is disposed.</summary>
 	public IDisposable Begin(string connectionId)
 	{
 		lock (_sync)
 		{
-			if (!_byConnection.TryGetValue(connectionId, out Running? running))
-			{
-				running = new Running();
-				_byConnection[connectionId] = running;
-			}
-
-			running.Count++;
+			Entry(connectionId).Count++;
 		}
 
 		return new Invocation(this, connectionId);
 	}
 
-	/// <summary>Completes once no invocation is running on the connection.</summary>
-	public Task WhenIdleAsync(string connectionId)
+	/// <summary>
+	/// From now on, invocations arriving on the connection are not started and end when it closes. The
+	/// task completes once none of the invocations already running is left.
+	/// </summary>
+	public Task DrainAsync(string connectionId)
 	{
 		lock (_sync)
 		{
-			if (!_byConnection.TryGetValue(connectionId, out Running? running))
+			Running running = Entry(connectionId);
+			running.Draining = true;
+			if (running.Count == 0)
 			{
 				return Task.CompletedTask;
 			}
 
 			running.Idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			return running.Idle.Task;
+		}
+	}
+
+	private static async Task<object?> EndWithConnectionAsync(CancellationToken connectionAborted)
+	{
+		await Task.Delay(Timeout.Infinite, connectionAborted);
+		return null;
+	}
+
+	private Running Entry(string connectionId)
+	{
+		if (!_byConnection.TryGetValue(connectionId, out Running? running))
+		{
+			running = new Running();
+			_byConnection[connectionId] = running;
+		}
+
+		return running;
+	}
+
+	private bool TryEnter(string connectionId)
+	{
+		lock (_sync)
+		{
+			Running running = Entry(connectionId);
+			if (running.Draining)
+			{
+				return false;
+			}
+
+			running.Count++;
+			return true;
 		}
 	}
 
@@ -97,11 +253,31 @@ public sealed class HubInvocationTracker : IHubFilter
 		{
 			if (_byConnection.TryGetValue(connectionId, out Running? running) && --running.Count == 0)
 			{
-				_byConnection.Remove(connectionId);
 				idle = running.Idle;
+				running.Idle = null;
+				// A draining connection keeps its entry until it disconnects, so it keeps refusing to start invocations.
+				if (!running.Draining || running.Disconnected)
+				{
+					_byConnection.Remove(connectionId);
+				}
 			}
 		}
 
 		idle?.TrySetResult();
+	}
+
+	private void Forget(string connectionId)
+	{
+		lock (_sync)
+		{
+			if (_byConnection.TryGetValue(connectionId, out Running? running))
+			{
+				running.Disconnected = true;
+				if (running.Count == 0)
+				{
+					_byConnection.Remove(connectionId);
+				}
+			}
+		}
 	}
 }
