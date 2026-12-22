@@ -8,7 +8,7 @@ namespace SessionTests;
 public class SessionConnectionRegistryTests
 {
 	private static LiveSessionConnection Connection(string connectionId, string sessionId, Action abort, string accountId = "acct-1", string deviceId = "dev-1", long trustVersion = 1) =>
-		new(connectionId, accountId, sessionId, deviceId, trustVersion, DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow, abort);
+		new(connectionId, accountId, sessionId, deviceId, 1, trustVersion, DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow, abort);
 
 	[Fact]
 	public void AbortSession_AbortsEveryConnectionRegisteredForThatSession_AndNoOthers()

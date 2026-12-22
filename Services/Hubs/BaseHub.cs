@@ -4,7 +4,6 @@ using Database.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -19,6 +18,7 @@ using Services.Membership.Models;
 using Services.Messaging.Interface;
 using Services.Messaging.Models;
 using Services.NotificationDispatch.Interface;
+using Services.Presence.Interface;
 using Services.Sessions;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
@@ -69,7 +69,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	{
 		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
-		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 		ISessionTrustChecker trustChecker = serviceProvider.GetRequiredService<ISessionTrustChecker>();
 		ISessionConnectionRegistry connectionRegistry = serviceProvider.GetRequiredService<ISessionConnectionRegistry>();
 
@@ -87,7 +86,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		// between SessionGuardHubFilter's own entry check and here still finds this connection
 		// joinable/abortable rather than a blind spot until the next maintenance sweep.
 		string? sessionId = user.FindFirstValue(SessionClaimTypes.SessionId);
-		bool registered = false;
+		LiveSessionConnection? liveConnection = null;
 		if (sessionId is not null)
 		{
 			await Groups.AddToGroupAsync(Context.ConnectionId, Services.Sessions.Service.SessionRevocationNotifier.GroupName(sessionId));
@@ -130,12 +129,10 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 				// since naturally expired without ever being revoked - a DB-independent, always-available
 				// check (see that class's own doc comment).
 				DateTimeOffset expiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(expSeconds);
-				connectionRegistry.Register(new LiveSessionConnection(callerContext.ConnectionId, accountId, sessionId, deviceRegistrationId, trustVersion, expiresAtUtc, DateTimeOffset.UtcNow, () => callerContext.Abort()));
-				registered = true;
+				liveConnection = new LiveSessionConnection(callerContext.ConnectionId, accountId, sessionId, deviceRegistrationId, user.Id(), trustVersion, expiresAtUtc, DateTimeOffset.UtcNow, () => callerContext.Abort());
+				connectionRegistry.Register(liveConnection);
 			}
 		}
-
-		int receiverId = user.Id();
 
 		// Stage 10 (plan/10-recipient-status.md): this sweep used to mark every undelivered message
 		// Received for the reconnecting user and publish that to its authors. Reconnecting is not
@@ -152,7 +149,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 		if (!trust.IsTrusted)
 		{
-			if (registered)
+			if (liveConnection is not null)
 			{
 				connectionRegistry.Unregister(Context.ConnectionId);
 			}
@@ -160,8 +157,12 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return;
 		}
 
-		string cacheKey = string.Format(CacheKeys.ConnectionEstablished, receiverId);
-		await cache.SetAsync(cacheKey, true, DateTime.UtcNow.AddHours(1));
+		// Only after the trust recheck, so an untrusted connection is never present. A store failure
+		// does not refuse the connection: the next maintenance renewal writes the entry.
+		if (liveConnection is not null)
+		{
+			await serviceProvider.GetRequiredService<IPresenceService>().ConnectionOpenedAsync(liveConnection);
+		}
 
 		await base.OnConnectedAsync();
 	}
@@ -189,7 +190,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	{
 		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
-		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 
 		// Safe cleanup regardless of whether this connection ever reached the registration point in
 		// OnConnectedAsync (Unregister is a no-op for an unknown ConnectionId) - every disconnect path
@@ -202,19 +202,13 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		if (user == null)
 			return;
 
-		int userId = user.Id();
-		string connectionEstablishedKey = string.Format(CacheKeys.ConnectionEstablished, userId);
-		string userCurrentChatIdKey = string.Format(CacheKeys.UserCurrentChatId, userId);
-
-		await cache.RemoveAsync(connectionEstablishedKey);
-
-		byte[]? currentChatIdBytes = await cache.GetAsync(userCurrentChatIdKey);
-		if (currentChatIdBytes != null)
+		// After Unregister: a maintenance renewal that raced this removal finds the connection gone from
+		// the registry on its own re-check and removes the entry again.
+		string? deviceRegistrationId = user.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
+		if (deviceRegistrationId is not null)
 		{
-			int currentChatId = System.Text.Json.JsonSerializer.Deserialize<int>(currentChatIdBytes);
-			string chatEnteredKey = string.Format(CacheKeys.ChatEntered, userId, currentChatId);
-			await cache.RemoveAsync(chatEnteredKey);
-			await cache.RemoveAsync(userCurrentChatIdKey);
+			await serviceProvider.GetRequiredService<IPresenceService>()
+				.ConnectionClosedAsync(user.Id(), deviceRegistrationId, Context.ConnectionId);
 		}
 
 		await base.OnDisconnectedAsync(exception);
@@ -898,7 +892,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	{
 		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
-		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 
 		int chatId = chatEnteredEvent.ChatId;
 		ClaimsPrincipal? user = Context.User;
@@ -917,9 +910,9 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		}
 
 		// Stage 07: a read-only archive publishes nothing - entering it must neither mark its messages Seen
-		// for everyone else nor register this caller as present in it. The presence cache is this hub's own
-		// concern (the push path reads it); the statuses are the status service's, which re-reads rights
-		// under the chat lock inside its own transaction and refuses an archive there too.
+		// for everyone else nor register this caller as present in it. The statuses are the status
+		// service's, which re-reads rights under the chat lock inside its own transaction and refuses an
+		// archive there too.
 		IChatAccessAuthority accessAuthority = serviceProvider.GetRequiredService<IChatAccessAuthority>();
 		ChatAccess access = await accessAuthority.GetAsync(user, chatId, Context.ConnectionAborted);
 		if (!access.CanSend)
@@ -927,10 +920,12 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return;
 		}
 
-		string cacheKey = string.Format(CacheKeys.ChatEntered, receiverId, chatId);
-		string userCurrentChatIdKey = string.Format(CacheKeys.UserCurrentChatId, receiverId);
-		await cache.SetAsync(cacheKey, chatId, DateTime.UtcNow.AddDays(1));
-		await cache.SetAsync(userCurrentChatIdKey, chatId, DateTime.UtcNow.AddDays(1));
+		string? deviceRegistrationId = user.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
+		if (deviceRegistrationId is not null)
+		{
+			await serviceProvider.GetRequiredService<IPresenceService>()
+				.ChatEnteredAsync(receiverId, deviceRegistrationId, Context.ConnectionId, chatId);
+		}
 
 		// Stage 10: the chat being open is an OBSERVATION of this person, recorded in the logical model
 		// with reason Observed - the first accepted transition fixes its time and takes the message out of
@@ -957,17 +952,17 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	{
 		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
 		IServiceProvider serviceProvider = scope.ServiceProvider;
-		IDistributedCache cache = serviceProvider.GetRequiredService<IDistributedCache>();
 		ClaimsPrincipal? user = Context.User;
 
 		if (user == null)
 			return;
 
-		int userId = user.Id();
-		string cacheKey = string.Format(CacheKeys.ChatEntered, userId, chatExitedEvent.ChatId);
-		string userCurrentChatIdKey = string.Format(CacheKeys.UserCurrentChatId, userId);
-		await cache.RemoveAsync(cacheKey);
-		await cache.RemoveAsync(userCurrentChatIdKey);
+		string? deviceRegistrationId = user.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
+		if (deviceRegistrationId is not null)
+		{
+			await serviceProvider.GetRequiredService<IPresenceService>()
+				.ChatExitedAsync(user.Id(), deviceRegistrationId, Context.ConnectionId, chatExitedEvent.ChatId);
+		}
 	}
 
 	[HubMethodName("message-status-update-received")]

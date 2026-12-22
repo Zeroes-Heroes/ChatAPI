@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Services.NotificationDispatch.Interface;
 using Services.NotificationDispatch.Models;
 using Services.Presence.Interface;
+using Services.Presence.Models;
 using Services.Repositories.DeviceNotificationConfig.Interface;
 using Services.Repositories.User.Interface;
 using Services.Utilities.Statics;
@@ -101,9 +102,27 @@ namespace Services.NotificationDispatch.Service
 			}
 		}
 
+		/// <summary>
+		/// Online suppresses the push for every device of the recipient. Unavailable means presence could
+		/// not be checked reliably: nothing is sent, because there is no delayed push task yet to retry the
+		/// check (MESSAGE_SYNC_ANALYSIS.md: "При недостъпен Redis push проверката се отлага").
+		/// </summary>
+		private async Task<int[]> OfflineRecipientsAsync(int[] receiversIds, int? skipUserId)
+		{
+			IReadOnlyDictionary<int, PresenceState> presence = await presenceService.GetRecipientPresenceAsync(receiversIds, skipUserId);
+
+			int[] unavailable = [.. presence.Where(p => p.Value == PresenceState.Unavailable).Select(p => p.Key)];
+			if (unavailable.Length > 0)
+			{
+				logger.LogWarning("Presence unavailable; push not sent for user(s) {UserIds}.", unavailable);
+			}
+
+			return [.. presence.Where(p => p.Value == PresenceState.Offline).Select(p => p.Key)];
+		}
+
 		private async Task NotifyOfflineUser(int userId, NotificationPayload notificationBody)
 		{
-			if (await presenceService.IsUserOnline(userId)) return;
+			if ((await OfflineRecipientsAsync([userId], null)).Length == 0) return;
 
 			List<DeviceData> result = await deviceNotificationConfigRepo.FetchEnabledUserDeviceDataById(userId);
 
@@ -112,7 +131,7 @@ namespace Services.NotificationDispatch.Service
 
 		private async Task NotifyOfflineUsers(int[] receiversIds, int chatOwenId, NotificationPayload notificationBody)
 		{
-			int[] offlineReceivers = await presenceService.FilterOfflineUsers(receiversIds, chatOwenId);
+			int[] offlineReceivers = await OfflineRecipientsAsync(receiversIds, chatOwenId);
 
 			if (offlineReceivers.Length == 0) return;
 

@@ -74,7 +74,7 @@ public class SessionRevocationNotifierTests
 	}
 
 	private static LiveSessionConnection Connection(string connectionId, string sessionId, Action abort) =>
-		new(connectionId, "acct-1", sessionId, "dev-1", 1, DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow, abort);
+		new(connectionId, "acct-1", sessionId, "dev-1", 1, 1, DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow, abort);
 
 	[Fact]
 	public async Task NotifySessionRevokedAsync_AbortsRegisteredConnections_EvenWhenTheCourtesySendThrows()

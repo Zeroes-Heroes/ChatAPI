@@ -10,6 +10,7 @@ namespace Services.Sessions.Models;
 /// <param name="AccountId">AccountContextId, for the bulk revalidation query.</param>
 /// <param name="SessionId">SessionId, for direct same-replica abort-by-session (<see cref="Interface.ISessionConnectionRegistry.AbortSession"/>).</param>
 /// <param name="DeviceRegistrationId">DeviceRegistrationId, for the bulk revalidation query.</param>
+/// <param name="LegacyUserId">The legacy user id the connection authenticated as - the key presence (<see cref="Services.Presence.Interface.IPresenceService"/>) is stored and renewed under.</param>
 /// <param name="TrustVersionAtConnect">The device's TrustVersion at connect time - a connection registered under one epoch that no longer matches the device's live TrustVersion is exactly as stale as an HTTP request would be.</param>
 /// <param name="ExpiresAtUtc">The access token's own <c>exp</c> claim at connect time - checked every maintenance tick independent of any DB round trip (see <see cref="Service.SessionMaintenanceHostedService"/>'s own doc comment), since an idle connection's token can expire without ever being revoked.</param>
 /// <param name="ConnectedAtUtc">When this connection was registered - the fallback baseline a never-yet-DB-reverified connection is measured against for <see cref="Service.SessionMaintenanceHostedService"/>'s fail-closed sustained-outage bound.</param>
@@ -19,6 +20,7 @@ public sealed record LiveSessionConnection(
 	string AccountId,
 	string SessionId,
 	string DeviceRegistrationId,
+	int LegacyUserId,
 	long TrustVersionAtConnect,
 	DateTimeOffset ExpiresAtUtc,
 	DateTimeOffset ConnectedAtUtc,

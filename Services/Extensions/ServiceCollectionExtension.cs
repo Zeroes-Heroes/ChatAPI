@@ -22,6 +22,7 @@ using Services.Contacts.Service;
 using Services.Delivery;
 using Services.Delivery.Interface;
 using Services.Delivery.Service;
+using Services.Presence;
 using Services.Crypto.Interface;
 using Services.Crypto.Service;
 using Services.DeviceNotificationConfig.Interface;
@@ -69,6 +70,7 @@ using Services.Token.Service;
 using Services.User.Interface;
 using Services.User.Service;
 using Services.Utilities.Models;
+using StackExchange.Redis;
 using System.Security.Claims;
 using System.Text;
 using Twilio;
@@ -93,7 +95,8 @@ public static class ServiceCollectionExtension
 			// from a nested "Delivery" section (env vars Delivery__ConnectionUri, Delivery__Exchange, ...)
 			// for the same no-collision reason as MasterSecret above. An absent ConnectionUri means this
 			// deployment has no broker, which the two delivery workers report once and then stay idle for.
-			.Configure<DeliveryOptions>(config.GetSection("Delivery"));
+			.Configure<DeliveryOptions>(config.GetSection("Delivery"))
+			.Configure<PresenceOptions>(config.GetSection("Presence"));
 
 	/// <summary>
 	/// Adds and configures the swagger.
@@ -155,6 +158,20 @@ public static class ServiceCollectionExtension
 	public static IServiceCollection AddCaching(this IServiceCollection services, IConfiguration configuration)
 	{
 		string? redisConnectionString = configuration["RedisConnection"];
+		if (!string.IsNullOrWhiteSpace(redisConnectionString))
+		{
+			// Presence needs atomic sorted-set operations that IDistributedCache does not offer. FailFast:
+			// while Redis is down a presence call fails at once and reports Unavailable instead of
+			// queueing until the command timeout inside a hub connect or a push check.
+			services.AddSingleton<IConnectionMultiplexer>(_ =>
+			{
+				ConfigurationOptions redisOptions = ConfigurationOptions.Parse(redisConnectionString);
+				redisOptions.AbortOnConnectFail = false;
+				redisOptions.BacklogPolicy = BacklogPolicy.FailFast;
+				return ConnectionMultiplexer.Connect(redisOptions);
+			});
+		}
+
 		return services.AddStackExchangeRedisCache(options =>
 		{
 			options.Configuration = redisConnectionString;
@@ -238,7 +255,7 @@ public static class ServiceCollectionExtension
 			.AddScoped<IDeviceNotificationConfig, DeviceNotificationConfigService>()
 			.AddScoped<IDeviceNotificationConfigRepository, DeviceNotificationConfigRepository>()
 			.AddScoped<INotificationDispatch, NotificationDispatchService>()
-			.AddScoped<IPresenceService, PresenceService>()
+			.AddSingleton<IPresenceService, PresenceService>()
 			// Stage 05 device/session module (Services/Sessions). Every registration below is
 			// stateless with respect to AppDbContext - every method that needs one takes it as an
 			// explicit parameter from the caller's own scope (matching Services/Keys's "caller owns

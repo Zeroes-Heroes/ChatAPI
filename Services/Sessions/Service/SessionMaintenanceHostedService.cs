@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Services.Presence.Interface;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
 using Services.Sync.Interface;
@@ -12,7 +13,7 @@ using Services.Sync.Interface;
 namespace Services.Sessions.Service;
 
 /// <summary>
-/// Three independent, small periodic jobs sharing one timer loop (not a god service - each does exactly
+/// Four independent, small periodic jobs sharing one timer loop (not a god service - each does exactly
 /// one thing, see the private methods below), per plan/05-device-sessions.md and plan/13-history-api.md:
 ///
 /// 1. <see cref="RevalidateLiveConnectionsAsync"/> - the cross-replica half of real revocation
@@ -26,6 +27,9 @@ namespace Services.Sessions.Service;
 ///    of expired encrypted refresh-replay payloads.
 /// 3. <see cref="ISyncRetention"/> (stage 13) - expired sync sessions and one bounded portion of change-
 ///    journal pruning, at its own much slower cadence (<see cref="SyncRetentionInterval"/>).
+/// 4. <see cref="RenewPresenceAsync"/> - renews the presence entry of every connection this replica still
+///    holds, so a replica that dies stops renewing and its connections expire on their own. No DB; a
+///    presence store failure is logged inside <see cref="IPresenceService"/> and never thrown.
 ///
 /// PROPAGATION GUARANTEE, stated precisely: each tick runs the jobs in INDEPENDENT try/catch blocks, each
 /// against its OWN <see cref="AppDbContext"/> scope (not a shared one) - a slow/failing/hung cleanup can
@@ -54,6 +58,7 @@ namespace Services.Sessions.Service;
 public sealed class SessionMaintenanceHostedService(
 	IServiceScopeFactory scopeFactory,
 	ISessionConnectionRegistry registry,
+	IPresenceService presence,
 	TimeProvider timeProvider,
 	ILogger<SessionMaintenanceHostedService> logger) : BackgroundService
 {
@@ -113,6 +118,15 @@ public sealed class SessionMaintenanceHostedService(
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
 			logger.LogError(ex, "SessionMaintenanceHostedService: live-connection revalidation failed this tick; will retry next tick.");
+		}
+
+		try
+		{
+			await RenewPresenceAsync();
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			logger.LogError(ex, "SessionMaintenanceHostedService: presence renewal failed this tick; will retry next tick.");
 		}
 
 		try
@@ -244,6 +258,28 @@ public sealed class SessionMaintenanceHostedService(
 			{
 				_lastVerifiedAtUtc[connection.ConnectionId] = now;
 			}
+		}
+	}
+
+	/// <summary>
+	/// Runs after <see cref="RevalidateLiveConnectionsAsync"/>, so a connection aborted this tick is not
+	/// renewed. A disconnect unregisters before it removes its entry, so a connection missing from the
+	/// registry after the renewal may have been re-added by it; removing it again leaves no ghost.
+	/// </summary>
+	private async Task RenewPresenceAsync()
+	{
+		IReadOnlyCollection<LiveSessionConnection> renewed = registry.Snapshot();
+		if (renewed.Count == 0)
+		{
+			return;
+		}
+
+		await presence.RenewAsync(renewed);
+
+		HashSet<string> stillRegistered = registry.Snapshot().Select(c => c.ConnectionId).ToHashSet();
+		foreach (LiveSessionConnection connection in renewed.Where(c => !stillRegistered.Contains(c.ConnectionId)))
+		{
+			await presence.ConnectionClosedAsync(connection.LegacyUserId, connection.DeviceRegistrationId, connection.ConnectionId);
 		}
 	}
 

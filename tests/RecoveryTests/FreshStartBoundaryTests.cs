@@ -124,8 +124,8 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 
 		// Both contexts of the SAME phone have a live connection; SignalR's user-id fan-out cannot tell
 		// them apart, which is exactly what this boundary exists for.
-		LiveSessionConnection oldConnection = new("conn-old", old.Id, "sess-old", "dev-old", 1, DateTimeOffset.MaxValue, DateTimeOffset.UtcNow, () => { });
-		LiveSessionConnection freshConnection = new("conn-fresh", fresh.Id, "sess-fresh", "dev-fresh", 1, DateTimeOffset.MaxValue, DateTimeOffset.UtcNow, () => { });
+		LiveSessionConnection oldConnection = new("conn-old", old.Id, "sess-old", "dev-old", 1, 1, DateTimeOffset.MaxValue, DateTimeOffset.UtcNow, () => { });
+		LiveSessionConnection freshConnection = new("conn-fresh", fresh.Id, "sess-fresh", "dev-fresh", 1, 1, DateTimeOffset.MaxValue, DateTimeOffset.UtcNow, () => { });
 
 		await using AppDbContext readDb = fixture.CreateContext();
 		IAccountContextBoundary boundary = new AccountContextBoundary(readDb, new StubConnections(oldConnection, freshConnection));

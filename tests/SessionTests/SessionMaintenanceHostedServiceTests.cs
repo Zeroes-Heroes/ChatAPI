@@ -53,6 +53,17 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		}
 	}
 
+	private sealed class CountingReplayPayloadCleanupService : Services.Sessions.Interface.IReplayPayloadCleanupService
+	{
+		public int Invocations;
+
+		public Task<int> PurgeExpiredAsync(AppDbContext db, DateTime now, int batchSize, CancellationToken ct = default)
+		{
+			Invocations++;
+			return Task.FromResult(0);
+		}
+	}
+
 	private sealed class RecordingLogger<T> : ILogger<T>
 	{
 		public readonly List<(LogLevel Level, Exception? Exception)> Entries = [];
@@ -90,7 +101,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 	private LiveSessionConnection Connection(
 		string connectionId, string accountId, string sessionId, string deviceId, long trustVersionAtConnect,
 		DateTimeOffset expiresAtUtc, Action? abort = null) =>
-		new(connectionId, accountId, sessionId, deviceId, trustVersionAtConnect, expiresAtUtc, DateTimeOffset.UtcNow, abort ?? (() => { }));
+		new(connectionId, accountId, sessionId, deviceId, 1, trustVersionAtConnect, expiresAtUtc, DateTimeOffset.UtcNow, abort ?? (() => { }));
 
 	[Fact]
 	public async Task RunOneMaintenanceTickAsync_AbortsAnIdleConnectionWhoseAccessTokenHasExpired_EvenThoughNothingWasRevoked()
@@ -108,7 +119,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		registry.Register(Connection("conn-1", account.Id, session.Id, device.Id, device.TrustVersion, clock.GetUtcNow().AddSeconds(-1), () => aborted++));
 
 		SessionMaintenanceHostedService service = new(
-			new FakeServiceScopeFactory(fixture.CreateContext), registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			new FakeServiceScopeFactory(fixture.CreateContext), registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
 
@@ -138,7 +149,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		registry.Register(Connection("conn-1", account.Id, session.Id, device.Id, trustVersionAtConnect, clock.GetUtcNow().AddHours(1), () => aborted++));
 
 		SessionMaintenanceHostedService service = new(
-			new FakeServiceScopeFactory(fixture.CreateContext), registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			new FakeServiceScopeFactory(fixture.CreateContext), registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
 
@@ -162,7 +173,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		registry.Register(Connection("conn-1", account.Id, session.Id, device.Id, device.TrustVersion, clock.GetUtcNow().AddHours(1), () => aborted++));
 
 		SessionMaintenanceHostedService service = new(
-			new FakeServiceScopeFactory(fixture.CreateContext), registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			new FakeServiceScopeFactory(fixture.CreateContext), registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
 
@@ -184,7 +195,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		registry.Register(Connection("conn-1", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1), () => aborted++));
 
 		SessionMaintenanceHostedService service = new(
-			new FakeServiceScopeFactory(() => poisonedDb), registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			new FakeServiceScopeFactory(() => poisonedDb), registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		// First tick, right after connect: the DB query fails, but the connection's own ConnectedAtUtc is
 		// "now" - comfortably inside the fail-closed bound - so it must be left alone, not aborted merely
@@ -226,7 +237,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 
 		SessionMaintenanceHostedService service = new(
 			new FakeServiceScopeFactory(fixture.CreateContext, () => new ThrowingReplayPayloadCleanupService()),
-			registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		// Must not throw - RunOneMaintenanceTickAsync itself catches and logs the cleanup failure.
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
@@ -261,7 +272,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		NeverCompletingReplayPayloadCleanupService hangingCleanup = new();
 		SessionMaintenanceHostedService service = new(
 			new FakeServiceScopeFactory(fixture.CreateContext, () => hangingCleanup),
-			registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
@@ -307,7 +318,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		registry.Register(Connection("conn-1", account.Id, session.Id, device.Id, device.TrustVersion, clock.GetUtcNow().AddHours(1), () => aborted++));
 
 		SessionMaintenanceHostedService service = new(
-			new FakeServiceScopeFactory(fixture.CreateContext), registry, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+			new FakeServiceScopeFactory(fixture.CreateContext), registry, new FakePresenceService(), clock, NullLogger<SessionMaintenanceHostedService>.Instance);
 
 		System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
@@ -353,7 +364,7 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		RecordingLogger<SessionMaintenanceHostedService> logger = new();
 
 		SessionMaintenanceHostedService service = new(
-			new FakeServiceScopeFactory(fixture.CreateContext, () => cleanup), registry, clock, logger);
+			new FakeServiceScopeFactory(fixture.CreateContext, () => cleanup), registry, new FakePresenceService(), clock, logger);
 
 		// First tick: the cleanup call never completes within the real (not test-configurable)
 		// DbOperationTimeout, so it is abandoned and its Task is kept for a later tick to observe.
@@ -370,5 +381,74 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
 
 		Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is AggregateException agg && agg.InnerException is InvalidOperationException);
+	}
+
+	private async Task<AppDbContext> UnreachableDatabaseAsync()
+	{
+		AppDbContext poisonedDb = fixture.CreateContext();
+		await poisonedDb.DisposeAsync();
+		return poisonedDb;
+	}
+
+	[Fact]
+	public async Task RunOneMaintenanceTickAsync_RenewsPresenceOfRegisteredConnections_ButNotOfOneAbortedThatTick()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-live", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		registry.Register(Connection("conn-expired", "acct-1", "sess-2", "dev-2", 1, clock.GetUtcNow().AddSeconds(-1)));
+		FakePresenceService presence = new();
+
+		SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => new CountingReplayPayloadCleanupService()),
+			registry, presence, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+
+		Assert.Equal(2, presence.Renewals.Count);
+		Assert.All(presence.Renewals, renewed => Assert.Equal(["conn-live"], renewed));
+		Assert.Empty(presence.Closed);
+	}
+
+	[Fact]
+	public async Task RunOneMaintenanceTickAsync_AConnectionUnregisteredDuringRenewal_IsRemovedFromPresenceAgain()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-leaving", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		registry.Register(Connection("conn-staying", "acct-1", "sess-2", "dev-2", 1, clock.GetUtcNow().AddHours(1)));
+		FakePresenceService presence = new() { DuringRenew = () => registry.Unregister("conn-leaving") };
+
+		SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => new CountingReplayPayloadCleanupService()),
+			registry, presence, clock, NullLogger<SessionMaintenanceHostedService>.Instance);
+
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+
+		Assert.Equal(["conn-leaving"], presence.Closed);
+	}
+
+	[Fact]
+	public async Task RunOneMaintenanceTickAsync_APresenceRenewalFailure_StillRunsTheReplayCleanupThatSameTick()
+	{
+		AppDbContext poisonedDb = await UnreachableDatabaseAsync();
+		SessionConnectionRegistry registry = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		registry.Register(Connection("conn-1", "acct-1", "sess-1", "dev-1", 1, clock.GetUtcNow().AddHours(1)));
+		FakePresenceService presence = new() { RenewFailure = new InvalidOperationException("simulated presence failure") };
+		CountingReplayPayloadCleanupService cleanup = new();
+		RecordingLogger<SessionMaintenanceHostedService> logger = new();
+
+		SessionMaintenanceHostedService service = new(
+			new FakeServiceScopeFactory(() => poisonedDb, () => cleanup), registry, presence, clock, logger);
+
+		await service.RunOneMaintenanceTickAsync(CancellationToken.None);
+
+		Assert.Equal(1, cleanup.Invocations);
+		Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is InvalidOperationException { Message: "simulated presence failure" });
+		Assert.Single(registry.Snapshot());
 	}
 }
