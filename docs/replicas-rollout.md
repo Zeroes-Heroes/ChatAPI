@@ -115,7 +115,12 @@ The client reads the `session-control` reason:
   balance by active connections, and use `/health/ready` for readiness. Without sticky sessions every
   client must connect with WebSockets and `skipNegotiation`.
 - The Docker `HEALTHCHECK` is still a TCP probe.
-- Runs with two replicas, a real rolling update, a rebalance and measuring the real distribution are
-  left for block 22.
-- Whether the `DependencyUnavailable` notice reaches local connections while Redis itself is down, with
-  the Redis backplane in place, has not been checked.
+- The real connection distribution behind a balancer has not been measured.
+
+The client repository's `scripts/end-to-end-sync.sh` (its `docs/end-to-end-sync.md`) runs two local
+replicas against the shared PostgreSQL, Redis and RabbitMQ. It checks cross-replica delivery, a
+`SIGKILL` after commit, a rolling stop with `Draining`, a 10/0 to 5/5 rebalance, a single replica, and
+a Redis outage. During the outage `DependencyUnavailable` reaches the connections on both replicas,
+readiness stays 200, and live delivery returns after the restore. Revoke and logout on one replica
+send the notice to the other replica at once; the connection there closes at the next session sweep
+(up to `PollInterval`, 15 s).
