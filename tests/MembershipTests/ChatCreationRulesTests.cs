@@ -26,10 +26,9 @@ namespace MembershipTests;
 /// <see cref="AppDbContext"/> and one transaction), over a real PostgreSQL. Only the two edges a test
 /// process cannot have are substituted: the live socket and, where the audience is asserted, the push task writer.
 ///
-/// What these cases pin down is that the participant set is canonicalised ONCE: the two-friends rule,
+/// What these cases pin down is that the participant set is canonicalised ONCE: the contacts rule,
 /// the duplicate/blocking guard and the chat kind that is then persisted forever must all be decided
-/// over the same set, and every id in it must be a real user before the projection tries to provision
-/// an account context for it.
+/// over the same set, and everyone in it besides the creator must be the creator's accepted contact.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ChatCreationRulesTests(DatabaseFixture fixture)
@@ -90,39 +89,41 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task CreateChat_WithAnUnknownParticipant_IsRefusedAsNotFound_AndWritesNothing()
+	public async Task CreateChat_ForAGroupWithAStranger_IsRefusedExactlyAsWithAnIdNobodyHas_AndWritesNothing()
 	{
 		using Harness harness = CreateHarness();
 		TestMember creator = await harness.Context.CreateMemberAsync(harness.Db);
 		TestMember friend = await harness.Context.CreateMemberAsync(harness.Db);
 		await MembershipTestContext.BefriendAsync(harness.Db, creator.LegacyUserId, friend.LegacyUserId);
+		// The friend's contact is no contact of the creator.
+		TestMember stranger = await harness.Context.CreateMemberAsync(harness.Db);
+		await MembershipTestContext.BefriendAsync(harness.Db, friend.LegacyUserId, stranger.LegacyUserId);
 		int unknown = await harness.Db.Users.MaxAsync(u => u.Id) + 1000;
 
-		CreateChatRequest request = new()
-		{
-			UserIds = [creator.LegacyUserId, friend.LegacyUserId, unknown],
-			ChatName = "Trip",
-		};
+		Task<Result> CreateWithAsync(int third) => harness.Chats.CreateChat(
+			new CreateChatRequest { UserIds = [creator.LegacyUserId, friend.LegacyUserId, third], ChatName = "Trip" },
+			creator.LegacyUserId, creator.Principal);
 
-		Result result = await harness.Chats.CreateChat(request, creator.LegacyUserId, creator.Principal);
+		Result forStranger = await CreateWithAsync(stranger.LegacyUserId);
+		Result forUnknown = await CreateWithAsync(unknown);
 
-		// The projection provisions one account context per participant: an id with no Users row would
-		// otherwise fail that insert's foreign key in the middle of the creation transaction, leaving the
-		// whole request as an unhandled failure instead of this refusal. Same answer AddMembersAsync gives.
-		Assert.False(result.IsSuccess);
-		Assert.Equal(StatusCodes.Status404NotFound, result.StatusCode);
+		Assert.False(forStranger.IsSuccess);
+		Assert.Equal(StatusCodes.Status400BadRequest, forStranger.StatusCode);
+		Assert.Equal((forStranger.StatusCode, forStranger.Error), (forUnknown.StatusCode, forUnknown.Error));
 		Assert.Equal(0, await harness.Db.Chats.CountAsync(c => c.Users.Any(u => u.Id == creator.LegacyUserId)));
 		Assert.False(await harness.Db.SyncAccounts.AnyAsync(a => a.LegacyUserId == unknown));
 		Assert.Empty(harness.Context.Hub.Sent);
 	}
 
 	[Fact]
-	public async Task CreateChat_ForThreeRealParticipants_IsAGroup_AndNeedsNoFriendship()
+	public async Task CreateChat_ForTwoContactsOfTheCreator_IsAGroup_WhereTheyMayBeStrangersToEachOther()
 	{
 		using Harness harness = CreateHarness();
 		TestMember creator = await harness.Context.CreateMemberAsync(harness.Db);
 		TestMember second = await harness.Context.CreateMemberAsync(harness.Db);
 		TestMember third = await harness.Context.CreateMemberAsync(harness.Db);
+		await MembershipTestContext.BefriendAsync(harness.Db, creator.LegacyUserId, second.LegacyUserId);
+		await MembershipTestContext.BefriendAsync(harness.Db, third.LegacyUserId, creator.LegacyUserId);
 
 		CreateChatRequest request = new()
 		{
@@ -177,6 +178,8 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 		TestMember creator = await harness.Context.CreateMemberAsync(setup);
 		TestMember second = await harness.Context.CreateMemberAsync(setup);
 		TestMember third = await harness.Context.CreateMemberAsync(setup);
+		await MembershipTestContext.BefriendAsync(setup, creator.LegacyUserId, second.LegacyUserId);
+		await MembershipTestContext.BefriendAsync(setup, creator.LegacyUserId, third.LegacyUserId);
 
 		CreateChatRequest request = new() { UserIds = [creator.LegacyUserId, second.LegacyUserId, third.LegacyUserId], ChatName = "Trip" };
 		await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Chats.CreateChat(request, creator.LegacyUserId, creator.Principal));

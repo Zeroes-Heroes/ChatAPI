@@ -194,9 +194,9 @@ public sealed partial class MessageStatusService
 			return Answer(ReceiptDisposition.NotApplicable, null);
 		}
 
-		// The NAMED stint's own sequence grants - not the union of this person's windows, and not
-		// ChatAccess.WindowAt, which prefers a still-open window over a frozen one covering the same
-		// instant. After a rejoin with an overlapping period the two stints mean different things about the
+		// The NAMED stint's own sequence grants - not the union of this person's ranges, and not
+		// ChatAccess.RangeAt, which prefers a still-open window over a frozen one covering the same
+		// message. After a rejoin with an overlapping period the two stints mean different things about the
 		// same message, and the device said which one it is reporting under.
 		bool permitted = await db.SyncMembershipHistoryGrants.AsNoTracking().AnyAsync(
 			g => g.MembershipId == membership.Id

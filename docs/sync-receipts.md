@@ -359,7 +359,8 @@ fails verification, decryption or key storage, because a fact about the counter 
 able to read the text.
 
 Full history emits these authorized status changes even if the corresponding encrypted body cannot
-be delivered because its author/protected key is missing or corrupt. The message payload is omitted,
+be delivered because its author/protected key is missing or corrupt (a key that only waits for its master
+secret holds the page instead, docs/history-api.md). The message payload is omitted,
 but its status group still participates in the existing bounded page assembly. Delta resolution already
 delivers status independently; a delta message whose body cannot be delivered carries no delivery-borne
 proof. A cached body may still exist. Later Seen transitions have separate RecipientState journal

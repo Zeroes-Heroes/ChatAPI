@@ -33,7 +33,9 @@ separate directional overlay, projected onto what a client sees by
 кореспонденция" exact: unblocking removes the overlay and the underlying `Accepted` relation applies
 again, with no "previous status" to store and get wrong. **Removing a contact** is the legacy
 `Rejected` status, now writable by *either* party; "Премахнат контакт може да бъде добавен повторно"
-is a new request over that row.
+is a new request over that row. Removing is not unblocking: when the row itself is a legacy `Blocked` one,
+the same transaction first records its block in `SyncPersonalBlocks` under the row's blocker, who alone can
+still lift it.
 
 ## Friend requests
 
@@ -55,7 +57,8 @@ does not restore the contact. A block through `request-respond` is `POST /friend
 
 `POST /friends/block|unblock|remove` accept a person the caller has **met**: a `Friendships` row, a block
 row (also a lifted one) or a common chat, including one that either of them has left. Anyone else gets the
-404 of an id that does not exist, so user ids cannot be probed through these endpoints.
+404 of an id that does not exist, so user ids cannot be probed through these endpoints. `POST
+/chat/add-members` applies the same rule to everyone it adds (docs/membership-module.md).
 
 ## The correspondence gate
 

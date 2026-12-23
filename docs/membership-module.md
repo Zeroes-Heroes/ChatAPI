@@ -11,7 +11,7 @@ into the entrypoints that exist today: `POST /chat/create-chat`, the new `POST /
 > See `docs/history-archives.md`.
 >
 > Stage 10 adds `DescribeParticipantsAsync` (every account that holds or held a stint, with its own
-> windows - the denominator of a message's group proportions) and routes the add's Seen marking through
+> rights - the denominator of a message's group proportions) and routes the add's Seen marking through
 > `Services/Statuses`. The reconnect sweep that marked messages `Received` is gone: a device proves its
 > own delivery now. See `docs/recipient-status.md`.
 
@@ -23,12 +23,17 @@ ChatId across every composition change - including down to one or zero active pa
 `SyncChats.Kind` is decided once, at creation, from the participant count (exactly two = `Direct`,
 more = `Group`) and never recomputed: a group reduced to two participants is still a group, a personal
 chat never becomes one. The count is taken over the **canonical** participant set - `ChatService.
-CreateChat` distincts the requested ids once and uses that one array for the two-friends rule, the
-creation guard, the projection and the push audience - so a request cannot pad its list with a repeated
-id to be treated as a group by the friendship rule and as a personal chat by everything else. Every id
-in that set must also be a real `Users` row: an unknown one is refused with 404 *"Unknown participant."*
-(the same answer `AddMembersAsync` gives), because the projection provisions one account context per
-participant and would otherwise break that insert's foreign key mid-transaction. `GET /chat/get-chats` now returns that kind (`isGroup`) and whether the caller
+CreateChat` distincts the requested ids once and uses that one array for the contacts rule, the
+creation guard, the projection and the push audience.
+
+**Who may be put in a chat.** Everyone in a new chat besides its creator must be the creator's `Accepted`
+contact, in a personal chat and in a group alike; the others may be strangers to each other. A stranger
+and an id nobody has get the same 400 *"Chats can only be created with friends."* `AddMembersAsync` accepts
+a person the acting participant has **met** (docs/contacts-privacy.md), which includes every former member
+of the chat; for a stranger and for an id nobody has the answer is the same 404 *"Unknown participant."*,
+given before any check that says something about the target.
+
+`GET /chat/get-chats` now returns that kind (`isGroup`) and whether the caller
 holds the chat only as a read-only archive (`isArchived`), so no client has to guess from the
 participant list.
 
@@ -49,22 +54,29 @@ and "what does this context's membership permit":
   group with zero active members has.
 - `None` - no stint ever, or a chat belonging to a superseded account context.
 
-`ChatAccess.Windows` is the **union** of each stint's permitted window, which is how a rejoin is
-represented: the old frozen archive plus the newly shared period, with the gap in between covered by no
-window at all. `PermitsMessageAt` is the per-message gate the reconnect sweep and `chat-entered` use, so
-a participant added later never reaches back before its own window and a removed one never reaches past
-its removal.
+The permitted history is the **union** of what each stint permits, which is how a rejoin is represented:
+the old frozen archive plus the newly shared period, with the gap in between covered by nothing. It is
+stated twice, once per message space, and each message is asked about only in its own:
 
-Windows are expressed in **time**, not in MessageSequence, because the only messages that exist today
-live in the legacy `Messages` table, whose rows carry `CreatedAt` and nothing else
-(`SyncMemberships.LegacyHistoryFromUtc` is the lower bound, `EndedAtUtc` the upper one). The
-sequence-space ranges are written in parallel on `SyncMembershipHistoryGrants` by the same transaction,
-which is what stage 08/13 will read once messages are sequence-numbered.
+| Messages | Permitted by | Gate |
+| --- | --- | --- |
+| v1 (`SyncMessages`) | `ChatAccess.Ranges`: the `SyncMembershipHistoryGrants` of the stints, in MessageSequence | `PermitsSequence` / `RangeAt` |
+| legacy (`Messages`, which carry `CreatedAt` and nothing else) | `ChatAccess.Windows`: `LegacyHistoryFromUtc`..`EndedAtUtc` plus the shared windows, in time | `PermitsMessageAt` / `WindowAt` |
+
+A v1 message is never ordered against a membership change by time: replicas have their own clocks, and two
+changes can carry the same time. Acceptance, addition, removal and departure all take their positions under
+the chat's counter row, so a message accepted after a removal lies beyond the removed member's range
+whatever either was stamped with. Live delivery, push, unread, recipient sets, shared history and the freeze
+all ask `PermitsSequence`/`RangeAt`. A superseded context (fresh start) has no position of its own end, so
+its ranges are cut at the last message accepted by that moment; that answer only counts recipients.
+
+Every write that orders a legacy message or a membership change by time reads the clock after taking the
+chat's counter row, so waiting for a competing write cannot leave the later one with the earlier time.
 
 **Message keys**: the same answer is the gate a key grant must pass. Stage 07 has no key-delivery path
 at all (`IMessageKeyProvisioningService.UnwrapForAuthorizedDelivery` still has no production caller), so
 this stage deliberately stubs nothing: stages 11-13 must call `GetForAccountAsync`/`GetAsync` and check
-`PermitsMessageAt` before unwrapping a key. That is a recorded obligation, not a protection this stage
+`PermitsSequence` before unwrapping a key. That is a recorded obligation, not a protection this stage
 claims to provide.
 
 ## Why a removed participant keeps its legacy row
@@ -82,6 +94,7 @@ rights list any more - which is exactly why every surface now goes through the a
 | push | legacy participants | the participants whose open stint covers the message, decided when the push task is due (docs/push.md) |
 | reconnect sweep | every undelivered message | only messages this membership's windows permit |
 | `chat-entered` | marks everything Seen | a frozen archive marks nothing and registers no presence |
+| `message-status-update-received` | every status row of any chat | the status updates of the caller's own messages, and only with an active stint |
 
 ## Locks and serialization
 

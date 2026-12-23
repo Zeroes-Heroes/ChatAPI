@@ -210,6 +210,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		await MembershipTestContext.BefriendAsync(db, blocked.LegacyUserId, blocker.LegacyUserId);
 
 		await context.PersonalRelations(db).BlockAsync(blocker.Principal, blocked.LegacyUserId);
+		await MembershipTestContext.BefriendAsync(db, other.LegacyUserId, blocker.LegacyUserId);
 
 		ChatEntity group = await MembershipTestContext.CreateLegacyChatAsync(db, "Trip", blocked.LegacyUserId, other.LegacyUserId, third.LegacyUserId);
 		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
@@ -246,6 +247,36 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		// ...and lifting it clears the legacy status too, or the block would survive its own removal.
 		await context.PersonalRelations(db).UnblockAsync(blocker.Principal, blocked.LegacyUserId);
 		Assert.False((await MembershipTestContext.Relations(db).BlocksBetweenAsync(blocked.LegacyUserId, blocker.LegacyUserId)).AnyBlock);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task RemovingTheContact_BehindALegacyBlockedRow_DoesNotLiftTheBlock(bool blockedPartyRemoves)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember blocker = await context.CreateMemberAsync(db);
+		TestMember blocked = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BlockAsync(db, blocker.LegacyUserId, blocked.LegacyUserId);
+
+		(TestMember remover, TestMember other) = blockedPartyRemoves ? (blocked, blocker) : (blocker, blocked);
+		Assert.True((await context.PersonalRelations(db).RemoveContactAsync(remover.Principal, other.LegacyUserId)).IsSuccess);
+
+		PersonalBlockPair pair = await MembershipTestContext.Relations(db).BlocksBetweenAsync(blocked.LegacyUserId, blocker.LegacyUserId);
+		Assert.True(pair.SubjectBlockedViewer);
+		Assert.False(pair.ViewerBlockedSubject);
+		string phone = (await db.Users.AsNoTracking().SingleAsync(u => u.Id == blocker.LegacyUserId)).Phone;
+		Assert.Equal((int)System.Net.HttpStatusCode.Forbidden,
+			(await context.Friendships(db).AddFriend(blocked.LegacyUserId, phone, blocked.Principal)).StatusCode);
+
+		// Only the blocker lifts it, and what is left is a removed contact.
+		await context.PersonalRelations(db).UnblockAsync(blocked.Principal, blocker.LegacyUserId);
+		Assert.True((await MembershipTestContext.Relations(db).BlocksBetweenAsync(blocked.LegacyUserId, blocker.LegacyUserId)).AnyBlock);
+		await context.PersonalRelations(db).UnblockAsync(blocker.Principal, blocked.LegacyUserId);
+		Assert.False((await MembershipTestContext.Relations(db).BlocksBetweenAsync(blocked.LegacyUserId, blocker.LegacyUserId)).AnyBlock);
+		Assert.Equal(FriendshipStatus.Rejected, (await db.Friendships.AsNoTracking()
+			.SingleAsync(f => f.SenderUserId == blocked.LegacyUserId && f.TargetUserId == blocker.LegacyUserId)).Status);
 	}
 
 	[Fact]

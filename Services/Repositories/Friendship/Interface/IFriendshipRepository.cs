@@ -17,5 +17,6 @@ public interface IFriendshipRepository : IBaseRepository
 	/// answer about the row rather than about what the caller is shown.
 	/// </summary>
 	Task<IReadOnlyList<FriendshipRelationRow>> GetUserRelations(int userId);
-	Task<bool> AreUsersFriends(int[] userIds);
+	/// <summary>Whether every one of these other users is an accepted contact of <paramref name="userId"/>.</summary>
+	Task<bool> AreAllFriendsOf(int userId, IReadOnlyCollection<int> otherUserIds);
 }

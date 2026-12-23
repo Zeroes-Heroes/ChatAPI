@@ -10,7 +10,7 @@ verification key to every device that may have it.
 | Module | Owns |
 | --- | --- |
 | `Services/Delivery` | the whole post-commit path: the outbox queue, the broker, and building/publishing the live event |
-| `Services/Membership` | who may receive it (`DescribeParticipantsAsync` + `ChatAccess.PermitsMessageAt`) - unchanged |
+| `Services/Membership` | who may receive it (`DescribeParticipantsAsync` + `ChatAccess.RangeAt`) |
 | `Services/Keys` | unwrapping the protected content key for one authorized delivery (first production caller of `UnwrapForAuthorizedDelivery`) |
 | `Services/Authorship` | the `AuthorVerificationKey` that travels with every delivery |
 | `BaseHub` | the addressing seam only: a connection joins its own device group on connect |
@@ -65,10 +65,10 @@ releasing the same row concurrently cannot overwrite each other's count.
 Before any key material is materialized, for every participant account of the chat:
 
 1. the account's context is current (a superseded fresh-start context is not a participant at all);
-2. `ChatAccess.PermitsMessageAt(message.CreatedAtUtc)` - the applicable **historical** rights, so a
-   member added later never reaches back before its own window and a removed member keeps exactly its
-   archive;
-3. the stint that covers the message instant supplies the delivered `MembershipScope`
+2. `ChatAccess.PermitsSequence(message.MessageSequence)` - the applicable **historical** rights by the
+   message's position in the chat, not by its time, so a member added later never reaches back before its
+   own range and a removed member keeps exactly its archive;
+3. the stint whose range covers the message (`RangeAt`) supplies the delivered `MembershipScope`
    (`membershipId` + `rightsVersion`);
 4. only device registrations whose trust is `Trusted` **right now** are addressed.
 

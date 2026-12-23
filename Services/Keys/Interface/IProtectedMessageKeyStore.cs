@@ -26,4 +26,11 @@ public interface IProtectedMessageKeyStore
 	/// </summary>
 	Task<IReadOnlyDictionary<string, SyncMessageKeyEntity>> FindManyAsync(
 		AppDbContext db, IReadOnlyCollection<string> messageIds, CancellationToken cancellationToken = default);
+
+	/// <summary>
+	/// Whether the master key version of <paramref name="row"/> is one this server has written with: a
+	/// well-formed id that at least one other key row carries too. A version found on this row alone is
+	/// taken for damage of the row.
+	/// </summary>
+	Task<bool> IsKnownVersionAsync(AppDbContext db, SyncMessageKeyEntity row, CancellationToken cancellationToken = default);
 }

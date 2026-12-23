@@ -6,6 +6,7 @@ using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Services.Keys;
 using Services.Membership.Interface;
 using Services.Membership.Models;
 using Services.Sync.Contracts;
@@ -225,7 +226,13 @@ public sealed class SyncPageService(
 		{
 			// A retried cursor answers the page it already answered: the same range, the same
 			// continuation, the same terminal flag.
-			IReadOnlyList<PageGroup> replayGroups = await load(context, cursor.FromSequence, issued, SyncProtocol.MaxPageItems, ct);
+			IReadOnlyList<PageGroup>? replayGroups = await LoadAsync(
+				load, context, cursor.FromSequence, issued, SyncProtocol.MaxPageItems, ct);
+			if (replayGroups is null)
+			{
+				return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
+			}
+
 			List<SyncChange> replayChanges = [.. replayGroups.SelectMany(g => g.Changes)];
 			if (cursor.IsTerminal)
 			{
@@ -235,7 +242,12 @@ public sealed class SyncPageService(
 			return SyncResult<SyncPage>.Ok(Page(context, replayChanges, issued, cursor.IsTerminal, cursor.NextCursorId));
 		}
 
-		IReadOnlyList<PageGroup> groups = await load(context, cursor.FromSequence, cursor.UpperBoundSequence, limit, ct);
+		IReadOnlyList<PageGroup>? groups = await LoadAsync(
+			load, context, cursor.FromSequence, cursor.UpperBoundSequence, limit, ct);
+		if (groups is null)
+		{
+			return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
+		}
 
 		List<PageGroup> fitted = [];
 		int items = 0;
@@ -299,6 +311,26 @@ public sealed class SyncPageService(
 		await db.SaveChangesAsync(ct);
 
 		return SyncResult<SyncPage>.Ok(Page(context, changes, through, complete, nextToken));
+	}
+
+	/// <summary>
+	/// The groups of one range, or null while a permitted message's key is waiting for its master secret.
+	/// The page is then refused without moving its cursor, so a retry of the same request enumerates the
+	/// range again and the scope cannot become DataReady without the message.
+	/// </summary>
+	private async Task<IReadOnlyList<PageGroup>?> LoadAsync(
+		Func<PageContext, long, long, int, CancellationToken, Task<IReadOnlyList<PageGroup>>> load,
+		PageContext context, long from, long through, int limit, CancellationToken ct)
+	{
+		try
+		{
+			return await load(context, from, through, limit, ct);
+		}
+		catch (MasterSecretUnavailableException ex)
+		{
+			logger.LogWarning(ex, "Sync page for session {SyncSessionId} is refused until a message key can be opened.", context.Session!.Id);
+			return null;
+		}
 	}
 
 	private bool Oversized(PageContext context, List<SyncChange> changes, long through, bool complete) =>
@@ -470,7 +502,7 @@ public sealed class SyncPageService(
 		IReadOnlyList<SyncProjection.MessageGroup> described = await projection.DescribeMessagesAsync(
 			scope, messages, context.Caller!, includeStatuses: true, ct);
 
-		// A message whose key or author key is unusable is left out of its own group but still advances
+		// A message whose key record is damaged or whose author key is unusable is left out of its own group but still advances
 		// the enumeration, so one broken record cannot block the rest of the permitted set.
 		Dictionary<long, SyncProjection.MessageGroup> bySequence = described.ToDictionary(g => g.MessageSequence);
 

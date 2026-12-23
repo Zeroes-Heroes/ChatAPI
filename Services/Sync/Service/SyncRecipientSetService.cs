@@ -69,14 +69,14 @@ public sealed class SyncRecipientSetService(AppDbContext db, IChatAccessAuthorit
 		}
 
 		// Live delivery picks the author's scope for this message by the same rule.
-		LegacyHistoryWindow? window = access.WindowAt(message.CreatedAtUtc);
-		if (!string.Equals(window?.MembershipId, stint.Id, StringComparison.Ordinal))
+		MessageSequenceRange? range = access.RangeAt(message.MessageSequence);
+		if (!string.Equals(range?.MembershipId, stint.Id, StringComparison.Ordinal))
 		{
 			return SyncResult<MessageRecipientSet>.Fail(SyncErrorCode.InvalidRequest);
 		}
 
 		SyncScopeContext context = new(
-			stint.ChatId, stint.Id, stint.RightsVersion, message.ChangeSequence, window!.IsFrozen, stint.Id);
+			stint.ChatId, stint.Id, stint.RightsVersion, message.ChangeSequence, range!.IsFrozen, stint.Id);
 		IReadOnlyDictionary<string, IReadOnlyList<string>> sets = await projection.RecipientSetsAsync(context, [message], ct);
 
 		MessageRecipientSet answer = new(message.Id, sets.GetValueOrDefault(message.Id) ?? []);

@@ -333,9 +333,9 @@ public sealed class LiveDeliveryService(
 	// ---------------------------------------------------------------- shared addressing
 
 	/// <summary>
-	/// Everyone whose own rights permit a message created at this instant, each with the stint those
-	/// rights are expressed in. The SAME shared check every other surface asks: a member added later never
-	/// reaches back before its own window, a removed member keeps exactly its archive, and a superseded
+	/// Everyone whose own rights permit this exact message, each with the stint those rights are expressed
+	/// in. The SAME shared check every other surface asks: a member added later never reaches back before
+	/// its own range, a removed member keeps exactly its archive, and a superseded
 	/// account context is not a participant at all.
 	/// </summary>
 	/// <param name="includeFrozen">
@@ -347,7 +347,7 @@ public sealed class LiveDeliveryService(
 	{
 		IReadOnlyList<ChatParticipantAccess> participants = await authority.DescribeParticipantsAsync(legacyChatId, ct);
 		List<ChatParticipantAccess> authorized = [.. participants.Where(p =>
-			p.AccountContextId is not null && p.Access.PermitsMessageAt(message.CreatedAtUtc))];
+			p.AccountContextId is not null && p.Access.PermitsSequence(message.MessageSequence))];
 		if (authorized.Count == 0)
 		{
 			return [];
@@ -367,25 +367,25 @@ public sealed class LiveDeliveryService(
 			string accountId = participant.AccountContextId!;
 			// WHICH stint covers this message is what the recipient's own rights are expressed in - a
 			// rejoined member reads an old message through its FROZEN archive stint unless its new period
-			// covers the same instant, in which case the still-open one wins (ChatAccess.WindowAt).
-			LegacyHistoryWindow? window = participant.Access.WindowAt(message.CreatedAtUtc);
-			if (window?.MembershipId is not string membershipId
+			// covers the same message, in which case the still-open one wins (ChatAccess.RangeAt).
+			MessageSequenceRange? range = participant.Access.RangeAt(message.MessageSequence);
+			if (range?.MembershipId is not string membershipId
 				|| !rightsVersions.TryGetValue(membershipId, out long rightsVersion))
 			{
 				// A v1 message only exists in a projected chat with a real stint, so this is a broken record
 				// for ONE recipient: skipped with diagnostics, never delivered without a scope.
 				logger.LogWarning(
-					"Live delivery of message {MessageId} skipped account {AccountContextId}: no membership stint covers the message instant.",
+					"Live delivery of message {MessageId} skipped account {AccountContextId}: no membership stint covers the message.",
 					message.Id, accountId);
 				continue;
 			}
 
-			if (window.IsFrozen && !includeFrozen)
+			if (range.IsFrozen && !includeFrozen)
 			{
 				continue;
 			}
 
-			audience.Add(new Audience(accountId, ScopeOf(message.ChatId, membershipId, rightsVersion, position, window.IsFrozen)));
+			audience.Add(new Audience(accountId, ScopeOf(message.ChatId, membershipId, rightsVersion, position, range.IsFrozen)));
 		}
 
 		return audience;

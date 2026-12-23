@@ -19,12 +19,9 @@ public enum ChatAccessState
 /// projected from a pre-stage-07 legacy chat) and a null <paramref name="ThroughUtc"/> means "and
 /// everything that is still to come" (an active stint).
 ///
-/// This is the legacy-message-stream counterpart of the wire contract's HistoryRange, which is
-/// expressed in MessageSequence space. Real messages still live in the legacy <c>Messages</c> table
-/// (sequence-numbered SyncMessages start in stage 11), and those rows only carry
-/// <c>CreatedAt</c> - so the authorization boundary that can actually be evaluated today is a time
-/// window. The sequence ranges are persisted in parallel on
-/// <see cref="Database.Entities.Sync.SyncMembershipHistoryGrantEntity"/> by the same writes.
+/// It answers only for the legacy <c>Messages</c> table, whose rows carry nothing but <c>CreatedAt</c>.
+/// A v1 message has a position in the chat's own order and is answered by
+/// <see cref="MessageSequenceRange"/> instead.
 /// </summary>
 /// <param name="MembershipId">
 /// Stage 08: the stint this window belongs to - the identity an archive's frozen metadata/status
@@ -55,6 +52,21 @@ public sealed record LegacyHistoryWindow(DateTime? FromUtc, DateTime? ThroughUtc
 }
 
 /// <summary>
+/// One permitted range of v1 messages, read from
+/// <see cref="Database.Entities.Sync.SyncMembershipHistoryGrantEntity"/>. Acceptance and every membership
+/// change take their positions under the same chat lock, so a range orders a message against a removal
+/// even when the two were stamped by different clocks.
+/// </summary>
+/// <param name="Through">Null means "and everything that is still to come".</param>
+/// <param name="MembershipId">Null only for the unprojected-legacy-chat fallback.</param>
+/// <param name="IsFrozen">Whether the owning stint has ended, as on <see cref="LegacyHistoryWindow"/>.</param>
+public sealed record MessageSequenceRange(long From, long? Through, string? MembershipId = null, bool IsFrozen = false)
+{
+	public bool Contains(long messageSequence) =>
+		messageSequence >= From && (Through is null || messageSequence <= Through);
+}
+
+/// <summary>
 /// The answer of <see cref="Interface.IChatAccessAuthority"/> - the one shared access check behind
 /// HTTP, socket and deferred (push / reconnect sweep) delivery, per plan/07-membership.md: "Общите
 /// проверки определят достъпа до съобщения и ключове за HTTP, socket и отложена доставка."
@@ -64,6 +76,10 @@ public sealed record LegacyHistoryWindow(DateTime? FromUtc, DateTime? ThroughUtc
 /// between simply not covered by any window. It is empty exactly when
 /// <paramref name="State"/> is <see cref="ChatAccessState.None"/>.
 /// </summary>
+/// <param name="Ranges">
+/// The same union for v1 messages. Unlike <paramref name="Windows"/> it can be empty for a stint that
+/// ended before any message was accepted under it.
+/// </param>
 /// <param name="PersonalCorrespondenceSuspended">
 /// Stage 09: this is a PERSONAL chat whose two people may not create new correspondence right now -
 /// either side blocked the other, or they are no longer contacts ("Блокиране или премахване на контакт
@@ -73,12 +89,14 @@ public sealed record LegacyHistoryWindow(DateTime? FromUtc, DateTime? ThroughUtc
 /// блокиране запазва активното участие и кореспонденцията в общи групи".
 /// </param>
 public sealed record ChatAccess(
-	ChatAccessState State, IReadOnlyList<LegacyHistoryWindow> Windows, bool PersonalCorrespondenceSuspended = false)
+	ChatAccessState State, IReadOnlyList<LegacyHistoryWindow> Windows, IReadOnlyList<MessageSequenceRange> Ranges,
+	bool PersonalCorrespondenceSuspended = false)
 {
-	public static readonly ChatAccess Denied = new(ChatAccessState.None, []);
+	public static readonly ChatAccess Denied = new(ChatAccessState.None, [], []);
 
 	/// <summary>An unprojected legacy chat the caller is a member of: everything, as before stage 07.</summary>
-	public static readonly ChatAccess UnboundedActive = new(ChatAccessState.Active, [new LegacyHistoryWindow(null, null)]);
+	public static readonly ChatAccess UnboundedActive = new(
+		ChatAccessState.Active, [new LegacyHistoryWindow(null, null)], [new MessageSequenceRange(1, null)]);
 
 	/// <summary>
 	/// An ACTIVE stint: may act in this chat at all - mark Seen, register presence, be acknowledged.
@@ -98,8 +116,9 @@ public sealed record ChatAccess(
 	public bool CanRead => State != ChatAccessState.None;
 
 	/// <summary>
-	/// The per-message gate: whether this caller may receive/acknowledge the message created at
-	/// <paramref name="createdAtUtc"/>, and - once stage 11-13 hand out key grants - its message key.
+	/// The per-message gate for a LEGACY message: whether this caller may receive/acknowledge the one
+	/// created at <paramref name="createdAtUtc"/>. A v1 message is asked about by
+	/// <see cref="PermitsSequence"/>.
 	/// A member added later never reaches back before their own window, and a removed member never
 	/// reaches past the moment of their removal.
 	/// </summary>
@@ -128,6 +147,29 @@ public sealed record ChatAccess(
 				|| (best.IsFrozen == window.IsFrozen && (window.FromUtc ?? DateTime.MinValue) > (best.FromUtc ?? DateTime.MinValue)))
 			{
 				best = window;
+			}
+		}
+
+		return best;
+	}
+
+	/// <summary>The per-message gate for a v1 message and its key.</summary>
+	public bool PermitsSequence(long messageSequence) => RangeAt(messageSequence) is not null;
+
+	/// <summary>
+	/// <see cref="WindowAt"/> for a v1 message: a still-open stint's range wins over a frozen one, then the
+	/// latest-starting, then the most recent stint - <see cref="Ranges"/> lists stints oldest first.
+	/// </summary>
+	public MessageSequenceRange? RangeAt(long messageSequence)
+	{
+		MessageSequenceRange? best = null;
+		foreach (MessageSequenceRange range in Ranges.Where(r => r.Contains(messageSequence)))
+		{
+			if (best is null
+				|| (best.IsFrozen && !range.IsFrozen)
+				|| (best.IsFrozen == range.IsFrozen && range.From >= best.From))
+			{
+				best = range;
 			}
 		}
 

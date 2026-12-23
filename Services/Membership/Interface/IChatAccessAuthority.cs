@@ -34,7 +34,7 @@ namespace Services.Membership.Interface;
 /// Message keys: the same answer gates a message key grant. Stage 07 has no key-delivery path yet
 /// (<see cref="Services.Keys.Interface.IMessageKeyProvisioningService.UnwrapForAuthorizedDelivery"/> has
 /// no production caller), so stages 11-13 must call <see cref="GetForAccountAsync"/> (or
-/// <see cref="GetAsync"/>) and check <see cref="ChatAccess.PermitsMessageAt"/> before unwrapping a key
+/// <see cref="GetAsync"/>) and check <see cref="ChatAccess.PermitsSequence"/> before unwrapping a key
 /// - that is the "и ключове" half of the rule, and it is deliberately not stubbed here.
 /// </summary>
 public interface IChatAccessAuthority
@@ -91,7 +91,7 @@ public interface IChatAccessAuthority
 
 	/// <summary>
 	/// The counterpart of <see cref="DescribeParticipantsAsync"/> for the superseded contexts (plan/06 fresh
-	/// start) that hold a stint in this chat: each with its windows closed, as an archive, at the moment the
+	/// start) that hold a stint in this chat: each with its rights closed, as an archive, at the moment the
 	/// context ended. Only the recipient count of old messages asks for it (<see cref="MessageRecipients"/>);
 	/// it grants nobody anything.
 	/// </summary>

@@ -77,7 +77,9 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   workflow) owns the `AppDbContext`/transaction and adds the message, this row, the operation result
   and everything else to it together, then calls `SaveChangesAsync()`/commits once. Existing as its own
   interface (rather than callers touching `db.SyncMessageKeys` directly) is what lets a future stage
-  swap the storage backend without touching protection logic.
+  swap the storage backend without touching protection logic. `IsKnownVersionAsync` tells a record whose
+  master secret is only missing right now from one with a damaged version (`docs/history-api.md`, "Keys
+  that cannot be opened").
 - **`IMessageKeyProvisioningService`** - the only entry point that combines the two: `ProtectForStorage`
   builds (but does not store) a `SyncMessageKeyEntity`; `UnwrapForAuthorizedDelivery` and `Rewrap`
   require the caller to assert the exact `(messageId, chatId)` it has already authorized

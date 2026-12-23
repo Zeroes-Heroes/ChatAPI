@@ -987,19 +987,38 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		if (user == null)
 			return;
 
-		int senderId = user.Id();
-		DateTime now = DateTime.UtcNow;
+		int authorId = user.Id();
+		int chatId = messageStatusUpdateConfirmation.ChatId;
 
-		MessageStatusEntity[] messageStatusEntities =
-			await dbContext.MessagesStatus.Where(ms => ms.Message.ChatId == messageStatusUpdateConfirmation.ChatId && !ms.StatusUpdateDeliveryConfirmed && ms.Status == messageStatusUpdateConfirmation.Status).ToArrayAsync();
-
-
-		foreach (MessageStatusEntity messageStatusEntity in messageStatusEntities)
+		if (await serviceProvider.GetRequiredService<IAccountContextBoundary>()
+			.IsLegacyChatExcludedAsync(user, chatId, Context.ConnectionAborted))
 		{
-			messageStatusEntity.StatusUpdateDeliveryConfirmed = true;
+			return;
 		}
 
-		dbContext.UpdateRange(messageStatusEntities);
-		await dbContext.SaveChangesAsync();
+		IChatAccessAuthority accessAuthority = serviceProvider.GetRequiredService<IChatAccessAuthority>();
+		ISessionTrustChecker trustChecker = serviceProvider.GetRequiredService<ISessionTrustChecker>();
+
+		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, user, async () =>
+		{
+			ChatAccess access = await accessAuthority.LockChatAndAuthorizeAsync(user, chatId, Context.ConnectionAborted);
+			if (!access.CanSend)
+			{
+				return;
+			}
+
+			// A status update is announced to the message's author alone, so only the author can confirm it.
+			await dbContext.MessagesStatus
+				.Where(ms => ms.Message.ChatId == chatId
+					&& ms.Message.SenderId == authorId
+					&& ms.Status == messageStatusUpdateConfirmation.Status
+					&& !ms.StatusUpdateDeliveryConfirmed)
+				.ExecuteUpdateAsync(set => set.SetProperty(ms => ms.StatusUpdateDeliveryConfirmed, true), Context.ConnectionAborted);
+		}, Context.ConnectionAborted);
+
+		if (!trust.IsTrusted)
+		{
+			Context.Abort();
+		}
 	}
 }

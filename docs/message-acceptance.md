@@ -61,7 +61,8 @@ TrustedMutation (account -> device -> session)
 
 1. **Rights serialize with acceptance.** The chat counter row is the row every membership mutation
    allocates from, so a removal/leave/block either commits before this send (which is then refused) or
-   waits behind it.
+   waits behind it. The message's `CreatedAtUtc` is read after that lock; its order against a rights
+   change is its `MessageSequence`, not that time.
 2. **Sequences are allocated under that lock and held to commit** (`SyncSequenceAllocator`), so no
    reader can observe position N+1 while N is in flight.
 3. **The operation-identity advisory lock** serializes two attempts at the same identity even when

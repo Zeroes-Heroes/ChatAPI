@@ -30,7 +30,7 @@ public sealed class FileMasterSecretProvider : IMasterSecretProvider
 		{
 			throw new MasterSecretUnavailableException("Master secret current version is not configured.");
 		}
-		if (!IsValidVersion(value.CurrentVersion))
+		if (!MasterKeyVersion.IsWellFormed(value.CurrentVersion))
 		{
 			throw new MasterSecretUnavailableException("Master secret current version is not a valid version id.");
 		}
@@ -56,7 +56,7 @@ public sealed class FileMasterSecretProvider : IMasterSecretProvider
 	/// </summary>
 	public byte[] GetKey(string version)
 	{
-		if (!IsValidVersion(version))
+		if (!MasterKeyVersion.IsWellFormed(version))
 		{
 			throw new MasterSecretUnavailableException("Master key version is not a valid version id.");
 		}
@@ -89,23 +89,5 @@ public sealed class FileMasterSecretProvider : IMasterSecretProvider
 			throw new MasterSecretUnavailableException($"Master secret version '{version}' must be exactly {RequiredKeyLength} bytes.");
 		}
 		return bytes;
-	}
-
-	/// <summary>Restricted to a filename-safe id so a version string can never path-traverse out of <see cref="_directoryPath"/>.</summary>
-	private static bool IsValidVersion(string version)
-	{
-		if (version.Length is 0 or > 32)
-		{
-			return false;
-		}
-		foreach (char c in version)
-		{
-			bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_';
-			if (!ok)
-			{
-				return false;
-			}
-		}
-		return true;
 	}
 }

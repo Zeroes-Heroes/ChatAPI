@@ -187,7 +187,6 @@ public sealed class MessageAcceptanceService(
 	{
 		string chatId = claimed.ChatId;
 		string digest = verifier.ComputeDigest(request.SignedPackage);
-		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 		OperationResult? answer = null;
 		IReadOnlyList<RecipientStatusMark> ownSendSeen = [];
@@ -212,6 +211,10 @@ public sealed class MessageAcceptanceService(
 			// removal/leave/block either commits before this read (and this send is then refused) or waits
 			// behind this transaction.
 			ChatAccess access = await accessAuthority.LockChatAndAuthorizeAsync(caller, legacyChatId, ct);
+
+			// Read only once the chat is locked, so the wait for a competing change cannot leave this message
+			// with an earlier time than the change it follows.
+			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 			// Taken last, and by nothing else in the codebase, so it can close no cycle: it serializes two
 			// concurrent attempts at the same operation identity even when they name different chats (and

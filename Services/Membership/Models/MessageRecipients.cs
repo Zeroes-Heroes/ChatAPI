@@ -13,7 +13,7 @@ public static class MessageRecipients
 	public sealed record Reporter(string AccountContextId, int LegacyUserId, bool Superseded);
 
 	public static IReadOnlyList<string> Of(
-		DateTime createdAtUtc,
+		long messageSequence,
 		string senderAccountContextId,
 		int? senderLegacyUserId,
 		IReadOnlyList<ChatParticipantAccess> current,
@@ -25,7 +25,7 @@ public static class MessageRecipients
 		Dictionary<string, int> counted = new(StringComparer.Ordinal);
 		foreach (ChatParticipantAccess participant in current.Where(p => p.AccountContextId is not null
 			&& p.LegacyUserId != senderLegacyUserId
-			&& p.Access.PermitsMessageAt(createdAtUtc)))
+			&& p.Access.PermitsSequence(messageSequence)))
 		{
 			counted[participant.AccountContextId!] = participant.LegacyUserId;
 		}
@@ -41,7 +41,7 @@ public static class MessageRecipients
 			.Where(p => p.AccountContextId is not null
 				&& p.LegacyUserId != senderLegacyUserId
 				&& !people.Contains(p.LegacyUserId)
-				&& p.Access.PermitsMessageAt(createdAtUtc))
+				&& p.Access.PermitsSequence(messageSequence))
 			.Select(p => p.AccountContextId!));
 		recipients.UnionWith(reported
 			.Where(r => r.Superseded && !people.Contains(r.LegacyUserId))

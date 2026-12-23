@@ -163,6 +163,7 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		TestMember b = await context.CreateMemberAsync(db);
 		TestMember c = await context.CreateMemberAsync(db);
 		TestMember d = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, d.LegacyUserId);
 		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(db, "Group", a.LegacyUserId, b.LegacyUserId, c.LegacyUserId);
 		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
 		{
@@ -239,6 +240,7 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		}
 
 		await MembershipTestContext.BlockAsync(db, blocker.LegacyUserId, blocked.LegacyUserId);
+		await MembershipTestContext.BefriendAsync(db, other.LegacyUserId, blocker.LegacyUserId);
 
 		Result<ChatMembershipChange> refused = await context.Membership(db).AddMembersAsync(blocked.Principal, chat.Id, [blocker.LegacyUserId]);
 		Assert.False(refused.IsSuccess);
@@ -336,6 +338,7 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		TestMember b = await context.CreateMemberAsync(db);
 		TestMember c = await context.CreateMemberAsync(db);
 		TestMember d = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, d.LegacyUserId);
 		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(db, "Group", a.LegacyUserId, b.LegacyUserId, c.LegacyUserId);
 		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
 		{
@@ -401,6 +404,49 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task AddMembers_AnswersForAStrangerExactlyAsForAnIdNobodyHas_AndWritesNothing()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember stranger = await context.CreateMemberAsync(db);
+		int nobody = await db.Users.MaxAsync(u => u.Id) + 1000;
+
+		Result<ChatMembershipChange> forStranger = await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [stranger.LegacyUserId]);
+		Result<ChatMembershipChange> forNobody = await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [nobody]);
+		Result<ChatMembershipChange> forStrangerBesideAContact = await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId, stranger.LegacyUserId]);
+
+		Assert.False(forNobody.IsSuccess);
+		Assert.Equal(StatusCodes.Status404NotFound, forNobody.StatusCode);
+		foreach (Result<ChatMembershipChange> answer in new[] { forStranger, forStrangerBesideAContact })
+		{
+			Assert.False(answer.IsSuccess);
+			Assert.Equal((forNobody.StatusCode, forNobody.Error), (answer.StatusCode, answer.Error));
+		}
+
+		Assert.Equal(3, await db.SyncMemberships.CountAsync(m => m.ChatId == group.Chat.Id.ToString()));
+		Assert.Empty(context.Hub.Sent);
+	}
+
+	[Fact]
+	public async Task AddMembers_TakesBackAFormerMember_WhoIsNobodysContact()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		Assert.True((await context.Membership(db).LeaveAsync(group.Third.Principal, group.Chat.Id)).IsSuccess);
+		Result<ChatMembershipChange> back = await context.Membership(db).AddMembersAsync(
+			group.Second.Principal, group.Chat.Id, [group.Third.LegacyUserId]);
+
+		Assert.True(back.IsSuccess);
+		Assert.Contains(group.Third.LegacyUserId, back.Data.ActiveUserIds);
+	}
+
+	[Fact]
 	public async Task PreStage07Chat_IsProjectedOnFirstMutation_WithFullHistoryForItsExistingParticipants()
 	{
 		MembershipTestContext context = new(fixture);
@@ -410,6 +456,7 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		TestMember b = await context.CreateMemberAsync(db);
 		TestMember c = await context.CreateMemberAsync(db);
 		TestMember d = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, d.LegacyUserId);
 		// A legacy chat with no projection at all - exactly what exists in a database migrated from before
 		// this stage.
 		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(db, "Old group", a.LegacyUserId, b.LegacyUserId, c.LegacyUserId);
@@ -430,6 +477,7 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 	private static class StatusCodes
 	{
 		public const int Status403Forbidden = 403;
+		public const int Status404NotFound = 404;
 		public const int Status409Conflict = 409;
 	}
 }

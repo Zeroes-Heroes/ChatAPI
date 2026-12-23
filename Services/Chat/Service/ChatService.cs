@@ -33,19 +33,19 @@ internal class ChatService(
 {
 	public async Task<Result> CreateChat(CreateChatRequest createChatRequest, int chatCreatorId, ClaimsPrincipal actingUser)
 	{
-		// One canonical participant set for the whole creation: the two-friends rule, the duplicate and
+		// One canonical participant set for the whole creation: the contacts rule, the duplicate and
 		// blocking guard, the chat's persisted kind and the notification audience are all decided over
 		// THIS set. Keying any of them on the raw request instead lets a repeated id ("me, you, you")
-		// skip the friendship check while still producing - and durably persisting - a personal chat
+		// count as a group while still producing - and durably persisting - a personal chat
 		// between exactly two people (plan/07-membership.md: "личен чат между двама приятели").
 		int[] participants = [.. createChatRequest.UserIds.Distinct()];
 
-		UserEntity[] userEntities = await userRepository.GetUsers(participants);
-
-		Result? validationResult = await ValidateCreateChatRequest(participants, chatCreatorId, userEntities);
+		Result? validationResult = await ValidateCreateChatRequest(participants, chatCreatorId);
 
 		if (validationResult is not null)
 			return validationResult;
+
+		UserEntity[] userEntities = await userRepository.GetUsers(participants);
 
 		// Re-validated (session/device/trust-version), locked, immediately before the insert actually
 		// commits - the controller's own [Authorize] already ran once, on request entry, but a concurrent
@@ -86,17 +86,10 @@ internal class ChatService(
 		return Result.Success();
 	}
 
-	private async Task<Result?> ValidateCreateChatRequest(int[] participants, int chatCreatorId, UserEntity[] userEntities)
+	private async Task<Result?> ValidateCreateChatRequest(int[] participants, int chatCreatorId)
 	{
 		if (participants.Length < 2)
 			return Result.Failure("Can't create a chat with less than two users.", HttpStatusCode.BadRequest);
-
-		// Every requested participant must be a real user, because the membership projection provisions an
-		// account context per participant: an id with no Users row would otherwise fail that insert's
-		// foreign key in the middle of the creation transaction instead of being refused here. Same answer
-		// IChatMembershipService.AddMembersAsync already gives for an unknown participant.
-		if (userEntities.Length != participants.Length)
-			return Result.Failure("Unknown participant.", HttpStatusCode.NotFound);
 
 		// plan/07-membership.md: the creator is one of the participants of the chat it creates - a personal
 		// chat for two friends, a group for more than two. A request that does not contain its own creator
@@ -104,15 +97,10 @@ internal class ChatService(
 		if (!participants.Contains(chatCreatorId))
 			return Result.Failure("The chat's participants must include you.", HttpStatusCode.BadRequest);
 
-		bool isTwoPeopleChat = participants.Length == 2;
-
-		if (isTwoPeopleChat)
-		{
-			bool areUsersFriends = await friendshipRepository.AreUsersFriends(participants);
-
-			if (!areUsersFriends)
-				return Result.Failure("Chats can only be created with friends.", HttpStatusCode.BadRequest);
-		}
+		// The creator chooses among its own accepted contacts; the others may be strangers to each other. An
+		// id nobody has is no contact either and gets the same answer, so ids cannot be probed.
+		if (!await friendshipRepository.AreAllFriendsOf(chatCreatorId, [.. participants.Where(id => id != chatCreatorId)]))
+			return Result.Failure("Chats can only be created with friends.", HttpStatusCode.BadRequest);
 
 		// The authoritative duplicate check is IChatMembershipService.GuardChatCreationAsync, under the
 		// participant-set lock inside the write transaction (the legacy chatRepository.DoesChatExist query

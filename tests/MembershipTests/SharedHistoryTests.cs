@@ -136,6 +136,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 
 		// The adder now shares "the last 24 hours" - which spans the whole stretch above, including its
 		// own gap.
+		await MembershipTestContext.BefriendAsync(db, adder.LegacyUserId, group.Outsider.LegacyUserId);
 		context.Clock.Advance(TimeSpan.FromMinutes(10));
 		Assert.True((await context.Membership(db).AddMembersAsync(
 			adder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
@@ -299,6 +300,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 
 		context.Clock.Advance(TimeSpan.FromMinutes(5));
 		TestMember newcomer = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, group.Outsider.LegacyUserId, newcomer.LegacyUserId);
 		Assert.True((await context.Membership(db).AddMembersAsync(
 			group.Outsider.Principal, group.Chat.Id, [newcomer.LegacyUserId],
 			new SharedHistorySelection(SyncSharedHistoryPeriod.LastTenDays, 0))).IsSuccess);
@@ -315,7 +317,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 			.SingleAsync();
 	}
 
-	/// <summary>A projected three-person group plus one person who is not in it yet.</summary>
+	/// <summary>A projected three-person group plus one contact of its founder who is not in it yet.</summary>
 	internal sealed record Group(TestMember Founder, TestMember Second, TestMember Third, TestMember Outsider, ChatEntity Chat)
 	{
 		public static async Task<Group> CreateAsync(MembershipTestContext context, AppDbContext db)
@@ -324,6 +326,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 			TestMember second = await context.CreateMemberAsync(db);
 			TestMember third = await context.CreateMemberAsync(db);
 			TestMember outsider = await context.CreateMemberAsync(db);
+			await MembershipTestContext.BefriendAsync(db, founder.LegacyUserId, outsider.LegacyUserId);
 			ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(
 				db, "Group", founder.LegacyUserId, second.LegacyUserId, third.LegacyUserId);
 

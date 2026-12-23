@@ -26,6 +26,7 @@ public class ChatAccessAuthorityTests(DatabaseFixture fixture)
 		TestMember b = await context.CreateMemberAsync(db);
 		TestMember c = await context.CreateMemberAsync(db);
 		TestMember d = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, d.LegacyUserId);
 		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(db, "Group", a.LegacyUserId, b.LegacyUserId, c.LegacyUserId);
 		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
 		{

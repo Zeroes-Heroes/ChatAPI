@@ -315,6 +315,28 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task AMemberWhoWasAway_IsNotNotified_OfAMessageStampedAfterItsRejoin()
+	{
+		MembershipTestContext context = new(fixture);
+		MembershipTestContext ahead = new(fixture, context.Clock.GetUtcNow().AddMinutes(1));
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		string second = await RegisterAsync(context, db, group.Second);
+		string third = await RegisterAsync(context, db, group.Third);
+
+		Assert.True((await context.Membership(db).RemoveMemberAsync(group.Founder.Principal, group.Chat.Id, group.Third.LegacyUserId)).IsSuccess);
+		SyncPushTaskEntity task = await SendAsync(ahead, db, group.Founder, group.Chat.Id);
+		Assert.True((await context.Membership(db).AddMembersAsync(group.Founder.Principal, group.Chat.Id, [group.Third.LegacyUserId])).IsSuccess);
+		context.Clock.Advance(TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(5));
+
+		await DispatchAsync(context, task.Id);
+
+		Assert.Single(_sender.To(second));
+		Assert.Empty(_sender.To(third));
+		Assert.Equal(SyncPushOutcome.NoRights, OutcomeOf(await TaskAsync(context, task.Id), group.Third));
+	}
+
+	[Fact]
 	public async Task AMemberRemovedBeforeTheTaskIsDue_GetsNothing()
 	{
 		MembershipTestContext context = new(fixture);

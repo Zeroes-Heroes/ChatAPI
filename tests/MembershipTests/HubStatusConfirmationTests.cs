@@ -1,0 +1,98 @@
+using System.Security.Claims;
+using Database.Context;
+using Database.Entities;
+using Database.Enums;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Services.Extensions;
+using Services.Hubs;
+using Services.Hubs.Models;
+using Xunit;
+
+namespace MembershipTests;
+
+/// <summary>
+/// The hub's <c>message-status-update-received</c>, called on the real <see cref="BaseHub"/> over the
+/// production registrations and a real PostgreSQL.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public class HubStatusConfirmationTests(DatabaseFixture fixture)
+{
+	[Fact]
+	public async Task OnlyTheAuthor_ConfirmsTheStatusUpdatesOfItsOwnMessages()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+		MessageEntity byFounder = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Founder.LegacyUserId, "a", now);
+		MessageEntity bySecond = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Second.LegacyUserId, "b", now);
+		await MembershipTestContext.MarkLegacyStatusAsync(db, byFounder.Id, group.Third.LegacyUserId, MessageStatus.Seen, now);
+		await MembershipTestContext.MarkLegacyStatusAsync(db, byFounder.Id, group.Third.LegacyUserId, MessageStatus.Received, now);
+		await MembershipTestContext.MarkLegacyStatusAsync(db, bySecond.Id, group.Third.LegacyUserId, MessageStatus.Seen, now);
+
+		// Not a participant at all, then a participant who wrote none of the messages.
+		await ConfirmSeenAsync(context, group.Outsider, group.Chat.Id);
+		await ConfirmSeenAsync(context, group.Third, group.Chat.Id);
+		Assert.Empty(await ConfirmedAsync(context, group.Chat.Id));
+
+		await ConfirmSeenAsync(context, group.Founder, group.Chat.Id);
+		Assert.Equal([(byFounder.Id, MessageStatus.Seen)], await ConfirmedAsync(context, group.Chat.Id));
+	}
+
+	[Fact]
+	public async Task ARemovedAuthor_ConfirmsNothingInTheChatAnyMore()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+		MessageEntity message = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Second.LegacyUserId, "a", now);
+		await MembershipTestContext.MarkLegacyStatusAsync(db, message.Id, group.Third.LegacyUserId, MessageStatus.Seen, now);
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+
+		await ConfirmSeenAsync(context, group.Second, group.Chat.Id);
+
+		Assert.Empty(await ConfirmedAsync(context, group.Chat.Id));
+	}
+
+	private static async Task<(int MessageId, MessageStatus Status)[]> ConfirmedAsync(MembershipTestContext context, int legacyChatId)
+	{
+		await using AppDbContext read = context.CreateContext();
+		var rows = await read.MessagesStatus.AsNoTracking()
+			.Where(s => s.Message.ChatId == legacyChatId && s.StatusUpdateDeliveryConfirmed)
+			.Select(s => new { s.MessageId, s.Status })
+			.ToListAsync();
+		return [.. rows.Select(r => (r.MessageId, r.Status))];
+	}
+
+	private async Task ConfirmSeenAsync(MembershipTestContext context, TestMember caller, int legacyChatId)
+	{
+		ServiceCollection services = new();
+		services.AddLogging();
+		services.AddServices(new ConfigurationBuilder().Build());
+		services.AddScoped(_ => fixture.CreateContext());
+		services.AddSingleton<TimeProvider>(context.Clock);
+		services.AddSingleton<IHubContext<BaseHub>>(context.Hub);
+		await using ServiceProvider provider = services.BuildServiceProvider();
+
+		using BaseHub hub = new(provider.GetRequiredService<IServiceScopeFactory>());
+		hub.Context = new CallerContext(caller.Principal);
+		await hub.MessageStatusUpdateReceived(new MessageStatusUpdateConfirmation { ChatId = legacyChatId, Status = MessageStatus.Seen });
+	}
+
+	private sealed class CallerContext(ClaimsPrincipal user) : HubCallerContext
+	{
+		public override string ConnectionId { get; } = $"conn-{Guid.NewGuid():N}";
+		public override string? UserIdentifier => user.FindFirstValue(ClaimTypes.NameIdentifier);
+		public override ClaimsPrincipal? User => user;
+		public override IDictionary<object, object?> Items { get; } = new Dictionary<object, object?>();
+		public override IFeatureCollection Features { get; } = new FeatureCollection();
+		public override CancellationToken ConnectionAborted => CancellationToken.None;
+		public override void Abort() => throw new Xunit.Sdk.XunitException("The connection of a trusted caller was aborted.");
+	}
+}

@@ -42,8 +42,8 @@ dispatches each in its own scope. The lease is renewed before every provider cal
 lock, before the outcomes are recorded; a dispatcher that lost it stops without sending or recording anything
 more. Each provider call is bounded by `SendTimeoutSeconds`. For every undecided person, right before sending:
 
-1. message kinds: an open (not frozen) stint whose window contains the message, and no suspended personal
-   correspondence; otherwise `NoRights`. The author is never a recipient;
+1. message kinds: an open (not frozen) stint that covers the message (a v1 message by its sequence, a
+   legacy one by its time), and no suspended personal correspondence; otherwise `NoRights`. The author is never a recipient;
 2. chat kinds: the fresh-start boundary (`NotifiableLegacyUserIdsAsync`); otherwise `NoRights`;
 3. message kinds: a Seen state of any of the person's contexts; then `Seen`;
 4. active bindings with the setting on, of trusted registrations of the current context with a live

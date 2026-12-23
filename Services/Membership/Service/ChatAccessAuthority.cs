@@ -14,7 +14,7 @@ namespace Services.Membership.Service;
 
 /// <summary>
 /// See <see cref="IChatAccessAuthority"/>. Reads the committed membership stints of one account
-/// context and turns them into the union of permitted windows; it never writes, and it never decides
+/// context and turns them into the union of permitted windows and ranges; it never writes, and it never decides
 /// anything from a user id alone when an account context is available.
 ///
 /// Chats with no sync projection - every chat created before stage 07 - keep their pre-stage-07
@@ -165,6 +165,10 @@ public sealed class ChatAccessAuthority(
 			.Where(w => stintIds.Contains(w.MembershipId))
 			.ToListAsync(ct);
 
+		List<SyncMembershipHistoryGrantEntity> grants = await db.SyncMembershipHistoryGrants.AsNoTracking()
+			.Where(g => stintIds.Contains(g.MembershipId))
+			.ToListAsync(ct);
+
 		string[] accountIds = [.. stints.Select(m => m.AccountId).Distinct()];
 		Dictionary<string, int> legacyUserOf = await db.SyncAccounts.AsNoTracking()
 			.Where(a => accountIds.Contains(a.Id))
@@ -181,7 +185,7 @@ public sealed class ChatAccessAuthority(
 			// The personal-correspondence gate is deliberately NOT applied: it only ever narrows the right
 			// to create NEW messages, and this answer is about who has rights to messages that already
 			// exist - a blocked pair keeps receiving each other's status updates (stage 09).
-			participants.Add(new ChatParticipantAccess(legacyUserId, byAccount.Key, BuildAccess([.. byAccount], sharedWindows)));
+			participants.Add(new ChatParticipantAccess(legacyUserId, byAccount.Key, BuildAccess([.. byAccount], sharedWindows, grants)));
 		}
 
 		return participants;
@@ -206,18 +210,31 @@ public sealed class ChatAccessAuthority(
 			.Where(w => stintIds.Contains(w.MembershipId))
 			.ToListAsync(ct);
 
+		List<SyncMembershipHistoryGrantEntity> grants = await db.SyncMembershipHistoryGrants.AsNoTracking()
+			.Where(g => stintIds.Contains(g.MembershipId))
+			.ToListAsync(ct);
+
 		List<ChatParticipantAccess> participants = [];
 		foreach (var byAccount in stints.GroupBy(s => s.Stint.AccountId, StringComparer.Ordinal))
 		{
 			DateTime ended = byAccount.First().EndedAtUtc;
-			ChatAccess access = BuildAccess([.. byAccount.Select(s => s.Stint)], sharedWindows);
+			ChatAccess access = BuildAccess([.. byAccount.Select(s => s.Stint)], sharedWindows, grants);
 
 			LegacyHistoryWindow[] windows = [.. access.Windows
 				.Where(w => w.FromUtc is null || w.FromUtc <= ended)
 				.Select(w => w with { ThroughUtc = w.ThroughUtc is DateTime through && through < ended ? through : ended, IsFrozen = true })];
 
+			// A fresh start ends the account, not its stints, so it records no position in this chat: the
+			// last message accepted by that moment stands in for one.
+			long lastSequence = await db.SyncMessages.AsNoTracking()
+				.Where(m => m.ChatId == chatId && m.CreatedAtUtc <= ended)
+				.MaxAsync(m => (long?)m.MessageSequence, ct) ?? 0;
+			MessageSequenceRange[] ranges = [.. access.Ranges
+				.Where(r => r.From <= lastSequence)
+				.Select(r => r with { Through = Math.Min(r.Through ?? lastSequence, lastSequence), IsFrozen = true })];
+
 			participants.Add(new ChatParticipantAccess(
-				byAccount.First().LegacyUserId, byAccount.Key, new ChatAccess(ChatAccessState.Frozen, windows)));
+				byAccount.First().LegacyUserId, byAccount.Key, new ChatAccess(ChatAccessState.Frozen, windows, ranges)));
 		}
 
 		return participants;
@@ -273,6 +290,11 @@ public sealed class ChatAccessAuthority(
 			: await db.SyncMembershipSharedHistoryWindows.AsNoTracking()
 				.Where(w => stintIds.Contains(w.MembershipId))
 				.ToListAsync(ct);
+		List<SyncMembershipHistoryGrantEntity> grants = stintIds.Length == 0
+			? []
+			: await db.SyncMembershipHistoryGrants.AsNoTracking()
+				.Where(g => stintIds.Contains(g.MembershipId))
+				.ToListAsync(ct);
 
 		// Kind as well as existence: stage 09's personal-correspondence gate applies to a Direct chat and
 		// never to a group, and the kind is decided once at creation (it is not re-derived from today's
@@ -317,23 +339,26 @@ public sealed class ChatAccessAuthority(
 				continue;
 			}
 
-			result[legacyChatId] = BuildAccess(own, sharedWindows) with { PersonalCorrespondenceSuspended = suspended };
+			result[legacyChatId] = BuildAccess(own, sharedWindows, grants) with { PersonalCorrespondenceSuspended = suspended };
 		}
 
 		return result;
 	}
 
 	/// <summary>
-	/// One account's stints in ONE chat turned into the union of permitted windows: each stint's
+	/// One account's stints in ONE chat turned into the union of permitted windows, and of the sequence
+	/// ranges granted for the same periods: each stint's
 	/// participation window plus whatever older history was shared with it when it was added. A rejoin
 	/// therefore keeps the old frozen archive AND the newly shared period AND everything from the rejoin
 	/// onwards, with any gap between them covered by no window at all - "Междинните периоди се показват
 	/// само ако изрично попадат в новото разрешение."
 	/// </summary>
 	private static ChatAccess BuildAccess(
-		IReadOnlyList<SyncMembershipEntity> own, IReadOnlyList<SyncMembershipSharedHistoryWindowEntity> sharedWindows)
+		IReadOnlyList<SyncMembershipEntity> own, IReadOnlyList<SyncMembershipSharedHistoryWindowEntity> sharedWindows,
+		IReadOnlyList<SyncMembershipHistoryGrantEntity> grants)
 	{
 		List<LegacyHistoryWindow> windows = [];
+		List<MessageSequenceRange> ranges = [];
 		foreach (SyncMembershipEntity stint in own.OrderBy(m => m.CreatedAtUtc))
 		{
 			bool frozen = stint.State != SyncMembershipState.Active;
@@ -349,13 +374,18 @@ public sealed class ChatAccessAuthority(
 				// archive, and the status resolution for it follows that stint's own snapshot.
 				windows.Add(new LegacyHistoryWindow(shared.FromUtc, shared.ThroughUtc, stint.Id, frozen));
 			}
+
+			ranges.AddRange(grants
+				.Where(g => string.Equals(g.MembershipId, stint.Id, StringComparison.Ordinal))
+				.OrderBy(g => g.FromMessageSequence)
+				.Select(g => new MessageSequenceRange(g.FromMessageSequence, g.ThroughMessageSequence, stint.Id, frozen)));
 		}
 
 		ChatAccessState state = own.Any(m => m.State == SyncMembershipState.Active)
 			? ChatAccessState.Active
 			: ChatAccessState.Frozen;
 
-		return new ChatAccess(state, windows);
+		return new ChatAccess(state, windows, ranges);
 	}
 
 	/// <summary>

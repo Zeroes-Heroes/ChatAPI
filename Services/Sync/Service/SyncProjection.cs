@@ -50,8 +50,7 @@ public sealed class SyncProjection(
 
 	/// <summary>
 	/// The permitted message ranges of one stint, in MESSAGE-sequence space. This - not the legacy time
-	/// window - is the authority for v1 content, as stage 12 recorded it would have to become once a
-	/// stage read history in sequence space.
+	/// window - is the authority for v1 content.
 	/// </summary>
 	public async Task<List<(long From, long Through, long? FrozenAt)>> GrantsAsync(
 		string membershipId, long openRangeEnd, CancellationToken ct)
@@ -78,6 +77,9 @@ public sealed class SyncProjection(
 	/// the statuses that belong to it. Batched deliberately: a page is one bounded portion, not N round
 	/// trips.
 	/// </summary>
+	/// <exception cref="MasterSecretUnavailableException">
+	/// A permitted key cannot be opened right now; the caller must not advance past its message.
+	/// </exception>
 	public async Task<IReadOnlyList<MessageGroup>> DescribeMessagesAsync(
 		SyncScopeContext scope, IReadOnlyList<SyncMessageEntity> messages, SyncCallerIdentity caller,
 		bool includeStatuses, CancellationToken ct)
@@ -153,7 +155,7 @@ public sealed class SyncProjection(
 				continue;
 			}
 
-			MessageDelivery? delivery = Deliver(message, keyRow, reference, spki, scope);
+			MessageDelivery? delivery = await DeliverAsync(message, keyRow, reference, spki, scope, ct);
 			if (delivery is null)
 			{
 				continue;
@@ -171,20 +173,34 @@ public sealed class SyncProjection(
 	}
 
 	/// <summary>Unwraps the content key for one already-authorized message and leaves no plaintext copy behind.</summary>
-	private MessageDelivery? Deliver(
-		SyncMessageEntity message, SyncMessageKeyEntity keyRow, AuthorKeyReference reference, byte[] spki, SyncScopeContext scope)
+	private async Task<MessageDelivery?> DeliverAsync(
+		SyncMessageEntity message, SyncMessageKeyEntity keyRow, AuthorKeyReference reference, byte[] spki,
+		SyncScopeContext scope, CancellationToken ct)
 	{
 		byte[] messageKey;
 		try
 		{
 			messageKey = messageKeys.UnwrapForAuthorizedDelivery(keyRow, new MessageKeyAccessContext(message.Id, message.ChatId));
 		}
-		catch (Exception ex) when (ex is KeyContextMismatchException or KeyProtectionIntegrityException or MasterSecretUnavailableException)
+		catch (Exception ex) when (ex is KeyContextMismatchException or KeyProtectionIntegrityException)
 		{
-			// One broken or temporarily unopenable key record must not fail the whole page: it is reported
-			// and left out, and the rest of the permitted set still arrives.
-			logger.LogWarning(ex, "Sync page skipped message {MessageId}: its protected key could not be opened.", message.Id);
+			// The stored record itself is damaged and stays so: it is reported and left out, and the rest of
+			// the permitted set still arrives.
+			logger.LogWarning(ex, "Sync page skipped message {MessageId}: its protected key record is damaged.", message.Id);
 			return null;
+		}
+		catch (MasterSecretUnavailableException ex)
+		{
+			if (!await keyStore.IsKnownVersionAsync(db, keyRow, ct))
+			{
+				logger.LogWarning(ex, "Sync page skipped message {MessageId}: its protected key record names an unknown master key version.", message.Id);
+				return null;
+			}
+
+			// Nothing is wrong with the record, so it may not be left out: the device would take the page as
+			// complete and never ask for this message again.
+			logger.LogWarning(ex, "Message {MessageId} is waiting for its master secret.", message.Id);
+			throw;
 		}
 
 		try
@@ -267,7 +283,7 @@ public sealed class SyncProjection(
 			? new Dictionary<string, IReadOnlyList<string>>()
 			: await ActiveRecipientSetsAsync(scope.ChatId, await db.SyncMessages.AsNoTracking()
 				.Where(m => m.ChatId == scope.ChatId && withSuperseded.Contains(m.Id))
-				.Select(m => new MessageFacts(m.Id, m.SenderAccountId, m.CreatedAtUtc))
+				.Select(m => new MessageFacts(m.Id, m.SenderAccountId, m.MessageSequence))
 				.ToListAsync(ct), ct);
 		var live = rows.Where(r => !r.Superseded
 			|| string.Equals(r.AccountId, scopeAccountId, StringComparison.Ordinal)
@@ -439,7 +455,7 @@ public sealed class SyncProjection(
 		if (!scope.IsFrozen)
 		{
 			return await ActiveRecipientSetsAsync(
-				scope.ChatId, [.. ownMessages.Select(m => new MessageFacts(m.Id, m.SenderAccountId, m.CreatedAtUtc))], ct);
+				scope.ChatId, [.. ownMessages.Select(m => new MessageFacts(m.Id, m.SenderAccountId, m.MessageSequence))], ct);
 		}
 
 		string[] ids = [.. ownMessages.Select(m => m.Id)];
@@ -462,7 +478,7 @@ public sealed class SyncProjection(
 		return result;
 	}
 
-	private sealed record MessageFacts(string Id, string SenderAccountId, DateTime CreatedAtUtc);
+	private sealed record MessageFacts(string Id, string SenderAccountId, long MessageSequence);
 
 	/// <summary>Today's recipients of each message, whoever wrote it.</summary>
 	private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> ActiveRecipientSetsAsync(
@@ -493,7 +509,7 @@ public sealed class SyncProjection(
 		foreach (MessageFacts message in messages)
 		{
 			result[message.Id] = MessageRecipients.Of(
-				message.CreatedAtUtc,
+				message.MessageSequence,
 				message.SenderAccountId,
 				senderLegacyUser.TryGetValue(message.SenderAccountId, out int user) ? user : null,
 				participants,

@@ -9,6 +9,7 @@ using Database.Enums.Sync;
 using Database.Sequencing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Services.Contacts.Service;
 using Services.Extensions;
 using Services.Hubs;
 // Services.Hubs.Models is deliberately NOT imported: it contains a type named MessageStatusUpdate,
@@ -102,7 +103,7 @@ public sealed class ChatMembershipService(
 			.FirstOrDefaultAsync(c => c.Id == legacyChatId, ct)
 			?? throw new ChatMembershipRefusedException("Chat not found.", HttpStatusCode.NotFound);
 
-		await ProjectIfMissingAsync(legacyChat, timeProvider.GetUtcNow().UtcDateTime, ct);
+		await ProjectIfMissingAsync(legacyChat, ct);
 	}
 
 	public Task<Result<ChatMembershipChange>> AddMembersAsync(
@@ -270,7 +271,6 @@ public sealed class ChatMembershipService(
 	private async Task<MutationContext> OpenAsync(ClaimsPrincipal actingUser, int legacyChatId, CancellationToken ct)
 	{
 		int actorLegacyUserId = actingUser.Id();
-		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 		ChatEntity legacyChat = await db.Chats
 			.Include(c => c.Users)
@@ -279,9 +279,13 @@ public sealed class ChatMembershipService(
 
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
 
-		SyncChatEntity chat = await ProjectIfMissingAsync(legacyChat, now, ct);
+		SyncChatEntity chat = await ProjectIfMissingAsync(legacyChat, ct);
 
 		await SyncChatIdentity.TryLockChatAsync(db, chatId, ct);
+
+		// Read only once the chat is locked: legacy messages are ordered against this change by time alone,
+		// so the wait for a competing write must not leave the change stamped before it.
+		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 		// The caller's OWN account context, taken from its authenticated token - never resolved from the
 		// legacy user id, which cannot distinguish a phone's current context from a superseded one (the
@@ -310,8 +314,10 @@ public sealed class ChatMembershipService(
 			throw new ChatMembershipRefusedException("You are already a participant of this chat.", HttpStatusCode.Conflict);
 		}
 
-		int known = await db.Users.CountAsync(u => targets.Contains(u.Id), ct);
-		if (known != targets.Length)
+		// One answer for a stranger and for an id nobody has, so ids cannot be probed. It comes before every
+		// check that says something about the target.
+		IReadOnlySet<int> known = await Acquaintance.MetAsync(db, context.ActorLegacyUserId, targets, ct);
+		if (known.Count != targets.Length)
 		{
 			throw new ChatMembershipRefusedException("Unknown participant.", HttpStatusCode.NotFound);
 		}
@@ -341,7 +347,8 @@ public sealed class ChatMembershipService(
 		// already holds. Computed once for the whole add: every target of one request gets the same
 		// period, and a concurrent removal of the adder either commits first (RequireActiveActor above
 		// then refuses) or waits for this transaction.
-		IReadOnlyList<SharedWindow> sharedWindows = await ResolveSharedWindowsAsync(context, selection, ct);
+		(IReadOnlyList<SharedWindow> sharedWindows, IReadOnlyList<MessageSequenceRange> sharedRanges) =
+			await ResolveSharedHistoryAsync(context, selection, ct);
 
 		List<RecipientStatusMark> seenMarks = [];
 		foreach (int target in targets)
@@ -382,14 +389,15 @@ public sealed class ChatMembershipService(
 			{
 				db.SyncMembershipSharedHistoryWindows.Add(new SyncMembershipSharedHistoryWindowEntity(
 					stint.Id, window.FromUtc, window.ThroughUtc, selection.Period, changeSequence, context.Now));
-
-				await AddSequenceGrantForWindowAsync(context.Chat.Id, stint.Id, window, ct);
 			}
+
+			db.SyncMembershipHistoryGrants.AddRange(
+				sharedRanges.Select(r => new SyncMembershipHistoryGrantEntity(stint.Id, r.From, r.Through)));
 
 			// "Споделените стари съобщения се маркират логически Seen за новия участник, без unread и
 			// известия за ново входящо" - inside this same transaction, so a crash cannot leave a member
 			// holding shared history that counts as unread.
-			seenMarks.AddRange(await MarkSharedHistorySeenAsync(context, stint, account.Id, target, sharedWindows, ct));
+			seenMarks.AddRange(await MarkSharedHistorySeenAsync(context, stint, account.Id, target, sharedWindows, sharedRanges, ct));
 
 			await AppendCatalogAsync(account.Id, context.Chat.Id, stint.Id, context.Now, ct);
 		}
@@ -408,14 +416,15 @@ public sealed class ChatMembershipService(
 	/// (MESSAGE_SYNC_ANALYSIS.md: "Споделя се пресечната част на избрания период и историята, разрешена
 	/// на добавящия. Недостъпните за него междини остават недостъпни"). The adder's windows are read
 	/// through the one shared access check, so a period can never reach into something the adder itself
-	/// holds no window for - including the gap of its own rejoin.
+	/// holds no right to - including the gap of its own rejoin. Legacy messages are shared by those time
+	/// windows, v1 messages by the adder's sequence ranges, and only the period's own start is a time.
 	/// </summary>
-	private async Task<IReadOnlyList<SharedWindow>> ResolveSharedWindowsAsync(
+	private async Task<(IReadOnlyList<SharedWindow> Windows, IReadOnlyList<MessageSequenceRange> Ranges)> ResolveSharedHistoryAsync(
 		MutationContext context, SharedHistorySelection selection, CancellationToken ct)
 	{
 		if (selection.ResolveFromUtc(context.Now) is not DateTime fromUtc)
 		{
-			return [];
+			return ([], []);
 		}
 
 		ChatAccess adder = await accessAuthority.GetForAccountAsync(context.ActorAccount.Id, LegacyChatIdOf(context), ct);
@@ -452,42 +461,82 @@ public sealed class ChatMembershipService(
 			merged.Add(window);
 		}
 
-		return merged;
+		return (merged, await SharedRangesAsync(context.Chat.Id, adder, fromUtc, ct));
 	}
 
 	/// <summary>
-	/// The sequence-space counterpart of a shared window, written only when the window actually contains
-	/// committed <c>SyncMessages</c>. Today it never does - every real message still lives in the legacy
-	/// <c>Messages</c> table - but writing it from the same place as the legacy window is what keeps the
-	/// two representations from diverging the moment stage 11 starts committing sync messages; inventing
-	/// a sequence range for a window with no messages in it would instead durably over-grant.
+	/// The v1 messages this add shares: the adder's own ranges, each cut to the messages of the chosen
+	/// period. A range with no such message shares nothing, because a grant over positions that hold no
+	/// message would cover whatever is committed there later.
 	/// </summary>
-	private async Task AddSequenceGrantForWindowAsync(string chatId, string membershipId, SharedWindow window, CancellationToken ct)
+	private async Task<IReadOnlyList<MessageSequenceRange>> SharedRangesAsync(
+		string chatId, ChatAccess adder, DateTime fromUtc, CancellationToken ct)
 	{
-		var bounds = await db.SyncMessages.AsNoTracking()
-			.Where(m => m.ChatId == chatId && m.CreatedAtUtc >= window.FromUtc && m.CreatedAtUtc <= window.ThroughUtc)
-			.GroupBy(m => 1)
-			.Select(g => new { From = g.Min(m => m.MessageSequence), Through = g.Max(m => m.MessageSequence) })
-			.FirstOrDefaultAsync(ct);
-		if (bounds is null)
+		// The adder's ranges can overlap for the same reason its windows can.
+		List<MessageSequenceRange> own = [];
+		foreach (MessageSequenceRange range in adder.Ranges.OrderBy(r => r.From))
 		{
-			return;
+			if (own.Count > 0 && (own[^1].Through is not long end || range.From <= end + 1))
+			{
+				if (own[^1].Through is long through && (range.Through is null || range.Through > through))
+				{
+					own[^1] = own[^1] with { Through = range.Through };
+				}
+
+				continue;
+			}
+
+			own.Add(new MessageSequenceRange(range.From, range.Through));
 		}
 
-		db.SyncMembershipHistoryGrants.Add(new SyncMembershipHistoryGrantEntity(membershipId, bounds.From, bounds.Through));
+		List<MessageSequenceRange> shared = [];
+		foreach (MessageSequenceRange range in own)
+		{
+			var bounds = await db.SyncMessages.AsNoTracking()
+				.Where(m => m.ChatId == chatId
+					&& m.CreatedAtUtc >= fromUtc
+					&& m.MessageSequence >= range.From
+					&& (range.Through == null || m.MessageSequence <= range.Through))
+				.GroupBy(m => 1)
+				.Select(g => new { From = g.Min(m => m.MessageSequence), Through = g.Max(m => m.MessageSequence) })
+				.FirstOrDefaultAsync(ct);
+			if (bounds is not null)
+			{
+				shared.Add(new MessageSequenceRange(bounds.From, bounds.Through));
+			}
+		}
+
+		return shared;
 	}
 
 	/// <summary>
 	/// Which already-existing messages this add actually shared with the added member, so the status
 	/// module can mark them logically Seen with reason HistoryShared. The decision of WHAT was shared is
-	/// this module's (the clipped windows); what a Seen mark means, whether one already exists and what
+	/// this module's (the clipped windows and ranges); what a Seen mark means, whether one already exists and what
 	/// it does to unread is <see cref="IMessageStatusService"/>'s - stage 10 moved that half out of here
 	/// so one owner decides it for every surface.
 	/// </summary>
 	private async Task<IReadOnlyList<RecipientStatusMark>> MarkSharedHistorySeenAsync(
 		MutationContext context, SyncMembershipEntity stint, string accountId, int targetLegacyUserId,
-		IReadOnlyList<SharedWindow> windows, CancellationToken ct)
+		IReadOnlyList<SharedWindow> windows, IReadOnlyList<MessageSequenceRange> ranges, CancellationToken ct)
 	{
+		// The v1 half must run even when nothing legacy was shared. These exact ids come from the same
+		// authorized ranges; the new stint/grants are still in the change tracker here.
+		if (ranges.Count > 0)
+		{
+			long first = ranges[0].From;
+			long? last = ranges[^1].Through;
+
+			var syncCandidates = await db.SyncMessages.AsNoTracking()
+				.Where(m => m.ChatId == context.Chat.Id && m.SenderAccountId != accountId
+					&& m.MessageSequence >= first && m.MessageSequence <= last)
+				.Select(m => new { m.Id, m.MessageSequence }).ToListAsync(ct);
+			string[] sharedSync = [.. syncCandidates
+				.Where(m => ranges.Any(r => r.Contains(m.MessageSequence)))
+				.Select(m => m.Id)];
+			await statuses.MarkSyncHistorySharedSeenAsync(stint.Id, accountId, context.Chat.Id, context.Now, sharedSync, ct);
+		}
+
 		if (windows.Count == 0)
 		{
 			return [];
@@ -509,17 +558,6 @@ public sealed class ChatMembershipService(
 		int[] shared = [.. candidates
 			.Where(m => windows.Any(w => m.CreatedAt >= w.FromUtc && m.CreatedAt <= w.ThroughUtc))
 			.Select(m => m.Id)];
-
-		// The v1 half must run even when the legacy message list is empty. These exact ids come from
-		// the same authorized windows; the new stint/grants are still in the change tracker here.
-		var syncCandidates = await db.SyncMessages.AsNoTracking()
-			.Where(m => m.ChatId == context.Chat.Id && m.SenderAccountId != accountId
-				&& m.CreatedAtUtc >= earliest && m.CreatedAtUtc <= latest)
-			.Select(m => new { m.Id, m.CreatedAtUtc }).ToListAsync(ct);
-		string[] sharedSync = [.. syncCandidates
-			.Where(m => windows.Any(w => m.CreatedAtUtc >= w.FromUtc && m.CreatedAtUtc <= w.ThroughUtc))
-			.Select(m => m.Id)];
-		await statuses.MarkSyncHistorySharedSeenAsync(stint.Id, accountId, context.Chat.Id, context.Now, sharedSync, ct);
 
 		return await statuses.MarkHistorySharedSeenAsync(
 			stint.Id, accountId, context.LegacyChat.Id, targetLegacyUserId, context.Now, shared, ct);
@@ -808,7 +846,7 @@ public sealed class ChatMembershipService(
 		{
 			// The same recipients the live projection answers with at this instant.
 			IReadOnlyList<string> recipients = MessageRecipients.Of(
-				message.CreatedAtUtc,
+				message.MessageSequence,
 				message.SenderAccountId,
 				accountOf.TryGetValue(message.SenderAccountId, out var sender) ? sender.LegacyUserId : null,
 				participants,
@@ -960,7 +998,7 @@ public sealed class ChatMembershipService(
 	/// projection lock and the "project exactly what the legacy row says" rule cannot diverge between
 	/// callers. Idempotent: a chat that already has a projection is returned untouched.
 	/// </summary>
-	private async Task<SyncChatEntity> ProjectIfMissingAsync(ChatEntity legacyChat, DateTime now, CancellationToken ct)
+	private async Task<SyncChatEntity> ProjectIfMissingAsync(ChatEntity legacyChat, CancellationToken ct)
 	{
 		string chatId = SyncChatIdentity.IdOf(legacyChat.Id);
 
@@ -978,7 +1016,8 @@ public sealed class ChatMembershipService(
 		// A chat created before stage 07 carries no membership history: project exactly what the legacy
 		// row says - its current participants, with full history of the chat - so every later decision
 		// comes from the membership model instead of the legacy user list.
-		chat = await ProjectAsync(legacyChat.Id, legacyChat.Name, [.. legacyChat.Users.Select(u => u.Id)], now, ct);
+		chat = await ProjectAsync(
+			legacyChat.Id, legacyChat.Name, [.. legacyChat.Users.Select(u => u.Id)], timeProvider.GetUtcNow().UtcDateTime, ct);
 		await db.SaveChangesAsync(ct);
 		return chat;
 	}

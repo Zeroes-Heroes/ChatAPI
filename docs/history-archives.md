@@ -23,6 +23,10 @@ What is actually granted is the **intersection** of that period with the windows
   inaccessible for the added member too;
 - overlapping source windows are merged, so a stint's stored windows are disjoint.
 
+The windows select legacy messages. v1 messages are shared as sequence grants: each of the adder's own
+`ChatAccess.Ranges`, cut to the messages of the chosen period, so the adder's gap stays outside whatever
+time a message in it carries.
+
 Each resulting window is stored on `SyncMembershipSharedHistoryWindows` with the option that produced
 it and the change sequence of the `Added` event - "Изчислената граница се запазва за всички устройства."
 A `None` selection writes no window at all, which is exactly stage 07's behaviour, so a client that does
@@ -115,9 +119,7 @@ Three additive tables, no existing column changes, no backfill: `SyncMembershipS
 legacy-stream counterparts of `SyncMembershipHistoryGrants` and
 `SyncMembershipMessageStatusSnapshots`, which are expressed over `SyncMessages` (stage 11+) and cannot
 describe a window or a status over the legacy `Messages` table - `SyncMembershipHistoryGrants` in
-particular requires `FromMessageSequence > 0`, and a legacy message has no sequence at all. The same add
-still writes a sequence-space grant whenever a shared window actually contains `SyncMessages`, so the two
-representations stay consistent the moment stage 11 starts committing them.
+particular requires `FromMessageSequence > 0`, and a legacy message has no sequence at all.
 
 `SyncMembershipMetadataSnapshots`/`...Members` already existed (stage 02) and are written for the first
 time here.

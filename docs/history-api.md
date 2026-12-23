@@ -95,6 +95,21 @@ producing an unbounded response.
 enumeration (full catalog, history) claims the stream's fixed boundary only on its terminal page - a
 half-restored scope must never look like a stream applied up to some middle position.
 
+## Keys that cannot be opened
+
+* **Damaged for good** - the stored key record fails authentication, names another message or carries an
+  unknown master key version, or it or the author key is missing: the page leaves that message's body out with a warning in the log and goes on, so
+  one record does not block the rest.
+* **Waiting** - the master secret version the record needs is known, but not mounted or readable
+  (`MasterSecretUnavailableException`): the whole History or Delta page answers `Unavailable` and its
+  cursor stays as it was. The same request returns the messages once the secret is back, and the scope
+  cannot reach `DataReady` without them.
+
+A version is known when it is a well-formed version id and at least one other key record carries it
+(`IProtectedMessageKeyStore.IsKnownVersionAsync`). A version that a single record carries cannot be told
+apart from a damaged one and counts as damaged, so a new master secret has to be mounted on every host
+before it becomes the current one.
+
 ## Position exchanges and readiness
 
 `ExchangePositions` carries Resume, Acknowledge and Check over one bounded transport; the three share

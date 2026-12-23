@@ -176,11 +176,10 @@ public sealed partial class MessageStatusService(
 		int senderLegacyUserId = sender.Id();
 		IReadOnlyList<ChatParticipantAccess> participants = await accessAuthority.DescribeParticipantsAsync(legacyChatId, ct);
 
-		// Identical rule to the legacy path: everyone whose own windows permit this exact message, author
-		// excluded, counted per PERSON. The windows are evaluated in legacy TIME because that is the only
-		// boundary a stint carries today; a v1 message's CreatedAtUtc is on the same clock.
+		// Identical rule to the legacy path: everyone whose own rights permit this exact message, author
+		// excluded, counted per PERSON - by the message's position rather than by its time.
 		ChatParticipantAccess[] recipients = [.. participants
-			.Where(p => p.LegacyUserId != senderLegacyUserId && p.Access.PermitsMessageAt(message.CreatedAtUtc))];
+			.Where(p => p.LegacyUserId != senderLegacyUserId && p.Access.PermitsSequence(message.MessageSequence))];
 
 		int recipientCount = recipients.Select(p => p.LegacyUserId).Distinct().Count();
 		List<string> unreadChanged = [];
@@ -229,13 +228,13 @@ public sealed partial class MessageStatusService(
 
 	/// <summary>
 	/// The sender's own older v1 incoming messages, strictly BELOW this message's own sequence, inside
-	/// its current (non-frozen) windows. Produces nothing to publish: live delivery of a v1 status change
+	/// its current (non-frozen) ranges. Produces nothing to publish: live delivery of a v1 status change
 	/// is the journal's and stage 12's business, not the legacy status event's.
 	/// </summary>
 	private async Task MarkOwnSendSeenInSequenceSpaceAsync(
 		string stintId, string accountId, ChatAccess access, SyncMessageEntity message, List<string> markedMessageIds, CancellationToken ct)
 	{
-		foreach (SyncMessageEntity earlier in await UnseenSyncInCurrentWindowsAsync(access, message.ChatId, accountId, stintId, ct))
+		foreach (SyncMessageEntity earlier in await UnseenSyncInCurrentRangesAsync(access, message.ChatId, accountId, stintId, ct))
 		{
 			// "Повторението на операцията запазва същата граница; по-късните входящи остават непрочетени."
 			if (earlier.MessageSequence >= message.MessageSequence)
@@ -265,32 +264,31 @@ public sealed partial class MessageStatusService(
 
 	/// <summary>
 	/// The sequence-space counterpart of <see cref="UnseenInCurrentWindowsAsync"/>: v1 messages of this
-	/// chat written by somebody else, inside this stint's still-open windows, with no logical Seen yet.
+	/// chat written by somebody else, inside this stint's own ranges, with no logical Seen yet.
 	/// </summary>
-	private async Task<IReadOnlyList<SyncMessageEntity>> UnseenSyncInCurrentWindowsAsync(
+	private async Task<IReadOnlyList<SyncMessageEntity>> UnseenSyncInCurrentRangesAsync(
 		ChatAccess access, string chatId, string accountId, string stintId, CancellationToken ct)
 	{
-		LegacyHistoryWindow[] current = [.. access.Windows.Where(w => !w.IsFrozen)];
+		MessageSequenceRange[] current = [.. access.Ranges.Where(r => !r.IsFrozen)];
 		if (current.Length == 0)
 		{
 			return [];
 		}
 
-		DateTime? from = current.Any(w => w.FromUtc is null) ? null : current.Min(w => w.FromUtc);
-		DateTime? through = current.Any(w => w.ThroughUtc is null) ? null : current.Max(w => w.ThroughUtc);
+		long from = current.Min(r => r.From);
+		long? through = current.Any(r => r.Through is null) ? null : current.Max(r => r.Through);
 
 		List<SyncMessageEntity> candidates = await db.SyncMessages.AsNoTracking()
 			.Where(m => m.ChatId == chatId
 				&& m.SenderAccountId != accountId
-				&& (from == null || m.CreatedAtUtc >= from)
-				&& (through == null || m.CreatedAtUtc <= through)
+				&& m.MessageSequence >= from
+				&& (through == null || m.MessageSequence <= through)
 				&& !db.SyncMessageRecipientStates.Any(s => s.MessageId == m.Id && s.MembershipId == stintId && s.SeenAtUtc != null))
 			.OrderBy(m => m.MessageSequence)
 			.ToListAsync(ct);
 
-		// The exact per-message rule after the bounded scan: a gap between two windows is covered by no
-		// window at all.
-		return [.. candidates.Where(m => current.Any(w => w.Contains(m.CreatedAtUtc)))];
+		// The exact per-message rule after the bounded scan: a gap between two ranges is covered by neither.
+		return [.. candidates.Where(m => current.Any(r => r.Contains(m.MessageSequence)))];
 	}
 
 	private async Task<SyncMessageRecipientStateEntity> SyncRecipientStateAsync(
@@ -854,7 +852,7 @@ public sealed partial class MessageStatusService(
 
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
 		IReadOnlyList<MessageEntity> unread = await UnseenInCurrentWindowsAsync(access, legacyChatId, legacyUserId, accountId, ct);
-		IReadOnlyList<SyncMessageEntity> unreadSync = await UnseenSyncInCurrentWindowsAsync(access, chatId, accountId, stintId, ct);
+		IReadOnlyList<SyncMessageEntity> unreadSync = await UnseenSyncInCurrentRangesAsync(access, chatId, accountId, stintId, ct);
 		SyncUnreadStateEntity state = await UnreadStateAsync(stintId, chatId, ct);
 
 		int? oldest = unread.Count == 0 ? null : unread[0].Id;

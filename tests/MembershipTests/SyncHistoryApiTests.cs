@@ -793,6 +793,103 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Equal(handshake.CatalogBoundary.Through, page.Value.AppliedThrough);
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task AMessageWhoseKeyWaitsForItsMasterSecret_HoldsThePage_AndArrivesOnTheSameRequestLater(bool delta)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted damaged = await SendAsync(context, db, group.Founder, group.Chat.Id, "damaged for good");
+		Accepted first = await SendAsync(context, db, group.Founder, group.Chat.Id, "readable");
+		Accepted waiting = await SendAsync(context, db, group.Founder, group.Chat.Id, "protected with a secret that is not mounted yet");
+		await db.SyncMessageKeys.Where(k => k.MessageId == damaged.Message.MessageId)
+			.ExecuteUpdateAsync(set => set.SetProperty(k => k.Tag, new byte[16]));
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, $"conn-waiting-key-{delta}");
+		SyncBoundary boundary = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Second, handshake), b => b.Scope!.ChatId == group.Chat.Id.ToString());
+
+		async Task<SyncResult<SyncPage>> ReadAsync(string? cursor, int limit)
+		{
+			await using AppDbContext read = context.CreateContext();
+			SyncPageRequest request = new(SyncProtocol.Version, handshake.SyncSessionId, boundary, cursor, limit);
+			return delta
+				? await context.SyncPages(read).ReadDeltaAsync(group.Second.Principal, request)
+				: await context.SyncPages(read).ReadHistoryAsync(group.Second.Principal, request);
+		}
+
+		// The first page ends just before the waiting message, so its continuation is what has to be held.
+		int before = delta ? int.Parse(waiting.Message.ChangeSequence) - 1 : 2;
+		SyncResult<SyncPage> opening = await ReadAsync(null, before);
+		Assert.Null(opening.Failure);
+		Assert.False(opening.Value!.Complete);
+		Assert.Equal([first.Message.MessageId], MessagesOf(opening.Value));
+
+		await SetKeyVersionAsync("v2");
+		SyncResult<SyncPage> held = await ReadAsync(opening.Value.NextCursor, 50);
+		Assert.Equal(SyncErrorCode.Unavailable, held.Failure?.Code);
+
+		await SetKeyVersionAsync("v1");
+		SyncResult<SyncPage> arrived = await ReadAsync(opening.Value.NextCursor, 50);
+		Assert.Null(arrived.Failure);
+		Assert.True(arrived.Value!.Complete);
+		Assert.Equal([waiting.Message.MessageId], MessagesOf(arrived.Value));
+
+		// A retry of an already answered page is held the same way instead of coming back without the message.
+		await SetKeyVersionAsync("v2");
+		Assert.Equal(SyncErrorCode.Unavailable, (await ReadAsync(opening.Value.NextCursor, 50)).Failure?.Code);
+
+		static string[] MessagesOf(SyncPage page) =>
+			[.. page.Changes.Where(c => c.Kind == ChangeKind.Message).Select(c => c.Message!.Message.MessageId)];
+
+		// Two records carry the version, as after a rotation; the first of them is not asked for again.
+		Task SetKeyVersionAsync(string version) => db.SyncMessageKeys
+			.Where(k => k.MessageId == waiting.Message.MessageId || k.MessageId == first.Message.MessageId)
+			.ExecuteUpdateAsync(set => set.SetProperty(k => k.KeyVersion, version));
+	}
+
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public async Task AMessageWhoseKeyRecordHasADamagedVersion_IsLeftOut_AndDoesNotHoldThePage(bool delta, bool malformed)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted before = await SendAsync(context, db, group.Founder, group.Chat.Id, "before");
+		Accepted damaged = await SendAsync(context, db, group.Founder, group.Chat.Id, "damaged version");
+		Accepted after = await SendAsync(context, db, group.Founder, group.Chat.Id, "after");
+		Accepted alsoDamaged = await SendAsync(context, db, group.Founder, group.Chat.Id, "damaged the same way");
+
+		// A malformed id stays impossible however many records carry it; a well-formed one is on its own.
+		string version = malformed ? "v1/../v2" : Guid.NewGuid().ToString("N");
+		string otherVersion = malformed ? version : Guid.NewGuid().ToString("N");
+		await SetVersionAsync(damaged, version);
+		await SetVersionAsync(alsoDamaged, otherVersion);
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, $"conn-damaged-version-{delta}-{malformed}");
+		SyncBoundary boundary = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Second, handshake), b => b.Scope!.ChatId == group.Chat.Id.ToString());
+		SyncPageRequest request = new(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50);
+		SyncResult<SyncPage> page = delta
+			? await context.SyncPages(db).ReadDeltaAsync(group.Second.Principal, request)
+			: await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal, request);
+
+		Assert.Null(page.Failure);
+		Assert.True(page.Value!.Complete);
+		Assert.Equal(
+			new[] { before.Message.MessageId, after.Message.MessageId }.Order(),
+			page.Value.Changes.Where(c => c.Kind == ChangeKind.Message).Select(c => c.Message!.Message.MessageId).Order());
+
+		Task SetVersionAsync(Accepted message, string value) => db.SyncMessageKeys
+			.Where(k => k.MessageId == message.Message.MessageId)
+			.ExecuteUpdateAsync(set => set.SetProperty(k => k.KeyVersion, value));
+	}
+
 	[Fact]
 	public async Task DeltaPage_WalksTheJournalFromTheUploadedPosition_AndRefusesBelowThePrunedWatermark()
 	{

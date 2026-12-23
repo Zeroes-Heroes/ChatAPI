@@ -103,9 +103,10 @@ structural rather than a special case: `UnreadCountsAsync` only reads the **acti
 ## Group proportions
 
 `IChatAccessAuthority.DescribeParticipantsAsync` answers "every **current** account context that holds,
-or ever held, a stint in this chat, with its own windows" — a superseded context (plan/06 fresh start)
+or ever held, a stint in this chat, with its own rights" — a superseded context (plan/06 fresh start)
 is excluded, because it can never read the chat again and counting it would make one person two. The
-denominator of a message's proportions is the people whose windows permit **that exact message**, author
+denominator of a message's proportions is the people whose rights permit **that exact message** (a v1
+message by its sequence, a legacy one by its time), author
 excluded: a member added afterwards is not one of them, a removed member whose archive covers it still
 is. It is counted per person on both surfaces it travels on:
 

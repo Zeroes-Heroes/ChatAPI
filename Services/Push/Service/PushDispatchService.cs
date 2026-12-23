@@ -175,7 +175,7 @@ public sealed class PushDispatchService(
 		await store.CompleteAsync(claim, ct) ? PushDispatchOutcome.Completed : PushDispatchOutcome.LeaseLost;
 
 	/// <summary>
-	/// Undecided participants whose rights cover the message right now: a still-open stint whose window
+	/// Undecided participants whose rights cover the message right now: a still-open stint that
 	/// contains the message, and a personal chat whose correspondence is not suspended. Everyone else is
 	/// decided <see cref="SyncPushOutcome.NoRights"/>. Null when the message does not exist.
 	/// </summary>
@@ -187,18 +187,32 @@ public sealed class PushDispatchService(
 			return null;
 		}
 
-		DateTime? createdAtUtc = task.Kind == SyncPushKind.Message
-			? await db.SyncMessages.AsNoTracking()
+		Func<ChatAccess, bool> coveredByOpenStint;
+		if (task.Kind == SyncPushKind.Message)
+		{
+			long? messageSequence = await db.SyncMessages.AsNoTracking()
 				.Where(m => m.Id == task.SyncMessageId)
-				.Select(m => (DateTime?)m.CreatedAtUtc)
-				.FirstOrDefaultAsync(ct)
-			: await db.Messages.AsNoTracking()
+				.Select(m => (long?)m.MessageSequence)
+				.FirstOrDefaultAsync(ct);
+			if (messageSequence is not long sequence)
+			{
+				return null;
+			}
+
+			coveredByOpenStint = access => access.RangeAt(sequence) is { IsFrozen: false };
+		}
+		else
+		{
+			DateTime? createdAtUtc = await db.Messages.AsNoTracking()
 				.Where(m => m.Id == task.LegacyMessageId)
 				.Select(m => (DateTime?)m.CreatedAt)
 				.FirstOrDefaultAsync(ct);
-		if (createdAtUtc is not DateTime createdAt)
-		{
-			return null;
+			if (createdAtUtc is not DateTime createdAt)
+			{
+				return null;
+			}
+
+			coveredByOpenStint = access => access.WindowAt(createdAt) is { IsFrozen: false };
 		}
 
 		List<int> permitted = [];
@@ -214,7 +228,7 @@ public sealed class PushDispatchService(
 				? await authority.GetForAccountAsync(accountId, chatId, ct)
 				: participant.Access;
 
-			if (access.WindowAt(createdAt) is { IsFrozen: false } && !access.PersonalCorrespondenceSuspended)
+			if (coveredByOpenStint(access) && !access.PersonalCorrespondenceSuspended)
 			{
 				permitted.Add(participant.LegacyUserId);
 			}

@@ -42,26 +42,7 @@ public sealed class PersonalRelationService(
 	public Task<Result<PersonalRelationChange>> BlockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default) =>
 		MutateAsync(actingUser, subjectLegacyUserId, async (actorId, now, token) =>
 		{
-			// ONE conflict-tolerant statement rather than read-then-insert. TrustedMutation locks the
-			// caller's DEVICE row, which serializes two attempts from the same device but NOT two devices
-			// of the same account blocking the same person at the same moment - and a retry after a lost
-			// response is routinely sent while the first attempt may still be in flight. A read-then-insert
-			// lets both sides read "no row" and the loser fail on PK_SyncPersonalBlocks, i.e. a 500 for what
-			// is by definition the same outcome. Losing that race IS the idempotent success this operation
-			// promises, because the row the racer wrote is identical to this one's.
-			//
-			// CreatedAtUtc is preserved while the block is already in force, so a retry cannot move the
-			// moment the block started; only re-blocking a LIFTED row re-dates it.
-			await db.Database.ExecuteSqlInterpolatedAsync(
-				$"""
-				INSERT INTO "SyncPersonalBlocks" ("BlockerUserId", "SubjectUserId", "CreatedAtUtc", "LiftedAtUtc")
-				VALUES ({actorId}, {subjectLegacyUserId}, {now}, NULL)
-				ON CONFLICT ("BlockerUserId", "SubjectUserId") DO UPDATE
-				SET "LiftedAtUtc" = NULL,
-				    "CreatedAtUtc" = CASE WHEN "SyncPersonalBlocks"."LiftedAtUtc" IS NULL
-				                          THEN "SyncPersonalBlocks"."CreatedAtUtc"
-				                          ELSE EXCLUDED."CreatedAtUtc" END
-				""", token);
+			await PlaceBlockAsync(actorId, subjectLegacyUserId, now, token);
 
 			// Kept from the legacy block path so the existing notification does not silently disappear; it
 			// carries no profile data.
@@ -114,12 +95,40 @@ public sealed class PersonalRelationService(
 			{
 				// Rejected is the legacy "no current contact, may be requested again" state, which is what
 				// "Премахнат контакт може да бъде добавен повторно" needs and what AddFriend already honours.
-				// The block overlay, if any, is deliberately untouched: removing is not unblocking.
+				// Removing is not unblocking, whoever removes: the overlay, if any, is untouched, and a block
+				// the legacy row itself carries moves to the overlay before that row stops saying so.
+				if (relation.Status == FriendshipStatus.Blocked)
+				{
+					await PlaceBlockAsync(blockerId: relation.TargetUserId, subjectId: relation.SenderUserId, now, token);
+				}
+
 				relation.Status = FriendshipStatus.Rejected;
 				await db.SaveChangesAsync(token);
 			}
 			// Nothing to remove: answer with the current state, write nothing (idempotent retry).
 		}, ct);
+
+	private Task PlaceBlockAsync(int blockerId, int subjectId, DateTime now, CancellationToken ct) =>
+		// ONE conflict-tolerant statement rather than read-then-insert. TrustedMutation locks the
+		// caller's DEVICE row, which serializes two attempts from the same device but NOT two devices
+		// of the same account blocking the same person at the same moment - and a retry after a lost
+		// response is routinely sent while the first attempt may still be in flight. A read-then-insert
+		// lets both sides read "no row" and the loser fail on PK_SyncPersonalBlocks, i.e. a 500 for what
+		// is by definition the same outcome. Losing that race IS the idempotent success this operation
+		// promises, because the row the racer wrote is identical to this one's.
+		//
+		// CreatedAtUtc is preserved while the block is already in force, so a retry cannot move the
+		// moment the block started; only re-blocking a LIFTED row re-dates it.
+		db.Database.ExecuteSqlInterpolatedAsync(
+			$"""
+			INSERT INTO "SyncPersonalBlocks" ("BlockerUserId", "SubjectUserId", "CreatedAtUtc", "LiftedAtUtc")
+			VALUES ({blockerId}, {subjectId}, {now}, NULL)
+			ON CONFLICT ("BlockerUserId", "SubjectUserId") DO UPDATE
+			SET "LiftedAtUtc" = NULL,
+			    "CreatedAtUtc" = CASE WHEN "SyncPersonalBlocks"."LiftedAtUtc" IS NULL
+			                          THEN "SyncPersonalBlocks"."CreatedAtUtc"
+			                          ELSE EXCLUDED."CreatedAtUtc" END
+			""", ct);
 
 	/// <summary>
 	/// The shared shape of all three: validate, re-validate trust while holding the device row and commit
@@ -137,7 +146,7 @@ public sealed class PersonalRelationService(
 		}
 
 		// One answer for a stranger and for an id nobody has, so ids cannot be probed.
-		if (!await HaveMetAsync(actorId, subjectLegacyUserId, ct))
+		if ((await Acquaintance.MetAsync(db, actorId, [subjectLegacyUserId], ct)).Count == 0)
 		{
 			return Result<PersonalRelationChange>.Failure("Unknown user.", HttpStatusCode.NotFound);
 		}
@@ -170,20 +179,6 @@ public sealed class PersonalRelationService(
 
 		return Result<PersonalRelationChange>.Success(forActor);
 	}
-
-	/// <summary>
-	/// A friend request ever sent between the two, a block ever placed, or a chat both have ever been in:
-	/// the legacy participant list keeps past participants.
-	/// </summary>
-	private async Task<bool> HaveMetAsync(int actorId, int subjectId, CancellationToken ct) =>
-		await db.Friendships.AsNoTracking().AnyAsync(
-			f => (f.SenderUserId == actorId && f.TargetUserId == subjectId)
-				|| (f.SenderUserId == subjectId && f.TargetUserId == actorId), ct)
-		|| await db.SyncPersonalBlocks.AsNoTracking().AnyAsync(
-			b => (b.BlockerUserId == actorId && b.SubjectUserId == subjectId)
-				|| (b.BlockerUserId == subjectId && b.SubjectUserId == actorId), ct)
-		|| await db.Chats.AsNoTracking().AnyAsync(
-			c => c.Users.Any(u => u.Id == actorId) && c.Users.Any(u => u.Id == subjectId), ct);
 
 	/// <summary>
 	/// One side's committed view of the relation. Shared by the HTTP answer, both live copies and
