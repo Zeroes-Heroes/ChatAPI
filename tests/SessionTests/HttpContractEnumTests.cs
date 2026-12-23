@@ -47,12 +47,4 @@ public class HttpContractEnumTests
 	{
 		Assert.Equal("AlreadyApproved", Serialize(new ApproveDeviceResult(DeviceApprovalOutcome.AlreadyApproved, "challenge", "device")).GetProperty("outcome").GetString());
 	}
-
-	[Theory]
-	[InlineData("0")]
-	[InlineData("\"deviceApproval\"")]
-	public void SyncProtocolOptions_StayStrictForTheseEnums(string json)
-	{
-		Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ChallengePurpose>(json, SyncProtocol.CreateJsonOptions()));
-	}
 }

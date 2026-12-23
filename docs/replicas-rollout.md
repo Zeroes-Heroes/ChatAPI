@@ -119,8 +119,10 @@ The client reads the `session-control` reason:
 
 The client repository's `scripts/end-to-end-sync.sh` (its `docs/end-to-end-sync.md`) runs two local
 replicas against the shared PostgreSQL, Redis and RabbitMQ. It checks cross-replica delivery, a
-`SIGKILL` after commit, a rolling stop with `Draining`, a 10/0 to 5/5 rebalance, a single replica, and
-a Redis outage. During the outage `DependencyUnavailable` reaches the connections on both replicas,
-readiness stays 200, and live delivery returns after the restore. Revoke and logout on one replica
-send the notice to the other replica at once; the connection there closes at the next session sweep
-(up to `PollInterval`, 15 s).
+`SIGKILL` after commit before the answer, a crashed publisher's lease taken over by the other replica,
+a rolling stop with `Draining`, a 10/0 to 5/5 rebalance, a single replica, and a Redis outage. During
+the outage `DependencyUnavailable` reaches the connections on both replicas and readiness stays 200;
+after the restore `LiveReady` returns and a Check finds the change missed during the outage. Revoke and
+logout on one replica send a best-effort notice to the connection on the other replica (the harness
+requires it within 10 s); that connection closes at the next session sweep (up to `PollInterval`,
+15 s).
