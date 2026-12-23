@@ -45,7 +45,7 @@ public sealed class SyncProjection(
 	IChatAccessAuthority authority,
 	ILogger<SyncProjection> logger)
 {
-	/// <summary>One message and the status changes a page reports with it - added to a page whole, never split.</summary>
+	/// <summary>One message and the status changes a page reports with it.</summary>
 	public sealed record MessageGroup(long MessageSequence, IReadOnlyList<SyncChange> Changes);
 
 	/// <summary>

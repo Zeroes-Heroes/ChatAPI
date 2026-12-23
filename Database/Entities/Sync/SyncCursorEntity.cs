@@ -75,7 +75,12 @@ public class SyncCursorEntity
 	/// <summary>The fixed upper bound this enumeration may never pass, even if the stream has grown since.</summary>
 	public long UpperBoundSequence { get; set; }
 
-	/// <summary>Set once this cursor has answered: the exact inclusive end it issued.</summary>
+	/// <summary>
+	/// Set once this cursor has answered: the inclusive end it issued, cut at the upper bound (the closing
+	/// changes of a history lie past it, and the continuation's own start says which of them were issued).
+	/// Negative when the page ended inside the one message at <see cref="FromSequence"/> because it has more
+	/// statuses than a page holds: the negated key of the last change issued.
+	/// </summary>
 	public long? IssuedThroughSequence { get; set; }
 
 	/// <summary>The continuation minted for the page this cursor answered, null when that page was terminal.</summary>

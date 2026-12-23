@@ -27,8 +27,22 @@ public sealed class SyncPageService(
 {
 	private static readonly JsonSerializerOptions SyncJson = SyncProtocol.CreateJsonOptions();
 
-	/// <summary>One unit a page may not split: a message with the statuses reported alongside it, or one journal change.</summary>
-	private sealed record PageGroup(long Position, IReadOnlyList<SyncChange> Changes);
+	/// <summary>
+	/// One position of an enumeration: a message with the statuses reported alongside it, one journal change,
+	/// or one closing change of a history. A page takes it whole. Only a message with more statuses than a
+	/// page holds has <paramref name="Keys"/>: one ascending, stable key per change, and a page may end
+	/// between two different ones.
+	/// </summary>
+	private sealed record PageGroup(long Position, IReadOnlyList<SyncChange> Changes, IReadOnlyList<long>? Keys = null);
+
+	/// <summary>
+	/// The groups one page answers. <paramref name="CutAfterKey"/> is set when the only group is cut, and
+	/// <paramref name="Complete"/> when nothing of the enumeration follows.
+	/// </summary>
+	private sealed record PageCut(IReadOnlyList<PageGroup> Groups, bool Complete, long? CutAfterKey = null)
+	{
+		public List<SyncChange> Changes => [.. Groups.SelectMany(g => g.Changes)];
+	}
 
 	public async Task<SyncResult<SyncPage>> ReadCatalogAsync(
 		ClaimsPrincipal caller, SyncPageRequest request, CancellationToken ct = default)
@@ -224,118 +238,195 @@ public sealed class SyncPageService(
 
 		if (cursor.IssuedThroughSequence is long issued)
 		{
-			// A retried cursor answers the page it already answered: the same range, the same
-			// continuation, the same terminal flag.
-			IReadOnlyList<PageGroup>? replayGroups = await LoadAsync(
-				load, context, cursor.FromSequence, issued, SyncProtocol.MaxPageItems, ct);
-			if (replayGroups is null)
+			// A retried cursor answers the page it already answered: the same range, the same continuation,
+			// the same terminal flag. Statuses added since can make that page too large; the device cannot
+			// have applied a page it never got, so the cursor is then answered anew.
+			PageCut? replay = await ReplayAsync(load, context, cursor, issued, ct);
+			if (replay is null)
 			{
 				return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
 			}
 
-			List<SyncChange> replayChanges = [.. replayGroups.SelectMany(g => g.Changes)];
-			if (cursor.IsTerminal)
+			if (Fits(context, replay, cursor.UpperBoundSequence))
 			{
-				replayChanges.AddRange(await TerminalChangesAsync(context, ct));
+				return SyncResult<SyncPage>.Ok(Page(
+					context, replay.Changes, Through(replay, cursor.UpperBoundSequence), cursor.IsTerminal, cursor.NextCursorId));
 			}
-
-			return SyncResult<SyncPage>.Ok(Page(context, replayChanges, issued, cursor.IsTerminal, cursor.NextCursorId));
 		}
 
-		IReadOnlyList<PageGroup>? groups = await LoadAsync(
-			load, context, cursor.FromSequence, cursor.UpperBoundSequence, limit, ct);
-		if (groups is null)
+		(IReadOnlyList<PageGroup> Groups, bool AtEnd)? loaded = await LoadAsync(load, context, cursor, end: long.MaxValue, limit, ct);
+		if (loaded is null)
 		{
 			return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
 		}
 
-		List<PageGroup> fitted = [];
-		int items = 0;
-		foreach (PageGroup group in groups)
-		{
-			// "Pages are bounded by both 100 items and 1048576 serialized UTF-8 bytes" - and a group is
-			// never split, so the first one is always taken even if it is large on its own.
-			if (fitted.Count > 0 && items + group.Changes.Count > SyncProtocol.MaxPageItems)
-			{
-				break;
-			}
-
-			fitted.Add(group);
-			items += group.Changes.Count;
-		}
-
-		long through = fitted.Count > 0 ? fitted[^1].Position : cursor.UpperBoundSequence;
-		bool complete = through >= cursor.UpperBoundSequence;
-
-		List<SyncChange> changes = [.. fitted.SelectMany(g => g.Changes)];
-		if (complete)
-		{
-			changes.AddRange(await TerminalChangesAsync(context, ct));
-		}
+		PageCut page = Fit(loaded.Value.Groups, loaded.Value.AtEnd);
 
 		// The byte cap is enforced on the real serialized page, including keys and envelopes, by dropping
 		// whole groups until it fits.
-		while (Oversized(context, changes, through, complete))
+		while (!Fits(context, page, cursor.UpperBoundSequence))
 		{
-			if (fitted.Count <= 1)
+			if (page.Groups.Count > 1)
 			{
-				// A single group that cannot fit the cap fails explicitly rather than producing an
-				// unbounded response - the contract's own rule for an individual entity over the cap.
-				logger.LogError(
-					"Sync page for session {SyncSessionId} cannot fit one change group inside the page cap.", session.Id);
-				return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
+				page = new PageCut([.. page.Groups.Take(page.Groups.Count - 1)], Complete: false);
+				continue;
 			}
 
-			fitted.RemoveAt(fitted.Count - 1);
-			through = fitted[^1].Position;
-			complete = through >= cursor.UpperBoundSequence;
-			changes = [.. fitted.SelectMany(g => g.Changes)];
-			if (complete)
+			if (page.Groups.Count == 1 && Cut(page.Groups[0], page.Groups[0].Changes.Count / 2) is PageCut smaller)
 			{
-				changes.AddRange(await TerminalChangesAsync(context, ct));
+				page = smaller;
+				continue;
 			}
+
+			// What cannot be divided and does not fit the cap fails explicitly rather than producing an
+			// unbounded response - the contract's own rule for an individual entity over the cap.
+			logger.LogError(
+				"Sync page for session {SyncSessionId} cannot fit one change group inside the page cap.", session.Id);
+			return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
 		}
 
+		long through = Through(page, cursor.UpperBoundSequence);
+		bool complete = page.Complete;
+
 		string? nextToken = null;
-		cursor.IssuedThroughSequence = through;
+		cursor.IssuedThroughSequence = page.CutAfterKey is long key ? -key : through;
 		cursor.IsTerminal = complete;
+		cursor.NextCursorId = null;
 		if (!complete)
 		{
 			SyncCursorEntity next = cursors.Mint(
 				session, context.Surface, cursor.StreamKind, cursor.ChatId, cursor.MembershipId,
-				through + 1, cursor.UpperBoundSequence, now);
+				page.CutAfterKey is null ? page.Groups[^1].Position + 1 : page.Groups[^1].Position, cursor.UpperBoundSequence, now);
 			cursor.NextCursorId = next.Id;
 			nextToken = next.Id;
 		}
 
 		await db.SaveChangesAsync(ct);
 
-		return SyncResult<SyncPage>.Ok(Page(context, changes, through, complete, nextToken));
+		return SyncResult<SyncPage>.Ok(Page(context, page.Changes, through, complete, nextToken));
+	}
+
+	/// <summary>The page this cursor answered before, read again; null while a message key cannot be opened.</summary>
+	private async Task<PageCut?> ReplayAsync(
+		Func<PageContext, long, long, int, CancellationToken, Task<IReadOnlyList<PageGroup>>> load,
+		PageContext context, SyncCursorEntity cursor, long issued, CancellationToken ct)
+	{
+		// The continuation starts right behind what this page answered, also among the closing changes,
+		// which lie past the bound IssuedThroughSequence may state.
+		long end = cursor.IsTerminal ? long.MaxValue
+			: issued < 0 ? cursor.FromSequence
+			: await db.SyncCursors.AsNoTracking()
+				.Where(c => c.Id == cursor.NextCursorId).Select(c => (long?)c.FromSequence).FirstOrDefaultAsync(ct) - 1 ?? issued;
+
+		(IReadOnlyList<PageGroup> Groups, bool AtEnd)? loaded = await LoadAsync(load, context, cursor, end, SyncProtocol.MaxPageItems, ct);
+		if (loaded is null)
+		{
+			return null;
+		}
+
+		IReadOnlyList<PageGroup> groups = loaded.Value.Groups;
+		if (issued < 0 && groups is [{ Keys: IReadOnlyList<long> keys } only])
+		{
+			return Cut(only, keys.Count(k => k <= -issued)) ?? new PageCut(groups, Complete: false);
+		}
+
+		return new PageCut(groups, cursor.IsTerminal);
 	}
 
 	/// <summary>
-	/// The groups of one range, or null while a permitted message's key is waiting for its master secret.
-	/// The page is then refused without moving its cursor, so a retry of the same request enumerates the
-	/// range again and the scope cannot become DataReady without the message.
+	/// The groups from the cursor's position to <paramref name="end"/>, without the part of the first one an
+	/// earlier page answered, and whether they reach the end of the enumeration. Null while a permitted
+	/// message's key is waiting for its master secret: the page is then refused without moving its cursor, so
+	/// a retry of the same request enumerates the range again and the scope cannot become DataReady without
+	/// the message.
 	/// </summary>
-	private async Task<IReadOnlyList<PageGroup>?> LoadAsync(
+	private async Task<(IReadOnlyList<PageGroup> Groups, bool AtEnd)?> LoadAsync(
 		Func<PageContext, long, long, int, CancellationToken, Task<IReadOnlyList<PageGroup>>> load,
-		PageContext context, long from, long through, int limit, CancellationToken ct)
+		PageContext context, SyncCursorEntity cursor, long end, int limit, CancellationToken ct)
 	{
+		long upper = cursor.UpperBoundSequence;
+		List<PageGroup> groups = [];
 		try
 		{
-			return await load(context, from, through, limit, ct);
+			if (cursor.FromSequence <= Math.Min(upper, end))
+			{
+				groups.AddRange(await load(context, cursor.FromSequence, Math.Min(upper, end), limit, ct));
+			}
 		}
 		catch (MasterSecretUnavailableException ex)
 		{
 			logger.LogWarning(ex, "Sync page for session {SyncSessionId} is refused until a message key can be opened.", context.Session!.Id);
 			return null;
 		}
+
+		if (groups.Count > 0 && groups[0].Keys is IReadOnlyList<long> keys && groups[0].Position == cursor.FromSequence
+			&& await db.SyncCursors.AsNoTracking()
+				.Where(c => c.SyncSessionId == cursor.SyncSessionId && c.NextCursorId == cursor.Id && c.IssuedThroughSequence < 0)
+				.Select(c => -c.IssuedThroughSequence).FirstOrDefaultAsync(ct) is long answered)
+		{
+			int skip = keys.Count(k => k <= answered);
+			groups[0] = new PageGroup(groups[0].Position, [.. groups[0].Changes.Skip(skip)], [.. keys.Skip(skip)]);
+		}
+
+		bool atEnd = end >= upper && (groups.Count == 0 || groups[^1].Position >= upper);
+		if (atEnd)
+		{
+			// The closing changes take the positions behind the last one of the content.
+			groups.AddRange((await TerminalChangesAsync(context, ct))
+				.Select((change, index) => new PageGroup(upper + 1 + index, [change]))
+				.Where(g => g.Position >= cursor.FromSequence && g.Position <= end));
+		}
+
+		return (groups, atEnd);
 	}
 
-	private bool Oversized(PageContext context, List<SyncChange> changes, long through, bool complete) =>
-		JsonSerializer.SerializeToUtf8Bytes(Page(context, changes, through, complete, new string('A', 43)), SyncJson).Length
-			> SyncProtocol.MaxPageBytes;
+	/// <summary>As many whole groups as the item cap holds; one that exceeds it alone is cut, on a page of its own.</summary>
+	private static PageCut Fit(IReadOnlyList<PageGroup> groups, bool atEnd)
+	{
+		int taken = 0;
+		int items = 0;
+		while (taken < groups.Count && items + groups[taken].Changes.Count <= SyncProtocol.MaxPageItems)
+		{
+			items += groups[taken].Changes.Count;
+			taken++;
+		}
+
+		return taken == 0 && groups.Count > 0 && Cut(groups[0], SyncProtocol.MaxPageItems) is PageCut cut
+			? cut
+			: new PageCut([.. groups.Take(taken)], Complete: atEnd && taken == groups.Count);
+	}
+
+	/// <summary>The first changes of a group, at most <paramref name="count"/>, ending between two different keys; null when it cannot be cut there.</summary>
+	private static PageCut? Cut(PageGroup group, int count)
+	{
+		if (group.Keys is not IReadOnlyList<long> keys)
+		{
+			return null;
+		}
+
+		while (count > 0 && count < keys.Count && keys[count] == keys[count - 1])
+		{
+			count--;
+		}
+
+		return count <= 0 || count >= keys.Count
+			? null
+			: new PageCut([new PageGroup(group.Position, [.. group.Changes.Take(count)], [.. keys.Take(count)])], Complete: false, keys[count - 1]);
+	}
+
+	/// <summary>The position a page has covered; a cut group is not covered yet.</summary>
+	private static long Through(PageCut page, long upper) =>
+		page.Groups.Count == 0 ? upper
+		: page.CutAfterKey is null ? Math.Min(page.Groups[^1].Position, upper)
+		: page.Groups[^1].Position - 1;
+
+	private static bool Fits(PageContext context, PageCut page, long upper)
+	{
+		List<SyncChange> changes = page.Changes;
+		return changes.Count <= SyncProtocol.MaxPageItems
+			&& JsonSerializer.SerializeToUtf8Bytes(
+				Page(context, changes, Through(page, upper), page.Complete, new string('A', 43)), SyncJson).Length <= SyncProtocol.MaxPageBytes;
+	}
 
 	private static SyncPage Page(PageContext context, List<SyncChange> changes, long through, bool complete, string? nextCursor) =>
 		new(SyncProtocol.Version,
@@ -369,7 +460,8 @@ public sealed class SyncPageService(
 	/// <summary>
 	/// What a completed CONTENT enumeration of a chat scope owes beyond its messages: the stint's own
 	/// unread counter, its membership snapshot with the ranges it may read, and the durable membership
-	/// events that belong to its history. A journal page delivers each of these at its own position
+	/// events that belong to its history. Each is an item of its own, so any number of them continues on
+	/// further pages. A journal page delivers each of these at its own position
 	/// instead, so it adds nothing here.
 	/// </summary>
 	private async Task<IReadOnlyList<SyncChange>> TerminalChangesAsync(PageContext context, CancellationToken ct)
@@ -506,12 +598,42 @@ public sealed class SyncPageService(
 		// the enumeration, so one broken record cannot block the rest of the permitted set.
 		Dictionary<long, SyncProjection.MessageGroup> bySequence = described.ToDictionary(g => g.MessageSequence);
 
-		return
+		List<PageGroup> groups = [];
+		foreach (SyncMessageEntity message in messages)
+		{
+			IReadOnlyList<SyncChange> changes = bySequence.TryGetValue(message.MessageSequence, out SyncProjection.MessageGroup? group)
+				? group.Changes : [];
+			groups.Add(changes.Count > SyncProtocol.MaxPageItems
+				? await DivisibleAsync(message.MessageSequence, changes, ct)
+				: new PageGroup(message.MessageSequence, changes));
+		}
+
+		return groups;
+	}
+
+	/// <summary>
+	/// A message with more statuses than a page holds: the message first, then its people by their permanent
+	/// user number, then the device's own progress. By person and not by account context, because a fresh
+	/// start replaces a context between two pages; a person who reports for the first time in between also
+	/// has a journal entry above this session's bound, so the delta delivers them.
+	/// </summary>
+	private async Task<PageGroup> DivisibleAsync(long position, IReadOnlyList<SyncChange> changes, CancellationToken ct)
+	{
+		string[] people = [.. changes.Where(c => c.RecipientState is not null).Select(c => c.RecipientState!.RecipientAccountContextId).Distinct()];
+		Dictionary<string, int> numbers = await db.SyncAccounts.AsNoTracking()
+			.Where(a => people.Contains(a.Id))
+			.ToDictionaryAsync(a => a.Id, a => a.LegacyUserId, StringComparer.Ordinal, ct);
+
+		(SyncChange Change, long Key)[] keyed =
 		[
-			.. messages.Select(message => new PageGroup(
-				message.MessageSequence,
-				bySequence.TryGetValue(message.MessageSequence, out SyncProjection.MessageGroup? group) ? group.Changes : [])),
+			.. changes.Select(c => (c, c.Kind switch
+			{
+				ChangeKind.Message => 1L,
+				ChangeKind.RecipientState => 2L + numbers[c.RecipientState!.RecipientAccountContextId],
+				_ => long.MaxValue,
+			})).OrderBy(c => c.Item2),
 		];
+		return new PageGroup(position, [.. keyed.Select(k => k.Change)], [.. keyed.Select(k => k.Key)]);
 	}
 
 	/// <summary>Delta of one chat stream: the journal, each pointer resolved into the payload the caller may see.</summary>
