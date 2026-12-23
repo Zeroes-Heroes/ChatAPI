@@ -16,13 +16,16 @@ namespace Services.Contacts.Interface;
 /// the block row's primary key is the ordered pair, so a second block updates one row instead of
 /// writing a second record, and unblocking an already-lifted block (or removing an already-removed
 /// contact) answers with the current state and writes nothing.
+///
+/// All three answer 404 for a person the caller has never met (no friend request, block or common chat,
+/// past ones included), exactly as for an id that does not exist.
 /// </summary>
 public interface IPersonalRelationService
 {
 	/// <summary>
 	/// The caller blocks <paramref name="subjectLegacyUserId"/>: new personal correspondence between them
 	/// stops at once, shared groups are untouched, and the subject loses the caller's profile data. The
-	/// caller's own view of the subject is kept (it is the caller's own block list).
+	/// caller's own view of the subject does not change: a contact stays known, a stranger stays unknown.
 	/// </summary>
 	Task<Result<PersonalRelationChange>> BlockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default);
 
@@ -45,8 +48,8 @@ public interface IPersonalRelationService
 /// <summary>
 /// One committed relation change, in the legacy ids every reachable surface speaks. Returned to the
 /// caller (so its own UI applies the change without waiting for the event) and broadcast to both
-/// parties - each with its OWN copy, because the two sides do not see the same thing: the blocker keeps
-/// the subject's profile, the subject gets <see cref="ProfileIdentity.Unknown"/>.
+/// parties - each with its OWN copy, because the two sides do not see the same thing: the blocker of a
+/// contact keeps the subject's profile, the subject gets <see cref="ProfileIdentity.Unknown"/>.
 /// </summary>
 /// <param name="FriendshipStatus">The relation status as THIS recipient should display it (the legacy status, with an active block of this recipient's own projected onto it).</param>
 /// <param name="IsInitiator">Whether this recipient is the sender of the underlying friend request - the flag the client's own contact lists filter by.</param>

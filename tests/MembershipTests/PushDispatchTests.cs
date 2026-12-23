@@ -508,6 +508,10 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 			db.Friendships.Add(new FriendshipEntity(other.LegacyUserId, actor.LegacyUserId));
 			await db.SaveChangesAsync();
 		}
+		else if (kind is SyncPushKind.Blocked)
+		{
+			await MembershipTestContext.BefriendAsync(db, other.LegacyUserId, actor.LegacyUserId);
+		}
 
 		string otherPhone = (await db.Users.AsNoTracking().SingleAsync(u => u.Id == other.LegacyUserId)).Phone;
 

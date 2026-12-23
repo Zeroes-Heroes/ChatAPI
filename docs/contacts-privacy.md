@@ -3,8 +3,8 @@
 Stage 09 only (plan/09-contacts-privacy.md). Adds `Services/Contacts/` — the single owner of what is
 between two people — and `Services/Authorship/` — the author rights a future edit/delete will need. It
 wires both into the entrypoints that exist today: `GET /friends`, `POST /friends/add/{phone}`,
-`POST /friends/request-respond`, the new `POST /friends/block|unblock|remove`, `GET /chat/get-chats`,
-`GET /chat/history`, the hub's `send-message`, and the push fan-out.
+`POST /friends/resend`, `POST /friends/request-respond`, `POST /friends/block|unblock|remove`,
+`GET /chat/get-chats`, `GET /chat/history`, the hub's `send-message`, and the push fan-out.
 
 Stage 07's `IPersonalBlockDirectory` said this would happen here ("Stage 09 owns the full personal-block
 model … this interface is the single place that would change"); it is now a thin adapter over the new
@@ -32,8 +32,30 @@ separate directional overlay, projected onto what a client sees by
 `PersonalRelationProjection.Project`. That is what makes "Отблокирането възстановява достъпа за новата
 кореспонденция" exact: unblocking removes the overlay and the underlying `Accepted` relation applies
 again, with no "previous status" to store and get wrong. **Removing a contact** is the legacy
-`Rejected` status, now writable by *either* party — which is also what already makes "Премахнат контакт
-може да бъде добавен повторно" true in `AddFriend`.
+`Rejected` status, now writable by *either* party; "Премахнат контакт може да бъде добавен повторно"
+is a new request over that row.
+
+## Friend requests
+
+A pair keeps one `Friendships` row, whose `SenderUserId`/`TargetUserId` always name the sender and the
+recipient of the **latest** request.
+
+| Call | Accepted when | Otherwise |
+| --- | --- | --- |
+| `POST /friends/add/{phone}` | the pair has no row, or a `Rejected` one, and no block; the caller becomes the row's sender | 403 for a block, 409 for `Pending`/`Accepted` |
+| `POST /friends/resend?userId=` | the same, and the caller is the sender of the pair's `Rejected` row | 404 for anyone else, exactly as for an unknown id |
+| `POST /friends/request-respond?userId=&status=` | the row is `Pending` and the caller is its recipient | 404 when that person has sent the caller no request, 409 when the request is no longer `Pending`; repeating the committed answer succeeds and announces nothing |
+
+`resend` exists because a person who is no longer a contact reads `unknown`, so the client has no phone
+to call `add` with. Every condition is read again under the pair's lock: of two simultaneous requests
+from both sides one becomes `Pending` and the other gets 409, and an answer that waited behind a removal
+does not restore the contact. A block through `request-respond` is `POST /friends/block`.
+
+## Who can be acted on
+
+`POST /friends/block|unblock|remove` accept a person the caller has **met**: a `Friendships` row, a block
+row (also a lifted one) or a common chat, including one that either of them has left. Anyone else gets the
+404 of an id that does not exist, so user ids cannot be probed through these endpoints.
 
 ## The correspondence gate
 
@@ -65,15 +87,16 @@ relation was ended.
 `IProfileVisibility` is the only resolver. A subject is **known** to a viewer when
 
 1. it is the viewer itself; or
-2. the viewer **actively blocks** the subject — a viewer must be able to read its own block list, which
-   is the only place a block can be lifted; or
-3. a `Friendships` row exists between them with status `Pending` or `Accepted`, **and** the subject does
-   not actively block the viewer.
+2. a `Friendships` row exists between them with status `Pending` or `Accepted` (or a legacy `Blocked`,
+   which replaced a request its blocker could see), **and** the subject does not actively block the viewer.
 
 Everyone else reads `ProfileIdentity.Unknown` — the literal name `"unknown"` and an empty phone: a
-stranger sharing a group, a removed contact, a rejected request, and a party that has been blocked. It
+stranger sharing a group, a removed contact, a rejected request, and the blocker of the viewer. It
 fails closed (an unresolvable or non-existent id answers Unknown rather than being skipped), and it is
-deliberately **directional**: after A blocks B, A still sees B (its own block list), B sees `unknown`.
+deliberately **directional**: after A blocks its contact B, A still sees B, B sees `unknown`.
+
+A viewer's own block neither discloses nor hides. A blocked stranger is listed in the viewer's block list
+as `unknown`, with the user id the block is lifted by.
 
 `Pending` discloses on purpose: a friend request is an explicit disclosure by whoever typed that phone
 number, and its recipient needs the identity to answer it at all.
@@ -113,7 +136,7 @@ mutation here: a read-time answer is not a write-time authorization.
 ## Locks, concurrency and recovery
 
 - **Lock order: account → device → session → pair → chat → catalog.** Every relation write — `POST /friends/block`,
-  `unblock`, `remove`, `add/{targetPhone}` and `request-respond` — runs inside `TrustedMutation`
+  `unblock`, `remove`, `add/{targetPhone}`, `resend` and `request-respond` — runs inside `TrustedMutation`
   (account → device → session) and first takes the pair's advisory lock through
   `PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync`, then reads the suspension. Only when
   the suspension flips does `AppendIfFlippedAsync` take each projected Direct chat's counter (ascending

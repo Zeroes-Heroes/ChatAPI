@@ -45,55 +45,56 @@ public class FriendshipService(
 		if (senderUserId == targetUser.Id)
 			return Result<FriendshipDTO>.Failure("You cannot add yourself as a friend.");
 
-		// Stage 09: "блокираният не може да добавя блокиралия го". Checked here as well as at the commit
-		// below, so a blocked party gets the refusal instead of a half-written request; the authoritative
-		// re-check is inside the transaction.
-		PersonalBlockPair blocks = await relations.BlocksBetweenAsync(senderUserId, targetUser.Id);
-		if (blocks.AnyBlock)
-			return Result<FriendshipDTO>.Failure("You cannot add this contact.", HttpStatusCode.Forbidden);
+		return await SendRequestAsync(senderUserId, targetUser.Id, actingUser, resendOnly: false);
+	}
 
-		FriendshipEntity? friendship = await friendRepo.GetAnyFriendshipByUserIds([senderUserId, targetUser.Id]);
+	public Task<Result<FriendshipDTO>> ResendFriendRequest(int senderUserId, int targetUserId, ClaimsPrincipal actingUser) =>
+		SendRequestAsync(senderUserId, targetUserId, actingUser, resendOnly: true);
 
-		if (friendship is not null && friendship.Status != FriendshipStatus.Rejected)
-			return Result<FriendshipDTO>.Failure("You already have relations with this user.", HttpStatusCode.Conflict);
+	private async Task<Result<FriendshipDTO>> SendRequestAsync(
+		int senderUserId, int targetUserId, ClaimsPrincipal actingUser, bool resendOnly)
+	{
+		FriendshipEntity? friendship = await friendRepo.GetAnyFriendshipByUserIds([senderUserId, targetUserId]);
+		Result<FriendshipDTO>? refusal = RefuseRequest(
+			senderUserId, friendship, await relations.BlocksBetweenAsync(senderUserId, targetUserId), resendOnly);
+		if (refusal is not null)
+			return refusal;
 
 		// Re-validated, locked, immediately before the friendship row actually commits - see
 		// TrustedMutation's own doc comment; the broadcast to the other party below only runs after.
-		bool refusedByBlock = false;
-		bool alreadyRelated = false;
 		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
 		{
 			bool wasSuspended = await PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
-				dbContext, relations, senderUserId, targetUser.Id, default);
+				dbContext, relations, senderUserId, targetUserId, default);
 
 			// Re-read under the pair's lock: a block, or an answer to an earlier request, committed between
 			// the checks above and here must stop the request, not merely have been absent a moment ago.
-			PersonalBlockPair current = await relations.BlocksBetweenAsync(senderUserId, targetUser.Id);
-			if (current.AnyBlock)
-			{
-				refusedByBlock = true;
-				return;
-			}
-
 			if (friendship is not null)
 				await dbContext.Entry(friendship).ReloadAsync();
 			else
-				friendship = await friendRepo.GetAnyFriendshipByUserIds([senderUserId, targetUser.Id]);
+				friendship = await friendRepo.GetAnyFriendshipByUserIds([senderUserId, targetUserId]);
 
-			if (friendship is not null && friendship.Status != FriendshipStatus.Rejected)
-			{
-				alreadyRelated = true;
+			refusal = RefuseRequest(
+				senderUserId, friendship, await relations.BlocksBetweenAsync(senderUserId, targetUserId), resendOnly);
+			if (refusal is not null)
 				return;
-			}
 
 			if (friendship is null)
-				friendRepo.AddFriendship(senderUserId, targetUser.Id);
+			{
+				friendRepo.AddFriendship(senderUserId, targetUserId);
+			}
 			else
+			{
+				// The pair keeps one row, and only its target may answer: whoever asks now is the sender.
+				friendship.SenderUserId = senderUserId;
+				friendship.TargetUserId = targetUserId;
 				friendship.Status = FriendshipStatus.Pending;
-			notificationDispatcher.StageFriendRequest(targetUser.Id, senderUserId);
+			}
+
+			notificationDispatcher.StageFriendRequest(targetUserId, senderUserId);
 			await friendRepo.SaveChangesAsync();
 			await PersonalCorrespondenceJournal.AppendIfFlippedAsync(
-				dbContext, relations, senderUserId, targetUser.Id, wasSuspended, DateTime.UtcNow, default);
+				dbContext, relations, senderUserId, targetUserId, wasSuspended, DateTime.UtcNow, default);
 		});
 
 		if (!trust.IsTrusted)
@@ -101,27 +102,18 @@ public class FriendshipService(
 			return Result<FriendshipDTO>.Failure("Session is not currently trusted.", HttpStatusCode.Unauthorized);
 		}
 
-		if (refusedByBlock)
-		{
-			return Result<FriendshipDTO>.Failure("You cannot add this contact.", HttpStatusCode.Forbidden);
-		}
-
-		if (alreadyRelated)
-		{
-			return Result<FriendshipDTO>.Failure("You already have relations with this user.", HttpStatusCode.Conflict);
-		}
-
-		UserEntity senderUser = (await userRepo.GetUserNoTracking(senderUserId))!;
+		if (refusal is not null)
+			return refusal;
 
 		// Stage 09: even here the identity goes through the one resolver, from the RECIPIENT's point of
 		// view, so the live event cannot disclose more than GET /friends would. A pending request is a
 		// disclosing relation (its recipient has to know who is asking), so this normally resolves to the
 		// sender's own name and phone - but it is the resolver that decides, not this call site.
-		ProfileIdentity senderAsSeenByTarget = await profiles.ResolveAsync(targetUser.Id, senderUserId);
+		ProfileIdentity senderAsSeenByTarget = await profiles.ResolveAsync(targetUserId, senderUserId);
 
 		// Send a notification (event) to the targeted user (receiver of the friend request).
 		await hubContext.Clients
-			.GetUserById(targetUser.Id)
+			.GetUserById(targetUserId)
 			.SendAsync(
 				NewFriendRequest,
 				new FriendshipDTO(
@@ -129,13 +121,31 @@ public class FriendshipService(
 					(int)FriendshipStatus.Pending, IsInitiator: false, senderAsSeenByTarget.IsKnown,
 					BlockedByMe: false, CorrespondenceSuspended: true));
 
-		ProfileIdentity targetAsSeenBySender = await profiles.ResolveAsync(senderUserId, targetUser.Id);
+		ProfileIdentity targetAsSeenBySender = await profiles.ResolveAsync(senderUserId, targetUserId);
 
 		return Result<FriendshipDTO>.Success(
 			new FriendshipDTO(
-				targetUser.Id, targetAsSeenBySender.Name, targetAsSeenBySender.Phone,
+				targetUserId, targetAsSeenBySender.Name, targetAsSeenBySender.Phone,
 				(int)FriendshipStatus.Pending, IsInitiator: true, targetAsSeenBySender.IsKnown,
 				BlockedByMe: false, CorrespondenceSuspended: true));
+	}
+
+	private static Result<FriendshipDTO>? RefuseRequest(
+		int senderUserId, FriendshipEntity? friendship, PersonalBlockPair blocks, bool resendOnly)
+	{
+		// Only the person who sent the earlier request identified the other party by phone, so an id from
+		// anyone else gets the answer an unknown id gets.
+		if (resendOnly && friendship?.SenderUserId != senderUserId)
+			return Result<FriendshipDTO>.Failure("Could not find a friend request.", HttpStatusCode.NotFound);
+
+		// Stage 09: "блокираният не може да добавя блокиралия го".
+		if (blocks.AnyBlock)
+			return Result<FriendshipDTO>.Failure("You cannot add this contact.", HttpStatusCode.Forbidden);
+
+		if (friendship is not null && friendship.Status != FriendshipStatus.Rejected)
+			return Result<FriendshipDTO>.Failure("You already have relations with this user.", HttpStatusCode.Conflict);
+
+		return null;
 	}
 
 	/// <summary>
@@ -240,10 +250,29 @@ public class FriendshipService(
 
 		// Re-validated, locked, immediately before the status change actually commits - see
 		// TrustedMutation's own doc comment; the broadcast to the original sender below only runs after.
+		Result? unchanged = null;
 		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
 		{
 			bool wasSuspended = await PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
 				dbContext, relations, senderUserId, targetUserId, default);
+
+			// The request may have been answered, withdrawn or sent again the other way round while this waited.
+			await dbContext.Entry(friendship).ReloadAsync();
+			if (friendship.SenderUserId != senderUserId)
+			{
+				unchanged = Result.Failure("Could not find a friend request.", HttpStatusCode.NotFound);
+				return;
+			}
+
+			if (friendship.Status != FriendshipStatus.Pending)
+			{
+				// A retry after a lost response repeats the committed answer; it must not announce it twice.
+				unchanged = friendship.Status == newStatus
+					? Result.Success()
+					: Result.Failure("This friend request is no longer pending.", HttpStatusCode.Conflict);
+				return;
+			}
+
 			friendship.Status = newStatus;
 			if (newStatus is FriendshipStatus.Accepted)
 				notificationDispatcher.StageFriendAccepted(senderUserId, targetUserId);
@@ -258,6 +287,9 @@ public class FriendshipService(
 		{
 			return Result.Failure("Session is not currently trusted.", HttpStatusCode.Unauthorized);
 		}
+
+		if (unchanged is not null)
+			return unchanged;
 
 		await hubContext.Clients.GetUserById(senderUserId).SendAsync(FriendRequestAnswer, new FriendRequestModelAnswerModel(targetUserId, (int)newStatus));
 		// The answer can flip the v1 send right on both accounts, so the responder's other devices need

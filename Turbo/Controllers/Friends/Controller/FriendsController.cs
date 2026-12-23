@@ -26,6 +26,13 @@ public class FriendsController(IFriendshipService friendshipService, IPersonalRe
 		return StatusCode(result.StatusCode, result.Error);
 	}
 
+	[HttpPost("resend")]
+	public async Task<ActionResult<FriendshipDTO>> ResendFriendRequest([Required] int userId)
+	{
+		Result<FriendshipDTO> result = await friendshipService.ResendFriendRequest(User.Id(), userId, User);
+		return result.IsSuccess ? result.Data : StatusCode(result.StatusCode, result.Error);
+	}
+
 	[HttpGet]
 	public Task<IEnumerable<FriendshipDTO>> GetUserFriendships(FriendshipStatus? status, bool? isInitiator) =>
 		friendshipService.GetUserFriendships(User.Id(), status, isInitiator);

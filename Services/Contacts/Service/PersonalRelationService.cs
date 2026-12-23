@@ -86,13 +86,9 @@ public sealed class PersonalRelationService(
 			// only one that makes "Отблокирането възстановява достъпа" true.
 			//
 			// The replaced status was never recorded, and the legacy endpoint did NOT guarantee it was
-			// Accepted: its [CHAT-23] guard is commented out (FriendshipService.RespondToRequest), so
-			// Rejected -> Blocked was reachable too, and lifting such a row restores more than it replaced.
-			// That is not a privilege escalation - the caller is the row's TargetUserId and can set
-			// Accepted outright through POST /friends/request-respond - and it is bounded: no NEW legacy
-			// Blocked row can be written any more, because that endpoint now routes Blocked to BlockAsync.
-			// Recording the replaced status is deliberately not introduced for this finite historical set;
-			// blocks written from this stage on carry no legacy status at all.
+			// Accepted: Rejected -> Blocked was reachable too, so lifting such a row can restore more than it
+			// replaced. The set is finite: that endpoint routes Blocked to BlockAsync, so no new legacy
+			// Blocked row can be written, and blocks written there carry no legacy status at all.
 			FriendshipEntity? legacyBlock = await db.Friendships
 				.FirstOrDefaultAsync(f => f.Status == FriendshipStatus.Blocked
 					&& f.TargetUserId == actorId && f.SenderUserId == subjectLegacyUserId, token);
@@ -140,7 +136,8 @@ public sealed class PersonalRelationService(
 			return Result<PersonalRelationChange>.Failure("You cannot do this to yourself.", HttpStatusCode.BadRequest);
 		}
 
-		if (!await db.Users.AsNoTracking().AnyAsync(u => u.Id == subjectLegacyUserId, ct))
+		// One answer for a stranger and for an id nobody has, so ids cannot be probed.
+		if (!await HaveMetAsync(actorId, subjectLegacyUserId, ct))
 		{
 			return Result<PersonalRelationChange>.Failure("Unknown user.", HttpStatusCode.NotFound);
 		}
@@ -164,15 +161,29 @@ public sealed class PersonalRelationService(
 		PersonalRelationChange forActor = await DescribeAsync(actorId, subjectLegacyUserId, ct);
 		PersonalRelationChange forSubject = await DescribeAsync(subjectLegacyUserId, actorId, ct);
 
-		// Each side gets its OWN copy: the two do not see the same thing (the blocker keeps the subject's
-		// profile, the subject reads "unknown"), so this is two payloads rather than one reinterpreted by
-		// the client. Equal visibility over SignalR and HTTP: both are built by the same resolver that
+		// Each side gets its OWN copy: the two do not see the same thing (the blocker of a contact
+		// keeps the subject's profile, the subject reads "unknown"), so this is two payloads rather than
+		// one reinterpreted by the client. Equal visibility over SignalR and HTTP: both are built by the same resolver that
 		// GET /friends uses.
 		await hubContext.Clients.GetUserById(actorId).SendAsync(PersonalRelationChanged, forActor, ct);
 		await hubContext.Clients.GetUserById(subjectLegacyUserId).SendAsync(PersonalRelationChanged, forSubject, ct);
 
 		return Result<PersonalRelationChange>.Success(forActor);
 	}
+
+	/// <summary>
+	/// A friend request ever sent between the two, a block ever placed, or a chat both have ever been in:
+	/// the legacy participant list keeps past participants.
+	/// </summary>
+	private async Task<bool> HaveMetAsync(int actorId, int subjectId, CancellationToken ct) =>
+		await db.Friendships.AsNoTracking().AnyAsync(
+			f => (f.SenderUserId == actorId && f.TargetUserId == subjectId)
+				|| (f.SenderUserId == subjectId && f.TargetUserId == actorId), ct)
+		|| await db.SyncPersonalBlocks.AsNoTracking().AnyAsync(
+			b => (b.BlockerUserId == actorId && b.SubjectUserId == subjectId)
+				|| (b.BlockerUserId == subjectId && b.SubjectUserId == actorId), ct)
+		|| await db.Chats.AsNoTracking().AnyAsync(
+			c => c.Users.Any(u => u.Id == actorId) && c.Users.Any(u => u.Id == subjectId), ct);
 
 	/// <summary>
 	/// One side's committed view of the relation. Shared by the HTTP answer, both live copies and

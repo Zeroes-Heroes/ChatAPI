@@ -31,9 +31,7 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 			.Select(u => new { u.Id, u.Name, u.Phone })
 			.ToListAsync(ct);
 
-		// A relation row in either direction, with the status that decides. Blocked is read as "no
-		// disclosing relation": the block overlay below is what actually governs those pairs, and a legacy
-		// Blocked row is exactly such a pair.
+		// A relation row in either direction, with the status that decides.
 		var related = await db.Friendships.AsNoTracking()
 			.Where(f => (f.SenderUserId == viewerLegacyUserId && subjects.Contains(f.TargetUserId))
 				|| (f.TargetUserId == viewerLegacyUserId && subjects.Contains(f.SenderUserId)))
@@ -45,7 +43,7 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 			.ToListAsync(ct);
 
 		HashSet<int> disclosing = [.. related
-			.Where(r => r.Status is FriendshipStatus.Accepted or FriendshipStatus.Pending)
+			.Where(r => Discloses(r.Status))
 			.Select(r => r.OtherId)];
 
 		IReadOnlyDictionary<int, PersonalBlockPair> blocks = await relations.BlocksBetweenAsync(viewerLegacyUserId, subjects, ct);
@@ -56,9 +54,6 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 
 			bool known =
 				person.Id == viewerLegacyUserId
-				// The viewer's own block list: without this a viewer could never see whom it blocked, and
-				// so could never lift the block.
-				|| pair.ViewerBlockedSubject
 				|| (disclosing.Contains(person.Id) && !pair.SubjectBlockedViewer);
 
 			if (known)
@@ -96,11 +91,10 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 			.ToListAsync(ct);
 
 		HashSet<int> disclosing = [.. related
-			.Where(r => r.Status is FriendshipStatus.Accepted or FriendshipStatus.Pending)
+			.Where(r => Discloses(r.Status))
 			.Select(r => r.ViewerId)];
 
-		// Asked from the SUBJECT's side, so the pair is read the other way round: "the subject blocked
-		// this viewer" is what hides it, and "this viewer blocked the subject" is the own-block-list rule.
+		// Asked from the SUBJECT's side, so "the subject blocked this viewer" is ViewerBlockedSubject here.
 		IReadOnlyDictionary<int, PersonalBlockPair> blocks = await relations.BlocksBetweenAsync(subjectLegacyUserId, viewers, ct);
 
 		foreach (int viewer in viewers)
@@ -111,10 +105,7 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 			}
 
 			PersonalBlockPair pair = blocks.TryGetValue(viewer, out PersonalBlockPair p) ? p : PersonalBlockPair.None;
-			bool viewerBlockedSubject = pair.SubjectBlockedViewer;
-			bool subjectBlockedViewer = pair.ViewerBlockedSubject;
-
-			if (viewerBlockedSubject || (disclosing.Contains(viewer) && !subjectBlockedViewer))
+			if (disclosing.Contains(viewer) && !pair.ViewerBlockedSubject)
 			{
 				known.Add(viewer);
 			}
@@ -122,6 +113,13 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 
 		return known;
 	}
+
+	/// <summary>
+	/// A legacy <see cref="FriendshipStatus.Blocked"/> row replaced a request its blocker could see; the
+	/// blocked side of it is hidden by the block itself.
+	/// </summary>
+	private static bool Discloses(FriendshipStatus status) =>
+		status is FriendshipStatus.Accepted or FriendshipStatus.Pending or FriendshipStatus.Blocked;
 
 	public async Task<ProfileIdentity> ResolveAsync(int viewerLegacyUserId, int subjectLegacyUserId, CancellationToken ct = default)
 	{

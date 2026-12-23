@@ -7,8 +7,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Contacts.Interface;
 using Services.Contacts.Models;
+using Services.Friendship.Models;
 using Services.Hubs.Models;
 using Services.Membership.Models;
+using Services.Sync.Contracts;
 using Services.Utilities;
 using Services.Utilities.Statics;
 using Xunit;
@@ -158,8 +160,8 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 
 		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
 
-		// The blocker keeps its own block-list entry (otherwise the block could never be lifted);
-		// the blocked party loses the blocker's profile.
+		// The blocker keeps the profile its contact already disclosed; the blocked party loses the
+		// blocker's profile.
 		Assert.True((await profiles.ResolveAsync(a.LegacyUserId, b.LegacyUserId)).IsKnown);
 		ProfileIdentity blockerAsSeenByBlocked = await profiles.ResolveAsync(b.LegacyUserId, a.LegacyUserId);
 		Assert.False(blockerAsSeenByBlocked.IsKnown);
@@ -205,6 +207,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		TestMember blocked = await context.CreateMemberAsync(db);
 		TestMember other = await context.CreateMemberAsync(db);
 		TestMember third = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, blocked.LegacyUserId, blocker.LegacyUserId);
 
 		await context.PersonalRelations(db).BlockAsync(blocker.Principal, blocked.LegacyUserId);
 
@@ -253,6 +256,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 
 		TestMember a = await context.CreateMemberAsync(db);
 		TestMember b = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, b.LegacyUserId);
 
 		// A lost response followed by a retry is the normal case, so the second attempt must write the
 		// same state rather than a second record of the same fact.
@@ -333,6 +337,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 
 		TestMember a = await context.CreateMemberAsync(db);
 		TestMember b = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, b.LegacyUserId);
 
 		// Revoked at the device, which is exactly what TrustedMutation re-checks while holding that row.
 		SyncDeviceRegistrationEntity device = await db.SyncDeviceRegistrations.FirstAsync(d => d.Id == a.Device.Id);
@@ -423,7 +428,7 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		string phone = (await db.Users.AsNoTracking().SingleAsync(u => u.Id == target.LegacyUserId)).Phone;
 
 		await using AppDbContext holder = context.CreateContext();
-		Task<Result<Services.Friendship.Models.FriendshipDTO>> renewing;
+		Task<Result<FriendshipDTO>> renewing;
 		await using (IDbContextTransaction held = await holder.Database.BeginTransactionAsync())
 		{
 			await Services.Contacts.Service.PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
@@ -453,14 +458,14 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		string phone = (await db.Users.AsNoTracking().SingleAsync(u => u.Id == target.LegacyUserId)).Phone;
 
 		await using AppDbContext holder = context.CreateContext();
-		Result<Services.Friendship.Models.FriendshipDTO> renewed;
+		Result<FriendshipDTO> renewed;
 		await using (IDbContextTransaction held = await holder.Database.BeginTransactionAsync())
 		{
 			await Services.Contacts.Service.PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
 				holder, MembershipTestContext.Relations(holder), sender.LegacyUserId, target.LegacyUserId, default);
 
 			await using AppDbContext adding = context.CreateContext();
-			Task<Result<Services.Friendship.Models.FriendshipDTO>> renewing =
+			Task<Result<FriendshipDTO>> renewing =
 				new MembershipTestContext(fixture).Friendships(adding).AddFriend(sender.LegacyUserId, phone, sender.Principal);
 			await WaitForAdvisoryWaiterAsync(holder, renewing);
 
@@ -479,10 +484,309 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 			.SingleAsync(f => f.SenderUserId == sender.LegacyUserId && f.TargetUserId == target.LegacyUserId)).Status);
 	}
 
-	private static async Task WaitForAdvisoryWaiterAsync(AppDbContext holder, Task pending)
+	[Fact]
+	public async Task BlockingAStrangerMetInAGroup_RevealsNothing_AndTheBlockStaysListedAndLiftable()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		(TestMember a, TestMember stranger, TestMember former) = await GroupOfStrangersAsync(context, db);
+
+		context.Hub.Sent.Clear();
+		Result<PersonalRelationChange> blocked = await context.PersonalRelations(db).BlockAsync(a.Principal, stranger.LegacyUserId);
+
+		Assert.True(blocked.IsSuccess);
+		Assert.True(blocked.Data.BlockedByMe);
+		ProfileIdentity unknown = ProfileIdentity.Unknown(stranger.LegacyUserId);
+		Assert.Equal(unknown, blocked.Data.Profile);
+
+		PersonalRelationChange liveCopy = (PersonalRelationChange)context.Hub.Sent.Single(e =>
+			e.Event == LiveEvents.PersonalRelationChanged && e.Audience.Contains(a.LegacyUserId.ToString())).Payload!;
+		Assert.Equal(unknown, liveCopy.Profile);
+
+		FriendshipDTO listed = Assert.Single(await context.Friendships(db).GetUserFriendships(a.LegacyUserId, FriendshipStatus.Blocked, isInitiator: false));
+		Assert.Equal((stranger.LegacyUserId, unknown.Name, unknown.Phone, false, true),
+			(listed.UserId, listed.Name, listed.Phone, listed.IsKnown, listed.BlockedByMe));
+
+		MemberProfile v1 = Assert.Single((await MembershipTestContext.SyncProfiles(db).ResolveAsync(
+			a.Principal, new ProfileQuery(SyncProtocol.Version, [stranger.Account.Id]))).Value!.Profiles);
+		Assert.False(v1.Known);
+		Assert.Empty(await MembershipTestContext.Profiles(db).ViewersWhoKnowAsync(stranger.LegacyUserId, [a.LegacyUserId]));
+
+		Result<PersonalRelationChange> lifted = await context.PersonalRelations(db).UnblockAsync(a.Principal, stranger.LegacyUserId);
+		Assert.True(lifted.IsSuccess);
+		Assert.False(lifted.Data.BlockedByMe);
+		Assert.Equal(unknown, lifted.Data.Profile);
+		Assert.Empty(await context.Friendships(db).GetUserFriendships(a.LegacyUserId));
+
+		// Someone who is no longer in the group has still met its people.
+		Assert.True((await context.PersonalRelations(db).BlockAsync(former.Principal, stranger.LegacyUserId)).IsSuccess);
+	}
+
+	public enum RelationWrite
+	{
+		Block,
+		Unblock,
+		Remove,
+		BlockThroughRequestRespond,
+	}
+
+	[Theory]
+	[InlineData(RelationWrite.Block)]
+	[InlineData(RelationWrite.Unblock)]
+	[InlineData(RelationWrite.Remove)]
+	[InlineData(RelationWrite.BlockThroughRequestRespond)]
+	public async Task APersonNeverMet_IsAnsweredExactlyLikeAnIdNobodyHas(RelationWrite write)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember a = await context.CreateMemberAsync(db);
+		TestMember neverMet = await context.CreateMemberAsync(db);
+
+		async Task<(bool, string, int)> AnswerAsync(int userId)
+		{
+			if (write is RelationWrite.BlockThroughRequestRespond)
+			{
+				Result answered = await context.Friendships(db).RespondToFriendRequest(userId, a.LegacyUserId, FriendshipStatus.Blocked, a.Principal);
+				return (answered.IsSuccess, answered.Error, answered.StatusCode);
+			}
+
+			IPersonalRelationService relations = context.PersonalRelations(db);
+			Result<PersonalRelationChange> changed = await (write switch
+			{
+				RelationWrite.Block => relations.BlockAsync(a.Principal, userId),
+				RelationWrite.Unblock => relations.UnblockAsync(a.Principal, userId),
+				_ => relations.RemoveContactAsync(a.Principal, userId),
+			});
+			return (changed.IsSuccess, changed.Error, changed.StatusCode);
+		}
+
+		context.Hub.Sent.Clear();
+		(bool isSuccess, string _, int statusCode) = await AnswerAsync(neverMet.LegacyUserId);
+
+		Assert.False(isSuccess);
+		Assert.Equal((int)System.Net.HttpStatusCode.NotFound, statusCode);
+		Assert.Equal(await AnswerAsync(int.MaxValue), await AnswerAsync(neverMet.LegacyUserId));
+		Assert.Empty(context.Hub.Sent);
+		Assert.Equal(0, await db.SyncPersonalBlocks.CountAsync(x => x.BlockerUserId == a.LegacyUserId));
+	}
+
+	[Fact]
+	public async Task ABlockedParty_DoesNotReadItsBlocker_ByBlockingBack()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember a = await context.CreateMemberAsync(db);
+		TestMember b = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, b.LegacyUserId);
+		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
+
+		Result<PersonalRelationChange> back = await context.PersonalRelations(db).BlockAsync(b.Principal, a.LegacyUserId);
+
+		Assert.True(back.IsSuccess);
+		Assert.Equal(ProfileIdentity.Unknown(a.LegacyUserId), back.Data.Profile);
+	}
+
+	[Theory]
+	[InlineData(FriendshipStatus.Accepted, true)]
+	[InlineData(FriendshipStatus.Pending, true)]
+	[InlineData(FriendshipStatus.Rejected, false)]
+	public async Task ABlock_KeepsWhatTheBlockerCouldAlreadySee_AndAddsNothing(FriendshipStatus status, bool isKnown)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember blocker = await context.CreateMemberAsync(db);
+		TestMember other = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(other.LegacyUserId, blocker.LegacyUserId) { Status = status });
+		await db.SaveChangesAsync();
+
+		Result<PersonalRelationChange> blocked = await context.PersonalRelations(db).BlockAsync(blocker.Principal, other.LegacyUserId);
+
+		Assert.True(blocked.IsSuccess);
+		Assert.Equal(isKnown, blocked.Data.Profile.IsKnown);
+	}
+
+	[Fact]
+	public async Task ARequestSentBackAfterARemoval_CanBeAnsweredOnlyByItsRecipient()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember a = await context.CreateMemberAsync(db);
+		TestMember b = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, b.LegacyUserId);
+		await context.PersonalRelations(db).RemoveContactAsync(a.Principal, b.LegacyUserId);
+
+		Assert.True((await context.Friendships(db).AddFriend(b.LegacyUserId, await PhoneOfAsync(db, a), b.Principal)).IsSuccess);
+
+		FriendshipEntity pending = await PairRowAsync(context, a, b);
+		Assert.Equal((b.LegacyUserId, a.LegacyUserId, FriendshipStatus.Pending), (pending.SenderUserId, pending.TargetUserId, pending.Status));
+		Assert.False(Assert.Single(await context.Friendships(db).GetUserFriendships(a.LegacyUserId)).IsInitiator);
+
+		Result own = await context.Friendships(db).RespondToFriendRequest(a.LegacyUserId, b.LegacyUserId, FriendshipStatus.Accepted, b.Principal);
+		Assert.Equal((int)System.Net.HttpStatusCode.NotFound, own.StatusCode);
+		Assert.Equal(FriendshipStatus.Pending, (await PairRowAsync(context, a, b)).Status);
+
+		Result accepted = await context.Friendships(db).RespondToFriendRequest(b.LegacyUserId, a.LegacyUserId, FriendshipStatus.Accepted, a.Principal);
+		Assert.True(accepted.IsSuccess);
+		Assert.Equal(FriendshipStatus.Accepted, (await PairRowAsync(context, a, b)).Status);
+	}
+
+	[Theory]
+	[InlineData(FriendshipStatus.Rejected, FriendshipStatus.Accepted)]
+	[InlineData(FriendshipStatus.Accepted, FriendshipStatus.Rejected)]
+	public async Task AnAnswerToARequestThatIsNotPending_ChangesNothing(FriendshipStatus current, FriendshipStatus answer)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember target = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, target.LegacyUserId) { Status = current });
+		await db.SaveChangesAsync();
+
+		context.Hub.Sent.Clear();
+		Result result = await context.Friendships(db).RespondToFriendRequest(sender.LegacyUserId, target.LegacyUserId, answer, target.Principal);
+
+		Assert.Equal((int)System.Net.HttpStatusCode.Conflict, result.StatusCode);
+		Assert.Equal(current, (await PairRowAsync(context, sender, target)).Status);
+		Assert.Empty(context.Hub.Sent);
+	}
+
+	[Fact]
+	public async Task ARepeatedAnswer_Succeeds_WithoutAnnouncingItAgain()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember target = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, target.LegacyUserId));
+		await db.SaveChangesAsync();
+		Assert.True((await context.Friendships(db).RespondToFriendRequest(
+			sender.LegacyUserId, target.LegacyUserId, FriendshipStatus.Accepted, target.Principal)).IsSuccess);
+
+		context.Hub.Sent.Clear();
+		Result repeated = await context.Friendships(db).RespondToFriendRequest(
+			sender.LegacyUserId, target.LegacyUserId, FriendshipStatus.Accepted, target.Principal);
+
+		Assert.True(repeated.IsSuccess);
+		Assert.Empty(context.Hub.Sent);
+		Assert.Equal(1, await db.SyncPushTasks.CountAsync(t =>
+			t.SubjectUserId == target.LegacyUserId && t.Kind == Database.Enums.Sync.SyncPushKind.FriendAccepted));
+	}
+
+	[Fact]
+	public async Task ConcurrentRequestsFromBothSides_LeaveOnePendingRequest_OwnedByTheOneThatWon()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember a = await context.CreateMemberAsync(db);
+		TestMember b = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(a.LegacyUserId, b.LegacyUserId) { Status = FriendshipStatus.Rejected });
+		await db.SaveChangesAsync();
+		string phoneOfA = await PhoneOfAsync(db, a);
+		string phoneOfB = await PhoneOfAsync(db, b);
+
+		await using AppDbContext holder = context.CreateContext();
+		await using AppDbContext dbA = context.CreateContext();
+		await using AppDbContext dbB = context.CreateContext();
+		Result<FriendshipDTO> fromA;
+		Result<FriendshipDTO> fromB;
+		await using (IDbContextTransaction held = await holder.Database.BeginTransactionAsync())
+		{
+			await Services.Contacts.Service.PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
+				holder, MembershipTestContext.Relations(holder), a.LegacyUserId, b.LegacyUserId, default);
+
+			// B queues first, so the winner is the side that did not send the original request.
+			Task<Result<FriendshipDTO>> asking = new MembershipTestContext(fixture).Friendships(dbB).AddFriend(b.LegacyUserId, phoneOfA, b.Principal);
+			await WaitForAdvisoryWaiterAsync(holder, asking);
+			Task<Result<FriendshipDTO>> askingToo = new MembershipTestContext(fixture).Friendships(dbA).AddFriend(a.LegacyUserId, phoneOfB, a.Principal);
+			await WaitForAdvisoryWaiterAsync(holder, askingToo, waiters: 2);
+			await held.CommitAsync();
+			fromB = await asking;
+			fromA = await askingToo;
+		}
+
+		Assert.True(fromB.IsSuccess);
+		Assert.Equal((int)System.Net.HttpStatusCode.Conflict, fromA.StatusCode);
+		FriendshipEntity row = await PairRowAsync(context, a, b);
+		Assert.Equal((b.LegacyUserId, a.LegacyUserId, FriendshipStatus.Pending), (row.SenderUserId, row.TargetUserId, row.Status));
+		Assert.True((await context.Friendships(db).RespondToFriendRequest(
+			b.LegacyUserId, a.LegacyUserId, FriendshipStatus.Accepted, a.Principal)).IsSuccess);
+	}
+
+	[Theory]
+	[InlineData(false, System.Net.HttpStatusCode.Conflict)]
+	[InlineData(true, System.Net.HttpStatusCode.NotFound)]
+	public async Task AnAcceptThatWaitedBehindARemoval_DoesNotRestoreTheContact(bool askedBack, System.Net.HttpStatusCode expected)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember target = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, target.LegacyUserId));
+		await db.SaveChangesAsync();
+		FriendshipStatus committed = askedBack ? FriendshipStatus.Pending : FriendshipStatus.Rejected;
+
+		await using AppDbContext holder = context.CreateContext();
+		await using AppDbContext answering = context.CreateContext();
+		Result accepted;
+		await using (IDbContextTransaction held = await holder.Database.BeginTransactionAsync())
+		{
+			await Services.Contacts.Service.PersonalCorrespondenceJournal.LockPairAndReadSuspensionAsync(
+				holder, MembershipTestContext.Relations(holder), sender.LegacyUserId, target.LegacyUserId, default);
+
+			Task<Result> accepting = new MembershipTestContext(fixture).Friendships(answering).RespondToFriendRequest(
+				sender.LegacyUserId, target.LegacyUserId, FriendshipStatus.Accepted, target.Principal);
+			await WaitForAdvisoryWaiterAsync(holder, accepting);
+
+			// The other side withdraws the request; in the second case the target's other device then asks itself.
+			FriendshipEntity row = await holder.Friendships.SingleAsync(f => f.SenderUserId == sender.LegacyUserId && f.TargetUserId == target.LegacyUserId);
+			row.Status = committed;
+			if (askedBack)
+			{
+				(row.SenderUserId, row.TargetUserId) = (row.TargetUserId, row.SenderUserId);
+			}
+
+			await holder.SaveChangesAsync();
+			await held.CommitAsync();
+			accepted = await accepting;
+		}
+
+		Assert.Equal((int)expected, accepted.StatusCode);
+		Assert.Equal(committed, (await PairRowAsync(context, sender, target)).Status);
+	}
+
+	/// <summary>Three people who share a group and nothing else; the last one has already been removed from it.</summary>
+	private static async Task<(TestMember A, TestMember Stranger, TestMember Former)> GroupOfStrangersAsync(MembershipTestContext context, AppDbContext db)
+	{
+		TestMember a = await context.CreateMemberAsync(db);
+		TestMember stranger = await context.CreateMemberAsync(db);
+		TestMember former = await context.CreateMemberAsync(db);
+		int[] everyone = [a.LegacyUserId, stranger.LegacyUserId, former.LegacyUserId];
+		ChatEntity group = await MembershipTestContext.CreateLegacyChatAsync(db, "Trip", everyone);
+		await using (IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
+		{
+			await context.Membership(db).ProjectCreatedChatAsync(group.Id, group.Name, everyone);
+			await tx.CommitAsync();
+		}
+
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(a.Principal, group.Id, former.LegacyUserId)).IsSuccess);
+		return (a, stranger, former);
+	}
+
+	private static async Task<string> PhoneOfAsync(AppDbContext db, TestMember member) =>
+		(await db.Users.AsNoTracking().SingleAsync(u => u.Id == member.LegacyUserId)).Phone;
+
+	private static async Task<FriendshipEntity> PairRowAsync(MembershipTestContext context, TestMember a, TestMember b)
+	{
+		int[] pair = [a.LegacyUserId, b.LegacyUserId];
+		await using AppDbContext read = context.CreateContext();
+		return await read.Friendships.AsNoTracking().SingleAsync(f => pair.Contains(f.SenderUserId) && pair.Contains(f.TargetUserId));
+	}
+
+	private static async Task WaitForAdvisoryWaiterAsync(AppDbContext holder, Task pending, int waiters = 1)
 	{
 		using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
-		while (await SyncRecipientsAndCapabilitiesTests.AdvisoryWaitersAsync(holder) < 1)
+		while (await SyncRecipientsAndCapabilitiesTests.AdvisoryWaitersAsync(holder) < waiters)
 		{
 			Assert.False(pending.IsCompleted, "The request did not wait for the pair's lock.");
 			await Task.Delay(10, timeout.Token);

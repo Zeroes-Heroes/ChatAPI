@@ -10,13 +10,14 @@ namespace Services.Contacts.Interface;
 /// <b>The rule, in one place.</b> A subject is KNOWN to a viewer when
 /// <list type="number">
 /// <item>it is the viewer itself; or</item>
-/// <item>the viewer actively blocks the subject - a viewer must always be able to read and manage its
-/// OWN block list (<c>GET /friends?status=Blocked</c> is how a block is lifted at all); or</item>
 /// <item>a <see cref="Database.Entities.FriendshipEntity"/> exists between them whose status is
 /// <see cref="Database.Enums.FriendshipStatus.Pending"/> or
-/// <see cref="Database.Enums.FriendshipStatus.Accepted"/>, AND the subject does not actively block the
+/// <see cref="Database.Enums.FriendshipStatus.Accepted"/> (or a legacy
+/// <see cref="Database.Enums.FriendshipStatus.Blocked"/>), AND the subject does not actively block the
 /// viewer.</item>
 /// </list>
+/// The viewer's own block neither discloses nor hides: a blocked contact keeps its name in the block
+/// list, while a blocked stranger is listed there as Unknown and the block is lifted by id.
 /// Everyone else is <see cref="ProfileIdentity.Unknown"/>: a stranger who merely shares a group
 /// ("Участниците в група могат да са непознати помежду си"), a removed contact, a rejected request and
 /// a party that has been blocked. Pending is known on purpose - a friend request is an explicit
