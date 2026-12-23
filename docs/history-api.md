@@ -57,6 +57,11 @@ CURRENT active stint, and is filled with the most recently active chats without 
 * **Delta** pages walk `SyncChatChanges` / `SyncCatalogEntries` and resolve each pointer now, filtered by
   what the scope may see; a change the caller may not see leaves an empty group so the position still
   advances.
+  A chat request that states `AppliedThroughSequence` starts after that position and ends at the chat's
+  current one, read before the rights check so that it cannot pass the end of a stint; without it the
+  read ends at the fixed boundary.
+* The **membership snapshot** states an open grant with `SyncProtocol.OpenRangeEnd`, so messages accepted
+  after the handshake are inside it; closed and frozen grants keep their own end.
 * A **frozen** scope resolves its metadata from `SyncMembershipMetadataSnapshot*` and its statuses from
   `SyncMembershipMessageStatusSnapshots`, at its own snapshot - never at today's state. Stage 08 captured
   that archive in legacy space; stage 13 needed the sequence-space half, so the freeze now writes both
@@ -102,7 +107,7 @@ whole batch, so two racing batches of one exchange cannot both decide they are n
 * **Acknowledge** verifies the position is within the fixed boundary and monotone, records it, and
   reports the scopes that have reached their bound as `DataReadyScopes`.
 * **Check** records nothing and answers the CURRENT committed position, which is how a device learns it
-  is behind.
+  is behind; it then reads a delta with `AppliedThroughSequence`.
 
 `LiveReady` requires the completed resume set, the catalog acknowledged to its bound and every fixed
 scope acknowledged to its own - never one page's doing - and only on the connection the session was

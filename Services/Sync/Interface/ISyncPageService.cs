@@ -18,7 +18,8 @@ namespace Services.Sync.Interface;
 /// journal, which is what lets the journal be cleaned without costing recoverability - and what makes a
 /// newly granted old period downloadable whatever the current cursor says.</item>
 /// <item><see cref="ReadDeltaAsync"/> - the changes of one stream since the position this device
-/// uploaded, read from the journal.</item>
+/// uploaded, read from the journal up to the fixed boundary - or, when the request states the position
+/// the device has applied, from there up to the chat's current position.</item>
 /// </list>
 /// </summary>
 public interface ISyncPageService

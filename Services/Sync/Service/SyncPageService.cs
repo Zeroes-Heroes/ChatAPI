@@ -78,6 +78,10 @@ public sealed class SyncPageService(
 	public async Task<SyncResult<SyncPage>> ReadDeltaAsync(
 		ClaimsPrincipal caller, SyncPageRequest request, CancellationToken ct = default)
 	{
+		// Read BEFORE the rights gate: a removal that commits in between is refused by the gate, so this
+		// position can never reach past the end of the caller's stint.
+		long current = await CurrentPositionAsync(request, ct);
+
 		PageContext context = await OpenAsync(caller, request, SyncCursorSurface.Delta, ct);
 		if (context.Failure is SyncErrorCode failure)
 		{
@@ -91,12 +95,43 @@ public sealed class SyncPageService(
 			return await PageAsync(context, CatalogDeltaAsync, CatalogDeltaBounds(session), ct, PruneGuardAsync);
 		}
 
-		PageBounds bounds = new(
-			First: (context.Boundary!.UploadedSequence ?? 0) + 1,
-			Upper: context.Boundary.ThroughChangeSequence);
+		if (request.AppliedThroughSequence is null)
+		{
+			PageBounds fixedBounds = new(
+				First: (context.Boundary!.UploadedSequence ?? 0) + 1,
+				Upper: context.Boundary.ThroughChangeSequence);
 
-		return await PageAsync(context, ChatDeltaAsync, bounds, ct, PruneGuardAsync);
+			return await PageAsync(context, ChatDeltaAsync, fixedBounds, ct, PruneGuardAsync);
+		}
+
+		long applied = long.Parse(request.AppliedThroughSequence, CultureInfo.InvariantCulture);
+		long upper = context.Scope.IsFrozen
+			? context.Scope.ThroughChangeSequence
+			: Math.Max(current, context.Scope.ThroughChangeSequence);
+
+		if (request.Cursor is not null)
+		{
+			// The first page of this read fixed its end; the chat may have moved on since.
+			SyncCursorEntity? cursor = await cursors.ResolveAsync(request.Cursor, context.Now, ct);
+			upper = Math.Min(upper, cursor?.UpperBoundSequence ?? upper);
+		}
+		else if (applied > upper)
+		{
+			return SyncResult<SyncPage>.Fail(SyncErrorCode.CursorInvalid);
+		}
+
+		return await PageAsync(
+			context with { Scope = context.Scope with { ThroughChangeSequence = upper } },
+			ChatDeltaAsync, new PageBounds(First: applied + 1, Upper: upper), ct, PruneGuardAsync);
 	}
+
+	private async Task<long> CurrentPositionAsync(SyncPageRequest? request, CancellationToken ct) =>
+		request?.AppliedThroughSequence is null || request.Boundary?.Scope is not MembershipScope scope
+			? 0
+			: await db.SyncChatSequenceCounters.AsNoTracking()
+				.Where(c => c.ChatId == scope.ChatId)
+				.Select(c => c.NextChangeSequence - 1)
+				.FirstOrDefaultAsync(ct);
 
 	/// <summary>Where an enumeration starts when no cursor names a position yet, and the fixed end it may never pass.</summary>
 	private sealed record PageBounds(long First, long Upper);
@@ -622,6 +657,13 @@ public sealed class SyncPageService(
 		}
 
 		if (request.Limit < 0 || request.Limit > SyncProtocol.MaxPageItems || !IsWellFormed(request.Boundary.Through))
+		{
+			return Refuse(request, surface, now, SyncErrorCode.InvalidRequest);
+		}
+
+		if (request.AppliedThroughSequence is not null
+			&& (surface != SyncCursorSurface.Delta || request.Boundary.Scope is null
+				|| !SyncProtocol.IsSequence(request.AppliedThroughSequence)))
 		{
 			return Refuse(request, surface, now, SyncErrorCode.InvalidRequest);
 		}

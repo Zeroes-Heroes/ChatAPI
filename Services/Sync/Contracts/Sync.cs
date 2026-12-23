@@ -31,7 +31,9 @@ public sealed record SyncPageRequest(
     string SyncSessionId,
     SyncBoundary Boundary,
     string? Cursor,
-    int Limit);
+    int Limit,
+    /// <summary>Delta of a chat only: the position this device has applied. The read then ends at the chat's current position instead of the fixed boundary.</summary>
+    string? AppliedThroughSequence = null);
 
 public sealed record HistoryRange(
     string FromMessageSequence,

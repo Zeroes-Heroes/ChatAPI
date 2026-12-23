@@ -693,8 +693,12 @@ public sealed class SyncProjection(
 			return null;
 		}
 
+		// An open grant is stated as open, not cut at this session's bound: the messages the server
+		// delivers later on the same connection are permitted by it. An ended stint has no open end.
+		bool open = !scope.IsFrozen && stint.State == SyncMembershipState.Active;
 		long messageBound = await MessageBoundAsync(scope, ct);
-		List<(long From, long Through, long? FrozenAt)> grants = await GrantsAsync(scope.MembershipId, messageBound, ct);
+		List<(long From, long Through, long? FrozenAt)> grants = await GrantsAsync(
+			scope.MembershipId, open ? long.MaxValue : messageBound, ct);
 
 		List<HistoryRange> ranges =
 		[
@@ -702,7 +706,7 @@ public sealed class SyncProjection(
 				.Where(g => g.Through >= g.From)
 				.Select(g => new HistoryRange(
 					Seq(g.From),
-					Seq(Math.Min(g.Through, messageBound)),
+					open && g.Through == long.MaxValue ? SyncProtocol.OpenRangeEnd : Seq(Math.Min(g.Through, messageBound)),
 					// A frozen range's snapshot identity IS its own stint (see
 					// SyncMembershipHistoryGrantEntity); a still-open one is resolved at this session's
 					// fixed view, which is the only snapshot it has.

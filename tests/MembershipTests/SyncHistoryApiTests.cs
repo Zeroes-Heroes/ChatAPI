@@ -86,7 +86,7 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 	}
 
 	/// <summary>Every fixed boundary of a session, walked through the real boundary pages.</summary>
-	private static async Task<List<SyncBoundary>> AllBoundariesAsync(
+	internal static async Task<List<SyncBoundary>> AllBoundariesAsync(
 		MembershipTestContext context, AppDbContext db, TestMember member, SyncHandshakeResponse handshake, int limit = 25)
 	{
 		List<SyncBoundary> all = [];

@@ -21,6 +21,9 @@ public static class SyncProtocol
     public const int MaxCursorBytes = 2048;
     public const int MaxClockSkewMs = 60000;
 
+    /// <summary>ThroughMessageSequence of a range that is still open: it covers every later message of the stint.</summary>
+    public const string OpenRangeEnd = "9223372036854775807";
+
     // Recovery KDF (stage 06). docs/sync-contract-v1.md pins the algorithm/output/salt and the
     // candidate resource parameters ("memory=65536KiB, iterations=3, parallelism=1 require phone
     // measurement") and requires resource parameters to be "bound before derivation" - the Min/Max
