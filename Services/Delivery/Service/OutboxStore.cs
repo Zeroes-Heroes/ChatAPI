@@ -106,6 +106,18 @@ public sealed class OutboxStore(AppDbContext db, IOptions<DeliveryOptions> optio
 			WHERE "Id" = {id}
 			""", ct);
 
+	public Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default) =>
+		db.Database.ExecuteSqlInterpolatedAsync($"""
+			UPDATE "SyncOutbox"
+			SET "Status" = {Pending}, "AttemptCount" = 0, "NextAttemptAtUtc" = NULL
+			WHERE "Id" IN (
+				SELECT "Id" FROM "SyncOutbox"
+				WHERE "Status" = {Failed}
+				ORDER BY "Id"
+				LIMIT {max}
+				FOR UPDATE SKIP LOCKED)
+			""", ct);
+
 	/// <summary>Diagnostics, not a payload: a broker/driver message is bounded before it reaches a column with no length limit.</summary>
 	private static string Truncate(string reason) =>
 		reason.Length <= 500 ? reason : reason[..500];

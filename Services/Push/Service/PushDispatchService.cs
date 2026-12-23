@@ -75,7 +75,7 @@ public sealed class PushDispatchService(
 		}
 		else
 		{
-			candidates = [.. rows.Values.Where(r => r.Outcome is null).Select(r => r.RecipientUserId)];
+			candidates = [.. rows.Values.Where(r => !IsDecided(r)).Select(r => r.RecipientUserId)];
 		}
 
 		if (task.LegacyChatId is int chatId && candidates.Count > 0)
@@ -137,22 +137,26 @@ public sealed class PushDispatchService(
 				if (error is not null)
 				{
 					failure = error;
-					continue;
+					if (!anySent)
+					{
+						continue;
+					}
 				}
 
-				Decide(userId, anySent ? SyncPushOutcome.Sent : SyncPushOutcome.NoEnabledDevice);
+				Decide(userId, error is not null ? SyncPushOutcome.SentToSome
+					: anySent ? SyncPushOutcome.Sent : SyncPushOutcome.NoEnabledDevice);
+
+				// Recorded before the next person: a later failure of this task must not forget who already saw it.
+				if (!await SaveDecisionsAsync(claim, ct))
+				{
+					return PushDispatchOutcome.LeaseLost;
+				}
 			}
 		}
 
-		await using (IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct))
+		if (!await SaveDecisionsAsync(claim, ct))
 		{
-			if (!await store.RenewAsync(claim, ct))
-			{
-				return PushDispatchOutcome.LeaseLost;
-			}
-
-			await db.SaveChangesAsync(ct);
-			await transaction.CommitAsync(ct);
+			return PushDispatchOutcome.LeaseLost;
 		}
 
 		if (failure is not null)
@@ -169,6 +173,23 @@ public sealed class PushDispatchService(
 		}
 
 		return await CompleteAsync(claim, ct);
+	}
+
+	private static bool IsDecided(SyncPushTaskRecipientEntity row) =>
+		row.Outcome is not (null or SyncPushOutcome.SentToSome);
+
+	/// <summary>False when the lease is lost; nothing is recorded then.</summary>
+	private async Task<bool> SaveDecisionsAsync(PushTaskClaim claim, CancellationToken ct)
+	{
+		await using IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct);
+		if (!await store.RenewAsync(claim, ct))
+		{
+			return false;
+		}
+
+		await db.SaveChangesAsync(ct);
+		await transaction.CommitAsync(ct);
+		return true;
 	}
 
 	private async Task<PushDispatchOutcome> CompleteAsync(PushTaskClaim claim, CancellationToken ct) =>
@@ -218,7 +239,8 @@ public sealed class PushDispatchService(
 		List<int> permitted = [];
 		foreach (ChatParticipantAccess participant in await authority.DescribeParticipantsAsync(chatId, ct))
 		{
-			if (participant.LegacyUserId == task.SubjectUserId || rows.ContainsKey(participant.LegacyUserId))
+			if (participant.LegacyUserId == task.SubjectUserId
+				|| (rows.TryGetValue(participant.LegacyUserId, out SyncPushTaskRecipientEntity? row) && IsDecided(row)))
 			{
 				continue;
 			}

@@ -31,4 +31,12 @@ public interface IPushTaskStore
 	/// used while some person of the task is undecided only because presence was unreadable, which never drops a push.
 	/// </summary>
 	Task<bool> ReleaseForRetryKeepingPendingAsync(PushTaskClaim claim, string reason, CancellationToken ct = default);
+
+	/// <summary>
+	/// Gives up to <paramref name="max"/> Failed tasks, oldest first, a fresh set of attempts and returns how
+	/// many. A person some of whose devices already showed the push is closed as Sent: by now it may have
+	/// been dismissed there, and the collapse id would show it a second time. Everyone else goes through all
+	/// checks again.
+	/// </summary>
+	Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default);
 }

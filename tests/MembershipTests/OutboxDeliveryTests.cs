@@ -4,6 +4,7 @@ using System.Text.Json;
 using Database.Context;
 using Database.Entities.Sync;
 using Database.Enums.Sync;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,6 +18,7 @@ using Services.Delivery.Service;
 using Services.Messaging.Models;
 using Services.Sync.Contracts;
 using Services.Utilities;
+using Turbo.Controllers.Operations.Controller;
 using Xunit;
 
 namespace MembershipTests;
@@ -88,6 +90,10 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Assert.Equal("sync-change", sent.Event);
 		return JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(sent.Payload), SyncJson)!;
 	}
+
+	/// <summary>The message's own events, without the unread counters that travel behind them.</summary>
+	private static SentEvent[] MessageEvents(MembershipTestContext context) =>
+		[.. context.Hub.Sent.Where(s => EventOf(s).Change.Kind == ChangeKind.Message)];
 
 	private static async Task<SyncOutboxEntity> RowAsync(MembershipTestContext context, long id)
 	{
@@ -260,6 +266,40 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Assert.DoesNotContain(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
 	}
 
+	[Fact]
+	public async Task Release_GivesTheOldestFailedRowsFreshAttempts_AndTouchesNothingElse()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await QuiesceOutboxAsync(context);
+		Accepted published = await SendAsync(context, db, group.Founder, group.Chat.Id, "op-published");
+		Accepted older = await SendAsync(context, db, group.Founder, group.Chat.Id, "op-older");
+		Accepted newer = await SendAsync(context, db, group.Founder, group.Chat.Id, "op-newer");
+
+		IOutboxStore store = context.Outbox(db);
+		Assert.Equal(3, (await store.ClaimAsync("replica-a", 10)).Count);
+		await store.MarkPublishedAsync(published.OutboxId);
+		await store.MarkUnprocessableAsync(older.OutboxId, "no key");
+		await store.MarkUnprocessableAsync(newer.OutboxId, "no key");
+		Assert.Empty(await store.ClaimAsync("replica-a", 10));
+
+		OperationsController operations = new(null!);
+		Assert.IsType<BadRequestResult>(await operations.ReleaseOutbox(new(0), store, CancellationToken.None));
+		OkObjectResult answer = Assert.IsType<OkObjectResult>(await operations.ReleaseOutbox(new(1), store, CancellationToken.None));
+		Assert.Equal("""{"released":1}""", JsonSerializer.Serialize(answer.Value));
+
+		await using AppDbContext nextPoll = context.CreateContext();
+		OutboxClaim claim = Assert.Single(await context.Outbox(nextPoll).ClaimAsync("replica-a", 10));
+		Assert.Equal(older.OutboxId, claim.Id);
+		Assert.Equal(1, claim.AttemptCount);
+		Assert.Equal(SyncOutboxStatus.Failed, (await RowAsync(context, newer.OutboxId)).Status);
+
+		Assert.Equal(1, await store.ReleaseFailedAsync(10));
+		Assert.Equal(SyncOutboxStatus.Pending, (await RowAsync(context, newer.OutboxId)).Status);
+		Assert.Equal(SyncOutboxStatus.Published, (await RowAsync(context, published.OutboxId)).Status);
+	}
+
 	// ---------------------------------------------------------------- live delivery
 
 	[Fact]
@@ -277,9 +317,9 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		// Three people, one trusted device each - including the author's own.
 		Assert.False(outcome.IsUnprocessable);
 		Assert.Equal(3, outcome.DeviceSends);
-		Assert.Equal(3, context.Hub.Sent.Count);
+		Assert.Equal(3, MessageEvents(context).Length);
 
-		SentEvent toSecond = Assert.Single(context.Hub.Sent,
+		SentEvent toSecond = Assert.Single(MessageEvents(context),
 			s => s.Audience.Single() == $"sync-device:{group.Second.Device.Id}");
 		LiveEvent live = EventOf(toSecond);
 
@@ -356,7 +396,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		await using AppDbContext consumer = context.CreateContext();
 		await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
 
-		LiveEvent toRecipient = EventOf(Assert.Single(context.Hub.Sent,
+		LiveEvent toRecipient = EventOf(Assert.Single(MessageEvents(context),
 			s => s.Audience.Single() == $"sync-device:{group.Second.Device.Id}"));
 		ScopeSeenProvenance proof = Assert.IsType<ScopeSeenProvenance>(toRecipient.Change.Message!.ScopeSeen);
 
@@ -371,12 +411,12 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		// The author's own copy carries none: there is no recipient row of theirs to speak about, and
 		// synthesizing one would describe the sender as its own recipient.
-		LiveEvent toAuthor = EventOf(Assert.Single(context.Hub.Sent,
+		LiveEvent toAuthor = EventOf(Assert.Single(MessageEvents(context),
 			s => s.Audience.Single() == $"sync-device:{group.Founder.Device.Id}"));
 		Assert.Null(toAuthor.Change.Message!.ScopeSeen);
 
 		// Each recipient is told about THEIR OWN stint, never about somebody else's.
-		LiveEvent toThird = EventOf(Assert.Single(context.Hub.Sent,
+		LiveEvent toThird = EventOf(Assert.Single(MessageEvents(context),
 			s => s.Audience.Single() == $"sync-device:{group.Third.Device.Id}"));
 		Assert.Equal(toThird.Change.Position.MembershipId, toThird.Change.Message!.ScopeSeen!.MembershipId);
 		Assert.NotEqual(proof.MembershipId, toThird.Change.Message!.ScopeSeen!.MembershipId);
@@ -491,9 +531,9 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		// A republished or redelivered task is safe precisely because the event id is derived from the
 		// chat change, not minted per attempt ("Устойчивите event IDs позволяват безопасни повторения").
-		string[] eventIds = [.. context.Hub.Sent.Select(s => EventOf(s).Change.EventId).Distinct()];
+		string[] eventIds = [.. MessageEvents(context).Select(s => EventOf(s).Change.EventId).Distinct()];
 		Assert.Equal($"{accepted.Message.ChatId}:{accepted.Message.ChangeSequence}", Assert.Single(eventIds));
-		Assert.Equal(6, context.Hub.Sent.Count);
+		Assert.Equal(6, MessageEvents(context).Length);
 	}
 
 	[Fact]
@@ -572,6 +612,9 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 			throw new InvalidOperationException("database unavailable");
 
 		public Task MarkUnprocessableAsync(long id, string reason, CancellationToken ct = default) =>
+			throw new InvalidOperationException("database unavailable");
+
+		public Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default) =>
 			throw new InvalidOperationException("database unavailable");
 	}
 
@@ -662,7 +705,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		context.Hub.Sent.Clear();
 		await using ServiceProvider provider = WorkerServices(context);
 		Assert.True(await Consumer(provider, new TestBroker()).HandleAsync(TaskFor(accepted), CancellationToken.None));
-		Assert.Equal(3, context.Hub.Sent.Count);
+		Assert.Equal(3, MessageEvents(context).Length);
 	}
 
 	[Fact]

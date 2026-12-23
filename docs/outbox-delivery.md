@@ -54,7 +54,8 @@ makes two replicas polling at the same instant take disjoint rows without waitin
 | `Pending -> Leased` | claimed; the attempt is counted here, so a publisher that dies silently still consumes one |
 | `Leased -> Published` | ONLY after the broker confirmed the publish and the message really routed |
 | `Leased -> Pending` (with backoff) | transient failure: `NextAttemptAtUtc = now + min(max, base * 2^(attempt-1))`, with the reason on the row |
-| `-> Failed` | attempts exhausted, or the record can never be delivered (no message, no key, no author key): `NextAttemptAtUtc = NULL`, never claimed again, kept for diagnostics and explicit re-release |
+| `-> Failed` | attempts exhausted, or the record can never be delivered (no message, no key, no author key): `NextAttemptAtUtc = NULL`, never claimed again, kept for diagnostics until it is released |
+| `Failed -> Pending` | `POST /operations/outbox/release` (docs/replicas-rollout.md): the oldest rows first, `AttemptCount = 0` |
 | expired lease | treated as claimable again - the crash-recovery case |
 
 The release is ONE statement over the row's own `AttemptCount`, so a publisher and a consumer
@@ -92,15 +93,37 @@ republished task (lost confirm, expired lease) and a redelivered one (missing ac
 which is what the contract's "EventId deduplicates delivery" needs. Delivery itself writes nothing, so
 a duplicate costs one extra live event and changes no state.
 
-## Later: more than one kind of task
+A released `Failed` row is safe for the same reason, and for one more: it keeps its old position, so a
+device that has read past it ignores the event and any other device treats it as a gap. It never creates a
+push. A row whose record can never be delivered fails again.
+
+## Unread and positions that carry nothing
+
+An `Unread` change has no task of its own. The transaction that writes a message or a Seen journals the
+unread changes it caused directly behind that change, so the task that delivers the change sends each
+recipient's own counter right after it, to that person's trusted devices only (`SendUnreadBehindAsync`).
+
+Every live event states `ContinuesFromSequence`: the last earlier position of the chat stream that carries
+something for the recipient's stint (`SyncStreamContinuity`). Other people's `Unread` and `Membership`
+entries and every `DeviceState` entry are not counted, so a device goes over them without an HTTP read;
+the periodic `Check` uses the same rule and does not report a difference that holds only such entries.
+Positions retention has pruned always count.
+
+Changes that still have no live event, and so leave a gap for the devices they concern: `Chat`,
+`Membership` and `MembershipEvent`. A `SyncOutbox` row must name a message, and a rights change needs a
+new handshake anyway. Tasks two replicas deliver out of order also look like a gap once.
+
+## More than one kind of task
 
 The v1 receipt surface (`docs/sync-receipts.md`) queues outbox rows for STATUS changes too. A row
 therefore carries its own `ChangeKind`/`SecondaryId` and `DeliverAsync` switches on them after
 re-reading the row by `task.OutboxId` and checking that the task describes it. The broker payload and
 everything above are unchanged, and a row written before that change reads as `Message`, which is what
-it is. Producing those rows is gated by `Delivery__PublishStatusChanges` (default false) until every
-replica runs a consumer that understands the discriminator - an older consumer would deliver a status
-row as a full message.
+it is.
+
+The Seen marks of a send (OwnSend) and of shared history are queued the same way,
+but one transaction can mark a whole history: above `LiveStatusRun.MaxLive` (25) marks only the last one is
+queued, and the gap in front of it makes a device read the rest in HTTP pages.
 
 A status task may also be a deliberate no-op: a change produced under a FROZEN stint is answered
 `Delivered(0)` and addressed to nobody, because an archive's stream ends at its own fixed bound. The

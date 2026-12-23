@@ -351,14 +351,15 @@ public sealed partial class MessageStatusService
 	}
 
 	/// <summary>
-	/// One journal entry for a committed status change, plus - when status delivery is enabled - its
-	/// outbox row. The outbox row carries its OWN kind and reference: the journal is a liveness/cursor
+	/// One journal entry for a committed status change, plus - unless <paramref name="live"/> is false -
+	/// its outbox row. The outbox row carries its OWN kind and reference: the journal is a liveness/cursor
 	/// mechanism retention may prune, and a task that waited longer than that must still know what it is
 	/// delivering and to whom.
 	/// </summary>
 	/// <returns>Whether an outbox row was queued, so the caller can wake this replica's publisher.</returns>
 	private async Task<bool> AppendStatusChangeAsync(
-		SyncMessageEntity message, SyncChangeKind kind, string secondaryId, DateTime now, CancellationToken ct, long? allocatedSequence = null)
+		SyncMessageEntity message, SyncChangeKind kind, string secondaryId, DateTime now, CancellationToken ct, long? allocatedSequence = null,
+		bool live = true)
 	{
 		long sequence = allocatedSequence ?? await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, message.ChatId, ct);
 
@@ -367,11 +368,8 @@ public sealed partial class MessageStatusService
 			SecondaryId = secondaryId,
 		});
 
-		if (!delivery.Value.PublishStatusChanges)
+		if (!live)
 		{
-			// Default-off deployment gate: an outbox row whose kind an older consumer does not read would
-			// be delivered as a full message. Until every consumer is upgraded the change is still durable
-			// and still reaches every device through the HTTP delta, which reads the journal entry above.
 			return false;
 		}
 

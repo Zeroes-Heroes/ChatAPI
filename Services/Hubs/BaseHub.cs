@@ -618,6 +618,39 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			: WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 	}
 
+	/// <summary>See <see cref="IMessageAcceptanceService.CancelAsync"/>; the answer is sent after the commit.</summary>
+	[HubMethodName("sync-cancel-operation")]
+	public async Task<string?> SyncCancelOperation(string requestJson)
+	{
+		if (!TryReadSyncRequest(requestJson, out OperationQuery? query))
+		{
+			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
+		}
+
+		ClaimsPrincipal? user = Context.User;
+		if (user is null)
+		{
+			return null;
+		}
+
+		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+		Result<AcceptanceOutcome> result = await scope.ServiceProvider
+			.GetRequiredService<IMessageAcceptanceService>()
+			.CancelAsync(user, query!, Context.ConnectionAborted);
+
+		if (!result.IsSuccess)
+		{
+			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
+		}
+
+		if (result.Data.SessionUntrusted)
+		{
+			Context.Abort();
+		}
+
+		return WriteSync(result.Data.Result);
+	}
+
 	/// <summary>
 	/// Part 3 of stage 17 (plan/continuation-03-clock.md): one bounded clock probe on THIS physical
 	/// connection, answered with a JSON-string <c>ClockProbeResult</c> or a <c>SyncFailure</c>, in the same

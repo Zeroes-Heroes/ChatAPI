@@ -44,4 +44,12 @@ public interface IMessageAcceptanceService
 	/// session/device, consult the own operation result before checking current membership."
 	/// </summary>
 	Task<Result<AcceptanceOutcome>> QueryAsync(ClaimsPrincipal caller, OperationQuery query, CancellationToken ct = default);
+
+	/// <summary>
+	/// Ends one of the CALLER'S OWN operations whose outcome is not known: answers the committed result
+	/// when there is one, otherwise commits a rejection for that identity, so a request still on its way can
+	/// never be accepted. Serialized with <see cref="AcceptAsync"/> by the operation-identity lock,
+	/// idempotent, and without any chat or membership check, so the answer says nothing about the chat.
+	/// </summary>
+	Task<Result<AcceptanceOutcome>> CancelAsync(ClaimsPrincipal caller, OperationQuery query, CancellationToken ct = default);
 }

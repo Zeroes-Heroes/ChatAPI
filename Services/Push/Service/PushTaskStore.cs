@@ -130,6 +130,34 @@ public sealed class PushTaskStore(AppDbContext db, IOptions<PushOptions> options
 			""", ct) == 1;
 	}
 
+	public async Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default)
+	{
+		await using IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct);
+
+		List<SyncPushTaskEntity> failed = await db.SyncPushTasks.FromSqlInterpolated($"""
+			SELECT * FROM "SyncPushTasks"
+			WHERE "Status" = {Failed}
+			ORDER BY "Id"
+			LIMIT {max}
+			FOR UPDATE SKIP LOCKED
+			""").AsNoTracking().ToListAsync(ct);
+		List<long> ids = [.. failed.Select(t => t.Id)];
+
+		await db.SyncPushTaskRecipients
+			.Where(r => ids.Contains(r.TaskId) && r.Outcome == SyncPushOutcome.SentToSome)
+			.ExecuteUpdateAsync(u => u.SetProperty(r => r.Outcome, SyncPushOutcome.Sent), ct);
+
+		int released = await db.SyncPushTasks
+			.Where(t => ids.Contains(t.Id))
+			.ExecuteUpdateAsync(u => u
+				.SetProperty(t => t.Status, SyncPushTaskStatus.Pending)
+				.SetProperty(t => t.FailureCount, 0)
+				.SetProperty(t => t.NextAttemptAtUtc, (DateTime?)null), ct);
+
+		await transaction.CommitAsync(ct);
+		return released;
+	}
+
 	private static string Truncate(string reason) =>
 		reason.Length <= 500 ? reason : reason[..500];
 }

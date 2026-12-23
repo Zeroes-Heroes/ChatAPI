@@ -25,6 +25,7 @@ namespace Services.Delivery.Interface;
 /// while the stint it was reported under is still open: an archive's stream is fixed at its own bound,
 /// so a confirmation of an archive download commits durably and is delivered live to nobody.</item>
 /// </list>
+/// The first two also carry the unread changes they caused, each to that person's own devices only.
 /// </summary>
 public interface ILiveDeliveryService
 {

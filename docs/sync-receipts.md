@@ -186,7 +186,7 @@ set from a database query would answer about a membership that does not exist ye
 
 ## Delivery of a status change
 
-Each committed change appends ONE `SyncChatChanges` entry and — when the gate below is on — ONE
+Each committed change appends ONE `SyncChatChanges` entry and ONE
 `SyncOutbox` row at that position. The journal allocation is free of extra contention: the chat counter
 row is already held by step 5 above.
 
@@ -220,7 +220,7 @@ the task's chat/message/change-sequence match it, and then switches on the persi
   `InvalidRequest` for the whole batch, which retrying cannot clear.
   `DeliverDeviceStateAsync` therefore answers `Delivered(0)` for a frozen stint. The receipt is
   unaffected: the private row, its journal entry and the `ReceiptResult` all commit exactly as before,
-  and the outbox row (if the gate queued one) is consumed as a no-op, so rows already queued by an
+  and the outbox row is consumed as a no-op, so rows already queued by an
   earlier build drain the same way.
   This check uses the device row's membership, pinned by its first receipt. If the same copy
   later reports `Received` after rejoining, a row pinned to the old frozen stint still has no
@@ -244,25 +244,14 @@ the task's chat/message/change-sequence match it, and then switches on the persi
 After the commit the hub wakes this replica's publisher (`IOutboxPublishSignal.Notify()`) and only then
 returns the answer: a device that receives a `ReceiptResult` knows the state it describes is durable.
 
-## Deployment ordering, and the gate
+## Deployment ordering
 
 The two columns are additive (`20261127120000_AddReceiptOutboxDiscriminator`, `ChangeKind` default
 `1` = `Message`, nullable `SecondaryId`), but the **meaning** of an outbox row is not backward
-compatible: an older consumer treats every claimed row as a message delivery and would re-ship the
-message body and its content key — under a new `EventId`, so client-side dedupe would not stop it.
-
-Required order:
-
-1. apply the additive migration;
-2. deploy the new consumer (this build) to **every** replica;
-3. only then set `Delivery__PublishStatusChanges=true`.
-
-`DeliveryOptions.PublishStatusChanges` defaults to **false**, and this is the whole of the mixed-version
-story — there is no other guard, so do not treat a half-upgraded fleet as safe without it. With the gate
-off, receipts are still accepted, the state and its journal entry still commit and the answer is still
-`Applied`; only the live hop is skipped, and every device still receives the change through the HTTP
-delta, which reads the journal rather than the outbox. Rolling back the columns while status rows exist
-would erase their delivery meaning, so roll the gate back first and let the queue drain.
+compatible: a consumer older than them treats every claimed row as a message delivery and would re-ship
+the message body and its content key under a new `EventId`. Such a replica must be stopped before this
+version starts. Rolling back the columns while status rows exist would erase their delivery meaning, so
+stop the replicas that queue them and let the queue drain first.
 
 ### Part 4a: `20261130120000_AddObservedSeen` needs a COORDINATED rollout
 
@@ -287,7 +276,7 @@ degrading. Required order:
    which rows exist without a marker);
 3. upgrade **every** replica that writes statuses — not just the ones serving `sync-receipt`:
    `MessageAcceptanceService` (OwnSend) and `ChatMembershipService` (HistoryShared) write Seen rows too;
-4. resume traffic. Enabling `Delivery__PublishStatusChanges` remains the separate decision above.
+4. resume traffic.
 
 **Rollback loses meaning, not just columns.** Dropping `SeenAcceptedSequence` leaves the surviving Seen
 rows orderable only by their instants, which is exactly the rule part 4a exists to replace: any public
@@ -375,31 +364,18 @@ counter-version binding above, not through an assumption that old writers clear 
 An unknown marker or transition cannot prove a new local subtraction; previously coherent client
 state must be preserved while coverage/provenance is recovered.
 
-## Known consequence: the chat stream has private holes
+## Private positions in the chat stream
 
-**Stated explicitly so it is a recorded decision, not a surprise.** `SyncChatChanges` is ONE sequence
-per chat, shared by every member and every device, but a status change is not visible to everyone in it:
+`SyncChatChanges` is one sequence per chat, shared by every member and every device, but not every
+position carries something for each of them. A `DeviceState` position belongs to one SQLite copy, and an
+`Unread` position to one person; `SyncPageService` answers an empty group there for everyone else, and live
+delivery addresses only the owner. Every live event therefore states the last earlier position that concerns
+its recipient, so a device applies it over the private positions in between instead of catching up
+(docs/outbox-delivery.md, "Unread and positions that carry nothing").
 
-- a `DeviceState` position belongs to one SQLite copy. Nobody else may resolve it — `SyncPageService`
-  answers an **empty group** at that position for every other caller (now filtered on the journal row's
-  own `SecondaryId`, so even another local instance of the same account gets the empty group), and live
-  delivery addresses only that one instance (and, per the previous section, nobody for a frozen stint);
-- a `RecipientState` position is resolvable by everyone still entitled to the message, but with the gate
-  **off** — the production default — no status change is delivered live at all.
-
-So a device's `appliedThroughSequence` sits below the chat's head after any status change it cannot see,
-and the next live `Message` event arrives at a position `> applied + 1`. The client treats that as a gap:
-it stops applying live events and runs an HTTP catch-up pass, which coalesces the skipped positions
-(empty groups included) and then resumes live. Correctness is unaffected — the page is the authority and
-empty groups advance the cursor without revealing anything — but with receipts flowing, "live delivery
-degenerates into a catch-up round per message" is the steady state rather than the exception, multiplied
-by devices × messages.
-
-This is **pre-existing architecture, not something this part introduces**: `MessageAcceptanceService`
-already journals `Unread` and OwnSend `RecipientState` positions that most members cannot resolve. The
-receipt surface makes it common. Narrowing the hole properly means separating the private/per-person
-streams from the chat stream (or giving the catch-up a cheaper "nothing for you here" answer), which is
-a stream-model change and is deliberately **not** attempted here.
+A receipt costs up to two tasks. The `DeviceState` one reaches a single connection group; the
+`RecipientState` one is sent to every member entitled to the message, so a message that all `N` members of a
+group receive and read costs in the order of `N²` live events.
 
 ## Not in this part
 
@@ -412,5 +388,5 @@ a stream-model change and is deliberately **not** attempted here.
 - **Legacy-message receipts** over the v1 surface: `sync-receipt` answers about `SyncMessages` only.
 - **The client queue.** Draining, backoff and the "drop on `NotApplicable`" rule belong to the client
   side of stage 16; this part owes it a final, terminal answer and gives one.
-- **Unread/`Membership` outbox kinds.** Only `RecipientState` and `DeviceState` are produced; any other
+- **Other outbox kinds.** Only `Message`, `RecipientState` and `DeviceState` rows are produced; any other
   kind on an outbox row is answered `Unprocessable` with its reason rather than guessed at.

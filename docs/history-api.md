@@ -87,9 +87,19 @@ continuation starts at `through + 1`.
 Unknown, expired, foreign, wrong-surface or wrong-bound cursors answer `CursorInvalid`, which is the
 client's signal to reconcile its allowed state rather than to restart a stream at zero.
 
-Pages are bounded by 100 items **and** 1 MiB of serialized UTF-8, enforced on the real page bytes; whole
-groups are dropped until the page fits, and a single group that cannot fit fails explicitly instead of
-producing an unbounded response.
+Every page, also a retried one, is bounded by 100 items **and** 1 MiB of serialized UTF-8, enforced on the
+real page bytes. A page takes whole groups: a message with its statuses, or one journal change. What does
+not fit continues on the next page:
+
+* the closing changes of a history (membership snapshot, unread, membership events) are groups of their own
+  behind the last message, at the positions after the cursor's upper bound;
+* a message with more statuses than a page holds is the only group that is cut. Its changes are ordered by
+  the person's user number and the cursor remembers the last one issued
+  (`SyncCursorEntity.IssuedThroughSequence`, negative).
+
+A single group that cannot be cut and exceeds the byte cap fails explicitly. When a retried cursor's page
+no longer fits, because statuses were added since or an earlier version issued it too large, the cursor is
+answered anew with a page that fits and a new continuation.
 
 `AppliedThrough` means what it says: a journal page advances position by position, while a content
 enumeration (full catalog, history) claims the stream's fixed boundary only on its terminal page - a
@@ -122,7 +132,8 @@ whole batch, so two racing batches of one exchange cannot both decide they are n
 * **Acknowledge** verifies the position is within the fixed boundary and monotone, records it, and
   reports the scopes that have reached their bound as `DataReadyScopes`.
 * **Check** records nothing and answers the CURRENT committed position, which is how a device learns it
-  is behind; it then reads a delta with `AppliedThroughSequence`.
+  is behind; it then reads a delta with `AppliedThroughSequence`. When nothing after the submitted
+  position of an open chat scope is for that scope, the answer is the submitted position.
 
 `LiveReady` requires the completed resume set, the catalog acknowledged to its bound and every fixed
 scope acknowledged to its own - never one page's doing - and only on the connection the session was

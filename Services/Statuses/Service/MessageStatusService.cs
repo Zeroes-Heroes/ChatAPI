@@ -6,8 +6,6 @@ using Database.Entities.Sync;
 using Database.Enums;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
-using Services.Delivery;
 using Services.Extensions;
 using Services.Membership;
 using Services.Membership.Interface;
@@ -34,7 +32,7 @@ namespace Services.Statuses.Service;
 /// </summary>
 public sealed partial class MessageStatusService(
 	AppDbContext db, IChatAccessAuthority accessAuthority, ISessionTrustChecker trustChecker,
-	IOptions<DeliveryOptions> delivery, ISeenTimestampSelector seenTimestampSelector, TimeProvider timeProvider)
+	ISeenTimestampSelector seenTimestampSelector, TimeProvider timeProvider)
 	: IMessageStatusService
 {
 	/// <summary>docs/sync-contract-v1.md: "Receipt batches cap at both 50 and 32768 bytes." The byte cap is the hub's own transport limit.</summary>

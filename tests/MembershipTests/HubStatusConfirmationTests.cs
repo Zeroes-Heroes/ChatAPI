@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Database.Context;
 using Database.Entities;
 using Database.Enums;
@@ -10,13 +11,15 @@ using Microsoft.Extensions.DependencyInjection;
 using Services.Extensions;
 using Services.Hubs;
 using Services.Hubs.Models;
+using Services.Keys.Interface;
+using Services.Sync.Contracts;
 using Xunit;
 
 namespace MembershipTests;
 
 /// <summary>
-/// The hub's <c>message-status-update-received</c>, called on the real <see cref="BaseHub"/> over the
-/// production registrations and a real PostgreSQL.
+/// The hub's <c>message-status-update-received</c> and <c>sync-cancel-operation</c>, called on the real
+/// <see cref="BaseHub"/> over the production registrations and a real PostgreSQL.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public class HubStatusConfirmationTests(DatabaseFixture fixture)
@@ -70,7 +73,31 @@ public class HubStatusConfirmationTests(DatabaseFixture fixture)
 		return [.. rows.Select(r => (r.MessageId, r.Status))];
 	}
 
-	private async Task ConfirmSeenAsync(MembershipTestContext context, TestMember caller, int legacyChatId)
+	[Fact]
+	public async Task CancelOperation_AnswersTheOperationResult_AndRefusesAMalformedRequest()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember caller = await context.CreateMemberAsync(db);
+		JsonSerializerOptions json = SyncProtocol.CreateJsonOptions();
+		OperationIdentity operation = new(new DeviceContext(caller.Account.Id, caller.Device.Id, caller.Instance.Id), "op-cancelled");
+
+		string? answer = null;
+		await OnHubAsync(context, caller, async hub =>
+			answer = await hub.SyncCancelOperation(JsonSerializer.Serialize(new OperationQuery(SyncProtocol.Version, operation), json)));
+		Assert.Equal(
+			new RejectedOperation(operation, OperationErrorCode.OperationConflict),
+			JsonSerializer.Deserialize<OperationResult>(answer!, json));
+
+		await OnHubAsync(context, caller, async hub => answer = await hub.SyncCancelOperation("{}"));
+		Assert.Equal(SyncErrorCode.InvalidRequest, JsonSerializer.Deserialize<SyncFailure>(answer!, json)!.Code);
+	}
+
+	private Task ConfirmSeenAsync(MembershipTestContext context, TestMember caller, int legacyChatId) =>
+		OnHubAsync(context, caller, hub => hub.MessageStatusUpdateReceived(
+			new MessageStatusUpdateConfirmation { ChatId = legacyChatId, Status = MessageStatus.Seen }));
+
+	private async Task OnHubAsync(MembershipTestContext context, TestMember caller, Func<BaseHub, Task> call)
 	{
 		ServiceCollection services = new();
 		services.AddLogging();
@@ -78,11 +105,12 @@ public class HubStatusConfirmationTests(DatabaseFixture fixture)
 		services.AddScoped(_ => fixture.CreateContext());
 		services.AddSingleton<TimeProvider>(context.Clock);
 		services.AddSingleton<IHubContext<BaseHub>>(context.Hub);
+		services.AddSingleton<IMasterSecretProvider>(new FixedMasterSecretProvider());
 		await using ServiceProvider provider = services.BuildServiceProvider();
 
 		using BaseHub hub = new(provider.GetRequiredService<IServiceScopeFactory>());
 		hub.Context = new CallerContext(caller.Principal);
-		await hub.MessageStatusUpdateReceived(new MessageStatusUpdateConfirmation { ChatId = legacyChatId, Status = MessageStatus.Seen });
+		await call(hub);
 	}
 
 	private sealed class CallerContext(ClaimsPrincipal user) : HubCallerContext

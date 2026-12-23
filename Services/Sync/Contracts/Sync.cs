@@ -137,7 +137,9 @@ public sealed record LiveEvent(
     int ProtocolVersion,
     string AccountContextId,
     string RightsVersion,
-    SyncChange Change);
+    SyncChange Change,
+    /// <summary>The last earlier position of this stream that carries a change for this scope; null when not stated.</summary>
+    string? ContinuesFromSequence = null);
 
 
 public sealed record ProfileQuery(

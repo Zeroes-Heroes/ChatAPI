@@ -525,36 +525,21 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task WithTheDeploymentGateOff_TheReceiptStillCommits_ButQueuesNoDelivery()
+	public async Task AFirstReceipt_QueuesItsStatuses_AndARepeatQueuesNothing()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
 		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
-
 		SyncMembershipEntity stint = await StintAsync(
 			db, accepted.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
+		ReceiptRequest receipt = Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Received);
 
-		DeliveryOptions gateOff = MembershipTestContext.DeliveryConfiguration(publishStatusChanges: false);
-		SyncResult<ReceiptAcceptance> result = await context.Statuses(db, gateOff).AcceptSyncReceiptAsync(
-			group.Second.Principal, Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Received));
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(group.Second.Principal, receipt)).Value!.QueuedForDelivery);
+		Assert.False((await context.Statuses(db).AcceptSyncReceiptAsync(group.Second.Principal, receipt)).Value!.QueuedForDelivery);
 
-		// The default deployment state: an older consumer would deliver a status row as a full message,
-		// so no row is queued - but the state, its journal entry and the answer still commit, and the
-		// HTTP delta still carries the change.
-		Assert.Equal(ReceiptDisposition.Applied, result.Value!.Result.Disposition);
-		Assert.False(result.Value.QueuedForDelivery);
-		Assert.NotNull(await DeviceStateAsync(db, accepted.Message.MessageId, group.Second));
-		Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
-		Assert.Empty(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState));
-		Assert.Empty(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.DeviceState));
-
-		string chatId = accepted.Message.ChatId;
-		Assert.NotEmpty(await db.SyncChatChanges.AsNoTracking()
-			.Where(c => c.ChatId == chatId
-				&& c.ReferenceId == accepted.Message.MessageId
-				&& c.Kind == SyncChangeKind.RecipientState)
-			.ToListAsync());
+		Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState));
+		Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.DeviceState));
 	}
 
 	// ---------------------------------------------------------------- delivering a status change
@@ -670,7 +655,7 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		SyncOutboxEntity row = Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState));
 
 		// Retention prunes the journal after 30 days; a task that waited longer than that must still know
-		// what it delivers. Nothing below reads SyncChatChanges.
+		// what it delivers: the kind and the reference come from its own row.
 		string chatId = accepted.Message.ChatId;
 		await db.SyncChatChanges.Where(c => c.ChatId == chatId).ExecuteDeleteAsync();
 

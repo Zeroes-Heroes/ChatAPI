@@ -82,8 +82,14 @@ used.
 | `GET /operations/connections` | `{ connections, movable, draining }`: this replica's hub connections, how many a rebalance may move now, whether it drains |
 | `POST /operations/drain` | 202 `{ connections }`: readiness off, then every connection moved as in "Draining"; the process keeps running. 409 while another drain or rebalance runs |
 | `POST /operations/rebalance` body `{ "count": n }` | 202 `{ selected }`: moves up to `n` of the oldest connections that are at least `Rollout:MinConnectionAgeSeconds` (default 300) old, as in "Draining" step 3 but always in portions of `Rollout:PortionSize`, however long that takes; readiness stays on. 400 for `n < 1`; 409 while draining or while another operation runs |
+| `POST /operations/outbox/release` body `{ "count": n }` | 200 `{ released }`: up to `n` of the oldest `Failed` live deliveries (`SyncOutbox`, shared by all replicas) get a fresh set of attempts. 400 for `n < 1` |
+| `POST /operations/push/release` body `{ "count": n }` | the same for `Failed` push tasks (docs/push.md) |
 
 The age limit keeps a connection that has just moved from being moved again.
+
+Release after the cause of the failures is gone. Released rows are older than new ones and are claimed
+first, so `count` bounds how long they hold new deliveries back. Repeat the call until it answers less than
+`n`.
 
 ## Rolling update
 
@@ -91,8 +97,6 @@ The age limit keeps a connection that has just moved from being moved again.
    coordinated exception listed there.
 2. Start the new replicas and wait for `/health/ready`.
 3. Stop the old replicas one at a time with SIGTERM; each drains as above.
-4. Turn on compatibility gates such as `Delivery__PublishStatusChanges` only when every replica runs the
-   new version.
 
 With a single replica the same stop drains it. Its clients reconnect once a replica is ready again.
 

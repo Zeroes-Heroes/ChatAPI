@@ -730,7 +730,7 @@ public sealed class SyncSessionService(
 				boundary.ChatId,
 				boundary.MembershipId,
 				batch.Kind == PositionExchangeKind.Check
-					? await CurrentChatPositionAsync(boundary, ct)
+					? await CheckedChatPositionAsync(boundary, submitted, ct)
 					: boundary.ThroughChangeSequence));
 		}
 
@@ -759,6 +759,22 @@ public sealed class SyncSessionService(
 				// Comparison only - nothing is recorded.
 				break;
 		}
+	}
+
+	/// <summary>
+	/// The submitted position itself when nothing after it is for this scope: another member's unread at the
+	/// end of the chat is not a difference worth a catch-up.
+	/// </summary>
+	private async Task<long> CheckedChatPositionAsync(SyncSessionBoundaryEntity boundary, long submitted, CancellationToken ct)
+	{
+		long current = await CurrentChatPositionAsync(boundary, ct);
+		if (boundary.IsFrozen || submitted >= current)
+		{
+			return current;
+		}
+
+		long last = await SyncStreamContinuity.LastChangeBeforeAsync(db, boundary.ChatId, boundary.MembershipId, current + 1, ct);
+		return last <= submitted ? submitted : current;
 	}
 
 	/// <summary>A frozen scope's authoritative position is its own frozen bound - its archive cannot grow - while an active one's is the chat's current end.</summary>

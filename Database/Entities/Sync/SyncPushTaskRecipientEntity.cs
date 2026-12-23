@@ -3,7 +3,8 @@ using Database.Enums.Sync;
 namespace Database.Entities.Sync;
 
 /// <summary>
-/// One person of a push task. A row with an <see cref="Outcome"/> is final: a retried task never decides
+/// One person of a push task. A row with an <see cref="Outcome"/> other than
+/// <see cref="SyncPushOutcome.SentToSome"/> is final: a retried task never decides
 /// or sends to that person again. A row without one is an addressed recipient still waiting (events that
 /// name their recipients up front); message pushes derive their recipients from the rights at dispatch.
 /// </summary>

@@ -163,23 +163,13 @@ resolved, and every persisted id column is `varchar(100)` like this one, so a si
 cannot be truncated; a pair is what would not fit. The owning device registration is read
 back from `SyncMessageDeviceStates`, not stored here a second time.
 
-The required deployment order is:
-
-1. apply this additive migration;
-2. deploy the new outbox consumer (`LiveDeliveryService`, which reads `ChangeKind` after
-   re-reading the row by `OutboxId`) to **every** replica;
-3. only then set `Delivery__PublishStatusChanges=true`.
-
-Step 3 is a real gate, not a formality: `DeliveryOptions.PublishStatusChanges` defaults to
-false, and it is the only guard there is. A mixed-version fleet is **not** safe without it -
-an old consumer treats every claimed row as a message delivery and would re-ship the
-message body and its content key under a new `EventId`, even though the broker payload
-itself remains compatible. With the gate off, receipts are still accepted and their state,
-journal entry and answer still commit; only the live hop is skipped, and the HTTP delta
-(which reads the journal, not the outbox) still carries the change to every device.
+Apply this migration before any replica that reads the columns. A replica older than the
+columns must not run beside one that queues status rows: it treats every claimed row as a
+message delivery and would re-ship the message body and its content key under a new
+`EventId`. Stop such replicas before starting this version.
 
 Do not roll back these columns while status tasks remain: that would erase their delivery
-meaning. Turn the gate off first and let the queue drain.
+meaning. Stop the replicas that queue them first and let the queue drain.
 
 
 ## Observed Seen: acceptance order and original client instants (30 November 2026)

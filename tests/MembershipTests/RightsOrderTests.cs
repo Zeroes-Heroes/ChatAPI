@@ -38,7 +38,7 @@ public class RightsOrderTests(DatabaseFixture fixture)
 			.SingleAsync(m => m.ChatId == chatId && m.AccountId == member.Account.Id && m.State == state);
 	}
 
-	/// <summary>Delivers one accepted message live and returns each addressed device's copy.</summary>
+	/// <summary>Delivers one accepted message live and returns each addressed device's copy of the message.</summary>
 	private static async Task<Dictionary<string, LiveEvent>> DeliverAsync(MembershipTestContext context, Accepted sent)
 	{
 		await using AppDbContext db = context.CreateContext();
@@ -51,9 +51,10 @@ public class RightsOrderTests(DatabaseFixture fixture)
 			DeliveryEventId.ForChatChange(sent.Message.ChatId, long.Parse(sent.Message.ChangeSequence))));
 		Assert.False(outcome.IsUnprocessable);
 
-		return context.Hub.Sent.ToDictionary(
-			s => s.Audience.Single(),
-			s => JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(s.Payload), SyncJson)!);
+		return context.Hub.Sent
+			.Select(s => (Device: s.Audience.Single(), Event: JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(s.Payload), SyncJson)!))
+			.Where(s => s.Event.Change.Kind == ChangeKind.Message)
+			.ToDictionary(s => s.Device, s => s.Event);
 	}
 
 	private static string DeviceOf(TestMember member) => $"sync-device:{member.Device.Id}";

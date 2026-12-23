@@ -38,4 +38,11 @@ public interface IOutboxStore
 	/// never claimed again, and its reason stays on the row for diagnostics and explicit re-release.
 	/// </summary>
 	Task MarkUnprocessableAsync(long id, string reason, CancellationToken ct = default);
+
+	/// <summary>
+	/// Gives up to <paramref name="max"/> Failed rows, oldest first, a fresh set of attempts and returns how
+	/// many. The row keeps its position, so a device already past it ignores the event, and live delivery
+	/// never creates a push.
+	/// </summary>
+	Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default);
 }

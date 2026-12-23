@@ -12,6 +12,7 @@ using Services.Authorship.Interface;
 using Services.Crypto;
 using Services.Crypto.Interface;
 using Services.Crypto.Models;
+using Services.Delivery;
 using Services.Extensions;
 using Services.Keys.Interface;
 using Services.Membership;
@@ -50,6 +51,9 @@ public sealed class MessageAcceptanceService(
 	private const int SessionRetryAfterMs = 1000;
 
 	private const int MessageKeyBytes = 32;
+
+	/// <summary>The stored digest of a cancelled operation: it equals no package, so every later send under that id is a conflict.</summary>
+	private const string NoPackageDigest = "";
 
 	public async Task<Result<AcceptanceOutcome>> AcceptAsync(
 		ClaimsPrincipal caller, SendMessageRequest request, CancellationToken ct = default)
@@ -140,28 +144,10 @@ public sealed class MessageAcceptanceService(
 	public async Task<Result<AcceptanceOutcome>> QueryAsync(
 		ClaimsPrincipal caller, OperationQuery query, CancellationToken ct = default)
 	{
-		if (query?.Operation?.Device is null || !RestrictedAsciiId.IsValid(query.Operation.ClientOperationId))
+		(OperationIdentity? own, Result<AcceptanceOutcome>? refusal) = await OwnOperationAsync(caller, query, ct);
+		if (own is not OperationIdentity identity)
 		{
-			return Result<AcceptanceOutcome>.Failure("Malformed operation query.", HttpStatusCode.BadRequest);
-		}
-
-		if (await DeviceOfAsync(caller, ct) is not DeviceContext device)
-		{
-			return Result<AcceptanceOutcome>.Failure("This session has no local instance.", HttpStatusCode.BadRequest);
-		}
-
-		OperationIdentity identity = new(device, query.Operation.ClientOperationId);
-
-		if (query.ProtocolVersion != SyncProtocol.Version)
-		{
-			return Terminal(identity, OperationErrorCode.UnsupportedVersion);
-		}
-
-		if (!query.Operation.Device.Equals(device))
-		{
-			// An operation of another device is not "unknown" to this caller - it is simply none of its
-			// business, and must not be probeable.
-			return Terminal(identity, OperationErrorCode.Forbidden);
+			return refusal!;
 		}
 
 		// No membership check anywhere on this path, by contract: an own accepted operation is recognised
@@ -173,6 +159,70 @@ public sealed class MessageAcceptanceService(
 		}
 
 		return Result<AcceptanceOutcome>.Success(AcceptanceOutcome.Of(await DescribeStoredAsync(identity, stored, ct)));
+	}
+
+	public async Task<Result<AcceptanceOutcome>> CancelAsync(
+		ClaimsPrincipal caller, OperationQuery query, CancellationToken ct = default)
+	{
+		(OperationIdentity? own, Result<AcceptanceOutcome>? refusal) = await OwnOperationAsync(caller, query, ct);
+		if (own is not OperationIdentity identity)
+		{
+			return refusal!;
+		}
+
+		OperationResult? answer = null;
+		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
+		{
+			// The lock an acceptance of this id holds from its result lookup to its commit, so exactly one of
+			// the two decides the operation and the other one reads that decision.
+			await SyncChatIdentity.LockKeyAsync(db, OperationLockKey(identity), ct);
+
+			if (await FindResultAsync(identity, ct) is SyncOperationResultEntity stored)
+			{
+				answer = await DescribeStoredAsync(identity, stored, ct);
+				return;
+			}
+
+			PersistResult(identity, NoPackageDigest, SyncOperationOutcome.Rejected, chatId: null, messageId: null,
+				SyncOperationErrorCode.OperationConflict, timeProvider.GetUtcNow().UtcDateTime);
+			await db.SaveChangesAsync(ct);
+			answer = new RejectedOperation(identity, OperationErrorCode.OperationConflict);
+		}, ct);
+
+		return Result<AcceptanceOutcome>.Success(trust.IsTrusted
+			? AcceptanceOutcome.Of(answer!)
+			: AcceptanceOutcome.Untrusted(new RetryableOperation(identity, OperationErrorCode.SessionExpired, SessionRetryAfterMs)));
+	}
+
+	/// <summary>The caller's own operation named by the request, or the answer that refuses to name one.</summary>
+	private async Task<(OperationIdentity? Identity, Result<AcceptanceOutcome>? Refusal)> OwnOperationAsync(
+		ClaimsPrincipal caller, OperationQuery query, CancellationToken ct)
+	{
+		if (query?.Operation?.Device is null || !RestrictedAsciiId.IsValid(query.Operation.ClientOperationId))
+		{
+			return (null, Result<AcceptanceOutcome>.Failure("Malformed operation query.", HttpStatusCode.BadRequest));
+		}
+
+		if (await DeviceOfAsync(caller, ct) is not DeviceContext device)
+		{
+			return (null, Result<AcceptanceOutcome>.Failure("This session has no local instance.", HttpStatusCode.BadRequest));
+		}
+
+		OperationIdentity identity = new(device, query.Operation.ClientOperationId);
+
+		if (query.ProtocolVersion != SyncProtocol.Version)
+		{
+			return (null, Terminal(identity, OperationErrorCode.UnsupportedVersion));
+		}
+
+		if (!query.Operation.Device.Equals(device))
+		{
+			// An operation of another device is not "unknown" to this caller - it is simply none of its
+			// business, and must not be probeable.
+			return (null, Terminal(identity, OperationErrorCode.Forbidden));
+		}
+
+		return (identity, null);
 	}
 
 	/// <summary>
@@ -334,9 +384,19 @@ public sealed class MessageAcceptanceService(
 				await AppendChangeAsync(chatId, SyncChangeKind.Unread, membershipId, null, now, ct);
 			}
 
-			foreach (string seenMessageId in effects.OwnSendSyncMessageIds)
+			for (int i = 0; i < effects.OwnSendSyncMessageIds.Count; i++)
 			{
-				await AppendChangeAsync(chatId, SyncChangeKind.RecipientState, seenMessageId, identity.Device.AccountContextId, now, ct);
+				string seenMessageId = effects.OwnSendSyncMessageIds[i];
+				long sequence = await AppendChangeAsync(
+					chatId, SyncChangeKind.RecipientState, seenMessageId, identity.Device.AccountContextId, now, ct);
+				if (LiveStatusRun.IsLive(i, effects.OwnSendSyncMessageIds.Count))
+				{
+					db.SyncOutbox.Add(new SyncOutboxEntity(chatId, seenMessageId, sequence, now)
+					{
+						ChangeKind = SyncChangeKind.RecipientState,
+						SecondaryId = identity.Device.AccountContextId,
+					});
+				}
 			}
 
 			await db.SaveChangesAsync(ct);
@@ -392,7 +452,7 @@ public sealed class MessageAcceptanceService(
 			Sequence(ownSendThroughSequence));
 
 	private void PersistResult(
-		OperationIdentity identity, string digest, SyncOperationOutcome outcome, string chatId, string? messageId,
+		OperationIdentity identity, string digest, SyncOperationOutcome outcome, string? chatId, string? messageId,
 		SyncOperationErrorCode? errorCode, DateTime now) =>
 		db.SyncOperationResults.Add(new SyncOperationResultEntity(
 			identity.Device.AccountContextId, identity.Device.DeviceRegistrationId, identity.Device.LocalInstanceId,
@@ -410,7 +470,7 @@ public sealed class MessageAcceptanceService(
 				&& r.LocalInstanceId == identity.Device.LocalInstanceId
 				&& r.ClientOperationId == identity.ClientOperationId, ct);
 
-	private async Task AppendChangeAsync(
+	private async Task<long> AppendChangeAsync(
 		string chatId, SyncChangeKind kind, string referenceId, string? secondaryId, DateTime now, CancellationToken ct)
 	{
 		long sequence = await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, chatId, ct);
@@ -418,6 +478,8 @@ public sealed class MessageAcceptanceService(
 		{
 			SecondaryId = secondaryId,
 		});
+
+		return sequence;
 	}
 
 	/// <summary>The caller's own device, as the server knows it - never taken from the request body.</summary>

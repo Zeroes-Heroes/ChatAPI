@@ -53,10 +53,15 @@ more. Each provider call is bounded by `SendTimeoutSeconds`. For every undecided
    listed device.
 
 A decided person (`SyncPushTaskRecipients.Outcome`) is never sent to again. A provider failure leaves the
-person undecided and the task is retried with backoff (`RetryBaseSeconds` doubling to `RetryMaxSeconds`)
+person undecided (`SentToSome` when another of their devices was reached) and the task is retried with backoff (`RetryBaseSeconds` doubling to `RetryMaxSeconds`)
 until `MaxAttempts` failures, then kept as `Failed`; while another person of the same task is undecided only
 because presence was `Unavailable`, the task stays pending past that limit. A retry may reach a device an earlier attempt already
 reached; the collapse id replaces that notification.
+
+`POST /operations/push/release` (docs/replicas-rollout.md) gives `Failed` tasks a fresh set of attempts. The
+checks above run again, so a message read meanwhile is not shown. A `SentToSome` person is closed as `Sent`:
+an old push they may have dismissed would appear a second time. A provider call that timed out counts as
+not sent, although the provider may have delivered it.
 
 ## Payload
 

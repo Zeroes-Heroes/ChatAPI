@@ -17,7 +17,7 @@ the server ACK is this invocation's own return value, sent after the commit.
 
 ## Surfaces
 
-Three methods on `BaseHub`, exchanging the pinned contract DTOs as **JSON strings** encoded with
+Four methods on `BaseHub`, exchanging the pinned contract DTOs as **JSON strings** encoded with
 `SyncProtocol.CreateJsonOptions()`:
 
 | Method | Request | Answer |
@@ -25,6 +25,7 @@ Three methods on `BaseHub`, exchanging the pinned contract DTOs as **JSON string
 | `sync-register-author-key` | `AuthorKeyRegistrationRequest` | `AuthorKeyRegistrationResult` or `SyncFailure` |
 | `sync-send-message` | `SendMessageRequest` | `OperationResult` or `SyncFailure` |
 | `sync-query-operation` | `OperationQuery` | `OperationResult` or `SyncFailure` |
+| `sync-cancel-operation` | `OperationQuery` | `OperationResult` or `SyncFailure` |
 
 A JSON string rather than a hub-serialized object because the v1 encoding (camelCase, exact enum
 names, `OperationResult`'s **leading** `outcome` discriminator) must hold regardless of the protocol
@@ -91,12 +92,19 @@ per row actually changed.
 | no stint / excluded context / blocked personal chat | `Rejected(Forbidden)` | no |
 | device no longer trusted | `Retryable(SessionExpired)` + connection abort | no |
 | nothing committed at the lookup point (`QueryOperation`) | `Unknown` | - |
+| nothing committed when `CancelOperation` holds the identity lock | `Rejected(OperationConflict)` | **yes** - with an empty digest, so every later package under that identity conflicts |
 | the package does not parse at all | `SyncFailure(InvalidRequest)` - no operation can be named | no |
 
 `OwnSendThroughSequence` **is** the accepted message's own `MessageSequence`, so returning the
 original result necessarily returns the original boundary; a later incoming message stays unread.
 
-`QueryOperation` performs **no** membership check at all, by contract.
+`QueryOperation` and `CancelOperation` perform **no** membership check at all, by contract.
+
+`CancelOperation` is how a device removes a send whose outcome it does not know and cannot learn by
+resending, for example in a personal chat stopped by a block. It takes the trusted-mutation locks and the
+operation-identity advisory lock, so it and a request still on its way decide the operation once: a
+committed result is answered unchanged, otherwise the rejection above is committed. Only the caller's own
+account context, registration and local instance can be named.
 
 ## Unread across two message spaces
 

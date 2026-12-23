@@ -126,6 +126,7 @@ public sealed class LiveDeliveryService(
 		}
 
 		ILookup<string, string> devicesOf = await TrustedDevicesAsync([.. audience.Select(a => a.AccountContextId)], ct);
+		IReadOnlyDictionary<string, long> unreadBehind = await UnreadBehindAsync(message.ChatId, message.ChangeSequence, ct);
 
 		// "Live delivery materializes keys only after final recipient authorization" - the key is unwrapped
 		// here, once the recipient set is known, and never leaves this scope in the clear.
@@ -158,8 +159,10 @@ public sealed class LiveDeliveryService(
 				IReadOnlyList<string>? recipients = author
 					? (await projection.RecipientSetsAsync(recipient.Scope, [message], ct)).GetValueOrDefault(message.Id)
 					: null;
+				string? continuesFrom = await ContinuesFromAsync(recipient.Scope, message.ChangeSequence, ct);
 				string Payload(IReadOnlyList<string>? withRecipients, bool omitted) => WriteEvent(
 					recipient,
+					continuesFrom,
 					new SyncChange(
 						task.EventId,
 						new StreamPosition(StreamKind.Chat, message.ChatId, recipient.Scope.MembershipId, task.ChangeSequence),
@@ -180,6 +183,7 @@ public sealed class LiveDeliveryService(
 				}
 
 				sends += await SendToDevicesAsync(devicesOf[recipient.AccountContextId], payload, ct);
+				await SendUnreadBehindAsync(recipient, unreadBehind, devicesOf[recipient.AccountContextId], ct);
 			}
 
 			return DeliveryOutcome.Delivered(sends);
@@ -215,6 +219,7 @@ public sealed class LiveDeliveryService(
 		}
 
 		ILookup<string, string> devicesOf = await TrustedDevicesAsync([.. audience.Select(a => a.AccountContextId)], ct);
+		IReadOnlyDictionary<string, long> unreadBehind = await UnreadBehindAsync(message.ChatId, row.ChangeSequence, ct);
 
 		int sends = 0;
 		foreach (Audience recipient in audience)
@@ -230,9 +235,12 @@ public sealed class LiveDeliveryService(
 			}
 
 			string payload = WriteEvent(
-				recipient, SyncChangeFactory.RecipientState(recipient.Scope, state, row.ChangeSequence));
+				recipient,
+				await ContinuesFromAsync(recipient.Scope, row.ChangeSequence, ct),
+				SyncChangeFactory.RecipientState(recipient.Scope, state, row.ChangeSequence));
 
 			sends += await SendToDevicesAsync(devicesOf[recipient.AccountContextId], payload, ct);
+			await SendUnreadBehindAsync(recipient, unreadBehind, devicesOf[recipient.AccountContextId], ct);
 		}
 
 		return DeliveryOutcome.Delivered(sends);
@@ -319,7 +327,9 @@ public sealed class LiveDeliveryService(
 			message.ChatId, deviceRow.MembershipId, stint.RightsVersion, row.ChangeSequence, isFrozen: false);
 
 		string payload = WriteEvent(
-			new Audience(deviceRow.AccountId, scope), SyncChangeFactory.DeviceState(scope, state, row.ChangeSequence));
+			new Audience(deviceRow.AccountId, scope),
+			await ContinuesFromAsync(scope, row.ChangeSequence, ct),
+			SyncChangeFactory.DeviceState(scope, state, row.ChangeSequence));
 
 		// The per-instance group, not the per-registration one: a phone that cleared its local database has
 		// a second instance under the same registration, and that copy's progress is not this one's.
@@ -330,7 +340,50 @@ public sealed class LiveDeliveryService(
 		return DeliveryOutcome.Delivered(1);
 	}
 
+	// ---------------------------------------------------------------- unread
+
+	/// <summary>
+	/// Where the unread changes a message or a status made are, by membership id. The writing transaction
+	/// journals them directly behind the change that caused them, and nothing else starts with one, so they
+	/// travel with that change's own task and always after it. Entries retention has pruned are not sent; a
+	/// device that far behind reads the counter over HTTP.
+	/// </summary>
+	private async Task<IReadOnlyDictionary<string, long>> UnreadBehindAsync(string chatId, long position, CancellationToken ct)
+	{
+		IQueryable<SyncChatChangeEntity> later = db.SyncChatChanges.AsNoTracking()
+			.Where(c => c.ChatId == chatId && c.ChangeSequence > position);
+
+		// One statement: a message committed between two of them would add its own unread changes to these.
+		return await later
+			.Where(c => c.Kind == SyncChangeKind.Unread
+				&& c.ChangeSequence < (later.Where(n => n.Kind != SyncChangeKind.Unread).Min(n => (long?)n.ChangeSequence) ?? long.MaxValue))
+			.ToDictionaryAsync(c => c.ReferenceId, c => c.ChangeSequence, StringComparer.Ordinal, ct);
+	}
+
+	/// <summary>The recipient's own counter, to the recipient's own devices only. An archive's counter does not move.</summary>
+	private async Task SendUnreadBehindAsync(
+		Audience recipient, IReadOnlyDictionary<string, long> unreadBehind, IEnumerable<string> deviceRegistrationIds, CancellationToken ct)
+	{
+		if (recipient.Scope.IsFrozen || !unreadBehind.TryGetValue(recipient.Scope.MembershipId, out long position))
+		{
+			return;
+		}
+
+		SyncScopeContext scope = recipient.Scope with { ThroughChangeSequence = position };
+		string payload = WriteEvent(
+			recipient,
+			await ContinuesFromAsync(scope, position, ct),
+			SyncChangeFactory.Unread(scope, await projection.UnreadAsync(scope, ct), position));
+		await SendToDevicesAsync(deviceRegistrationIds, payload, ct);
+	}
+
 	// ---------------------------------------------------------------- shared addressing
+
+	/// <summary>Not stated for an archive, whose stream ends at its own bound.</summary>
+	private async Task<string?> ContinuesFromAsync(SyncScopeContext scope, long position, CancellationToken ct) =>
+		scope.IsFrozen
+			? null
+			: Sequence(await SyncStreamContinuity.LastChangeBeforeAsync(db, scope.ChatId, scope.MembershipId, position, ct));
 
 	/// <summary>
 	/// Everyone whose own rights permit this exact message, each with the stint those rights are expressed
@@ -435,13 +488,14 @@ public sealed class LiveDeliveryService(
 		JsonSerializer.SerializeToUtf8Bytes(new { type = 1, target = LiveEvents.SyncChange, arguments = new[] { payload } }).Length + 1
 			<= SyncProtocol.MaxHubMessageBytes;
 
-	private static string WriteEvent(Audience recipient, SyncChange change) =>
+	private static string WriteEvent(Audience recipient, string? continuesFrom, SyncChange change) =>
 		JsonSerializer.Serialize(
 			new LiveEvent(
 				SyncProtocol.Version,
 				recipient.AccountContextId,
 				Sequence(recipient.Scope.RightsVersion),
-				change),
+				change,
+				continuesFrom),
 			SyncJson);
 
 	/// <summary>

@@ -587,11 +587,13 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 	private static string[] Sorted(params TestMember[] members) =>
 		[.. members.Select(m => m.Account.Id).Order(StringComparer.Ordinal)];
 
-	private static LiveEvent LiveTo(MembershipTestContext context, TestMember member)
-	{
-		SentEvent sent = Assert.Single(context.Hub.Sent, s => s.Audience.Single() == $"sync-device:{member.Device.Id}");
-		return JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(sent.Payload), SyncJson)!;
-	}
+	/// <summary>The member's one live copy of the delivered message.</summary>
+	private static LiveEvent LiveTo(MembershipTestContext context, TestMember member) =>
+		Assert.Single(
+			context.Hub.Sent
+				.Where(s => s.Audience.Single() == $"sync-device:{member.Device.Id}")
+				.Select(s => JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(s.Payload), SyncJson)!),
+			e => e.Change.Kind == ChangeKind.Message);
 
 	internal static Task<int> AdvisoryWaitersAsync(AppDbContext db) =>
 		db.Database.SqlQuery<int>($"""

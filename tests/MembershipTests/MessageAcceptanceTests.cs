@@ -1,4 +1,5 @@
 using Database.Context;
+using Database.Entities;
 using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
@@ -538,5 +539,112 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 			.SingleAsync(k => k.AccountId == reference.AccountContextId && k.AuthorKeyId == reference.AuthorKeyId);
 		Assert.Equal(key.Spki, stored.Spki);
 		Assert.Equal(group.Founder.Device.Id, stored.RegisteredByDeviceRegistrationId);
+	}
+
+	// ---------------------------------------------------------------- cancelling an operation
+
+	private static OperationQuery Naming(Sender sender) => new(SyncProtocol.Version, sender.Binding.Operation);
+
+	[Fact]
+	public async Task Cancel_OfAnUndecidedOperation_RejectsItForGood()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id);
+
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).CancelAsync(group.Founder.Principal, Naming(sender))));
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).CancelAsync(group.Founder.Principal, Naming(sender))));
+
+		// The request that was still on its way, and the state a restarted device asks about.
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, sender.Request)));
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).QueryAsync(group.Founder.Principal, Naming(sender))));
+
+		await using AppDbContext read = context.CreateContext();
+		Assert.False(await read.SyncMessages.AnyAsync(m => m.ChatId == group.Chat.Id.ToString()));
+		Assert.False(await read.SyncOutbox.AnyAsync(o => o.ChatId == group.Chat.Id.ToString()));
+		SyncOperationResultEntity stored = await read.SyncOperationResults.AsNoTracking()
+			.SingleAsync(r => r.AccountId == group.Founder.Account.Id);
+		Assert.Null(stored.ChatId);
+	}
+
+	[Fact]
+	public async Task Cancel_OfAnAcceptedOperation_AnswersItsOriginalResult()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id);
+		AcceptedMessage accepted = AcceptedOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, sender.Request));
+
+		Assert.Equal(accepted, AcceptedOf(await context.Acceptance(db).CancelAsync(group.Founder.Principal, Naming(sender))));
+		Assert.Equal(accepted, AcceptedOf(await context.Acceptance(db).QueryAsync(group.Founder.Principal, Naming(sender))));
+	}
+
+	[Fact]
+	public async Task Cancel_InABlockedPersonalChat_HoldsAfterTheUnblock()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		(TestMember a, TestMember b, ChatEntity chat) = await context.PersonalChatAsync(db);
+		using Sender sender = await PrepareAsync(context, db, a, chat.Id);
+		Assert.True((await context.PersonalRelations(db).BlockAsync(b.Principal, a.LegacyUserId)).IsSuccess);
+
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).CancelAsync(a.Principal, Naming(sender))));
+
+		Assert.True((await context.PersonalRelations(db).UnblockAsync(b.Principal, a.LegacyUserId)).IsSuccess);
+		SendMessageRequest late = sender.Request with { Scope = await ScopeAsync(db, a, chat.Id) };
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(a.Principal, late)));
+	}
+
+	[Fact]
+	public async Task Cancel_ReachesOnlyTheCallersOwnDevice()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember otherDevice = await context.AddDeviceAsync(db, group.Founder);
+		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id);
+
+		Assert.Equal(OperationErrorCode.Forbidden,
+			RejectedCodeOf(await context.Acceptance(db).CancelAsync(group.Second.Principal, Naming(sender))));
+		Assert.Equal(OperationErrorCode.Forbidden,
+			RejectedCodeOf(await context.Acceptance(db).CancelAsync(otherDevice.Principal, Naming(sender))));
+
+		// The same operation id on another device is another operation.
+		OperationIdentity sameId = new(
+			new DeviceContext(otherDevice.Account.Id, otherDevice.Device.Id, otherDevice.Instance.Id),
+			sender.Binding.Operation.ClientOperationId);
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).CancelAsync(otherDevice.Principal, new OperationQuery(SyncProtocol.Version, sameId))));
+
+		AcceptedOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, sender.Request));
+	}
+
+	[Fact]
+	public async Task Cancel_RacingTheSend_LeavesOneOutcomeBothSee()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		for (int i = 0; i < 5; i++)
+		{
+			using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id, $"op-race-{i}");
+			await using AppDbContext sending = context.CreateContext();
+			await using AppDbContext cancelling = context.CreateContext();
+
+			Result<AcceptanceOutcome>[] answers = await Task.WhenAll(
+				context.Acceptance(sending).AcceptAsync(group.Founder.Principal, sender.Request),
+				context.Acceptance(cancelling).CancelAsync(group.Founder.Principal, Naming(sender)));
+
+			Assert.Equal(answers[0].Data.Result, answers[1].Data.Result);
+		}
 	}
 }

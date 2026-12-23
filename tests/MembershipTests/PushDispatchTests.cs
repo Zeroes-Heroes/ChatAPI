@@ -787,4 +787,68 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		Assert.Equal(group.Outsider.Account.Id, request.AccountContextId);
 		Assert.Empty(_sender.To(founder));
 	}
+
+	[Fact]
+	public async Task ReleasingAFailedTask_ReachesOnlyThePeopleWhoWereNeverShownIt()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember secondPhone = await context.AddDeviceAsync(db, group.Second);
+		string shown = await RegisterAsync(context, db, group.Second);
+		string failingBeside = await RegisterAsync(context, db, secondPhone);
+		string neverShown = await RegisterAsync(context, db, group.Third);
+		_sender.Results[failingBeside] = PushSendResult.Failed("provider down");
+		_sender.Results[neverShown] = PushSendResult.Failed("provider down");
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		await FailAsync(context, task.Id);
+		Assert.Equal(SyncPushOutcome.SentToSome, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+
+		_sender.Results.Clear();
+		_sender.Sent.Clear();
+		Assert.True(await context.PushTasks(db).ReleaseFailedAsync(int.MaxValue) >= 1);
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+
+		Assert.Equal([neverShown], _sender.Sent.Select(s => s.Token));
+		Assert.Empty(_sender.To(shown));
+		SyncPushTaskEntity done = await TaskAsync(context, task.Id);
+		Assert.Equal(SyncPushTaskStatus.Completed, done.Status);
+		Assert.Equal(SyncPushOutcome.Sent, OutcomeOf(done, group.Second));
+		Assert.Equal(SyncPushOutcome.Sent, OutcomeOf(done, group.Third));
+	}
+
+	[Fact]
+	public async Task ReleasingAFailedTask_OfAMessageReadMeanwhile_ShowsNothing()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		string token = await RegisterAsync(context, db, group.Second);
+		_sender.Results[token] = PushSendResult.Failed("provider down");
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		await FailAsync(context, task.Id);
+
+		// The second member's own send marks the older incoming message Seen (OwnSend).
+		await SendAsync(context, db, group.Second, group.Chat.Id);
+		_sender.Results.Clear();
+		_sender.Sent.Clear();
+		await context.PushTasks(db).ReleaseFailedAsync(int.MaxValue);
+
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Empty(_sender.To(token));
+		Assert.Equal(SyncPushOutcome.Seen, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+	}
+
+	/// <summary>Dispatches a task whose provider keeps failing until its attempts are used up.</summary>
+	private async Task FailAsync(MembershipTestContext context, long taskId)
+	{
+		foreach (int wait in new[] { 5, 5, 10 })
+		{
+			context.Clock.Advance(TimeSpan.FromSeconds(wait));
+			Assert.Equal(PushDispatchOutcome.Retry, await DispatchAsync(context, taskId));
+		}
+
+		Assert.Equal(SyncPushTaskStatus.Failed, (await TaskAsync(context, taskId)).Status);
+	}
 }

@@ -2,6 +2,7 @@ using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Database.Sequencing;
 using Microsoft.EntityFrameworkCore;
+using Services.Delivery;
 
 namespace Services.Statuses.Service;
 
@@ -120,15 +121,21 @@ public sealed partial class MessageStatusService
 			.OrderBy(m => m.MessageSequence)
 			.ToListAsync(ct);
 
+		List<(SyncMessageEntity Message, SyncMessageRecipientStateEntity State)> unmarked = [];
 		foreach (SyncMessageEntity message in messages)
 		{
 			SyncMessageRecipientStateEntity state = await SyncRecipientStateAsync(
 				membershipId, accountId, chatId, message.Id, ct);
-			if (state.SeenAtUtc is not null)
+			// A mark already there is a repeated share over the same period.
+			if (state.SeenAtUtc is null)
 			{
-				// This stint's own mark is already there - a repeated share over the same period.
-				continue;
+				unmarked.Add((message, state));
 			}
+		}
+
+		for (int i = 0; i < unmarked.Count; i++)
+		{
+			(SyncMessageEntity message, SyncMessageRecipientStateEntity state) = unmarked[i];
 
 			// Allocated under the chat row this mutation already holds, so every logical writer orders
 			// against the others by commit position rather than by reported clock.
@@ -139,7 +146,8 @@ public sealed partial class MessageStatusService
 			// The row is new even when the fact it carries was copied from an older stint, so the other
 			// members' permitted status views owe one journal position for it - at the sequence allocated
 			// above, never a second one.
-			await AppendStatusChangeAsync(message, SyncChangeKind.RecipientState, accountId, atUtc, ct, sequence);
+			await AppendStatusChangeAsync(message, SyncChangeKind.RecipientState, accountId, atUtc, ct, sequence,
+				live: LiveStatusRun.IsLive(i, unmarked.Count));
 		}
 	}
 }
