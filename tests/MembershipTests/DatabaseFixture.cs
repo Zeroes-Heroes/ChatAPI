@@ -74,3 +74,16 @@ public sealed class PushDatabaseCollection : ICollectionFixture<PushDatabaseFixt
 {
 	public const string Name = "Membership push database collection";
 }
+
+/// <summary>
+/// For the master-secret rewrap tests: a rewrap takes every record of its database that an older master
+/// secret protects, and the other suites know only one secret version.
+/// </summary>
+public sealed class RewrapDatabaseFixture() : DatabaseFixture(
+	Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_REWRAP_PG_DB") ?? $"{MembershipDatabase}_rewrap");
+
+[CollectionDefinition(Name)]
+public sealed class RewrapDatabaseCollection : ICollectionFixture<RewrapDatabaseFixture>
+{
+	public const string Name = "Membership rewrap database collection";
+}

@@ -338,6 +338,7 @@ public static class ServiceCollectionExtension
 			// own AppDbContext and transaction, so they are Scoped like every other writing module.
 			.AddSingleton<IMessagePackageVerifier, MessagePackageVerifier>()
 			.AddSingleton<IMessageKeyProvisioningService, MessageKeyProvisioningService>()
+			.AddScoped<IMasterSecretRewrap, MasterSecretRewrapService>()
 			.AddSingleton<IProtectedMessageKeyStore, ProtectedMessageKeyStore>()
 			.AddScoped<IAuthorKeyRegistry, AuthorKeyRegistry>()
 			.AddScoped<IMessageAcceptanceService, MessageAcceptanceService>()
@@ -381,6 +382,7 @@ public static class ServiceCollectionExtension
 			.AddSingleton<IDependencyHealth>(provider => provider.GetRequiredService<DependencyHealth>())
 			.AddSingleton<HubInvocationTracker>()
 			.AddSingleton<IConnectionDrain, ConnectionDrain>()
+			.AddHostedService<ConnectionRebalancer>()
 			.AddHostedService<DependencyHealthMonitor>();
 
 		ISignalRServerBuilder signalR = services

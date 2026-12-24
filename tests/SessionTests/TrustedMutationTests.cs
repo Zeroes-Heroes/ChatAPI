@@ -12,7 +12,7 @@ namespace SessionTests;
 
 /// <summary>
 /// Exercises <see cref="TrustedMutation"/> directly - the one shared transaction/lock/commit-or-rollback
-/// helper <c>BaseHub.SendMessage</c>/<c>ChatEntered</c>/<c>OnConnectedAsync</c> AND the HTTP mutation+
+/// helper the hub's receipt writes AND the HTTP mutation+
 /// broadcast entrypoints (<c>ChatService.CreateChat</c>, <c>FriendshipService.AddFriend</c>/
 /// <c>RespondToFriendRequest</c>) all now go through, per plan/05-device-sessions.md's "trace ALL actual
 /// authenticated mutating entrypoints ... one focused reusable guard/transaction helper, no god service."

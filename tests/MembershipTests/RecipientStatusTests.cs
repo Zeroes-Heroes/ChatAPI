@@ -423,7 +423,7 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task EnteringAChat_MarksWhatIsPermitted_AndAFrozenArchiveMarksNothing()
+	public async Task AReportedObservation_IsAppliedOnce_AndAFrozenArchiveMarksNothingPublic()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -431,20 +431,23 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 
 		MessageEntity message = await SendThroughTheChatAsync(context, db, group, group.Founder, "hello");
 
-		Result<ReceiptBatchResult> entered = await context.Statuses(db).MarkChatObservedAsync(group.Second.Principal, group.Chat.Id);
+		Result<ReceiptBatchResult> entered = await context.Statuses(db).AcceptReceiptsAsync(
+			group.Second.Principal, group.Chat.Id, [new MessageReceipt(message.Id, ReceiptKind.Seen)]);
 		Assert.True(entered.IsSuccess);
 		Assert.Single(entered.Data.Marks);
 		Assert.Equal(SyncSeenReason.Observed, (await RecipientStateAsync(db, group, group.Second, message.Id)).SeenReason!.Value);
 		Assert.Equal(0L, await UnreadOfAsync(context, db, group, group.Second));
 
-		// Entering it again is a no-op, and entering it after being removed publishes nothing at all.
-		Assert.Empty((await context.Statuses(db).MarkChatObservedAsync(group.Second.Principal, group.Chat.Id)).Data.Marks);
+		// Reporting it again is a no-op, and reporting it after being removed publishes nothing at all.
+		Assert.Empty((await context.Statuses(db).AcceptReceiptsAsync(
+			group.Second.Principal, group.Chat.Id, [new MessageReceipt(message.Id, ReceiptKind.Seen)])).Data.Marks);
 
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		Assert.True((await context.Membership(db).RemoveMemberAsync(
 			group.Founder.Principal, group.Chat.Id, group.Third.LegacyUserId)).IsSuccess);
 
-		Result<ReceiptBatchResult> archived = await context.Statuses(db).MarkChatObservedAsync(group.Third.Principal, group.Chat.Id);
+		Result<ReceiptBatchResult> archived = await context.Statuses(db).AcceptReceiptsAsync(
+			group.Third.Principal, group.Chat.Id, [new MessageReceipt(message.Id, ReceiptKind.Seen)]);
 		Assert.True(archived.IsSuccess);
 		Assert.Empty(archived.Data.Marks);
 		Assert.Empty(await db.SyncLegacyMessageRecipientStates.AsNoTracking()
@@ -478,7 +481,9 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 		Assert.Equal(1L, receivedOutcome.StateVersion!.Value);
 
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
-		Result<ReceiptBatchResult> observed = await context.Statuses(db).MarkChatObservedAsync(reader.Principal, chat.Id);
+		Result<ReceiptBatchResult> observed = await context.Statuses(db).AcceptReceiptsAsync(
+			reader.Principal, chat.Id,
+			[new MessageReceipt(first.Id, ReceiptKind.Seen), new MessageReceipt(second.Id, ReceiptKind.Seen)]);
 		Assert.True(observed.IsSuccess);
 		Assert.All(observed.Data.Marks, mark => Assert.True(mark.IsSeen));
 		Assert.All(observed.Data.Outcomes, outcome => Assert.Equal(2L, outcome.StateVersion!.Value));
@@ -583,11 +588,11 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 	}
 
 	/// <summary>
-	/// A message committed the way <c>send-message</c> commits it: inside one trusted transaction that
+	/// A legacy message as the retired <c>send-message</c> committed it: inside one transaction that
 	/// holds the chat row, with the status half (<see cref="IMessageStatusService.RecordNewMessageAsync"/>)
-	/// in the SAME transaction - the exact composition the hub performs.
+	/// in the SAME transaction.
 	/// </summary>
-	private static async Task<MessageEntity> SendThroughTheChatAsync(
+	internal static async Task<MessageEntity> SendThroughTheChatAsync(
 		MembershipTestContext context, AppDbContext db, SharedHistoryTests.Group group, TestMember sender, string content)
 	{
 		MessageEntity message = new(content, sender.LegacyUserId, group.Chat.Id, context.Clock.GetUtcNow().UtcDateTime);
@@ -618,7 +623,7 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 			.FirstAsync();
 	}
 
-	private static async Task<long> UnreadOfAsync(
+	internal static async Task<long> UnreadOfAsync(
 		MembershipTestContext context, AppDbContext db, SharedHistoryTests.Group group, TestMember member)
 	{
 		IReadOnlyDictionary<int, long> counts = await context.Statuses(db).UnreadCountsAsync(member.Principal, [group.Chat.Id]);

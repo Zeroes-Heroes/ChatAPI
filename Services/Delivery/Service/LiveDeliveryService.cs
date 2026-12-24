@@ -32,6 +32,7 @@ public sealed class LiveDeliveryService(
 	IMessageKeyProvisioningService messageKeys,
 	IProtectedMessageKeyStore keyStore,
 	SyncProjection projection,
+	IMessageAuthorshipAuthority authorship,
 	IHubContext<BaseHub> hub,
 	ILogger<LiveDeliveryService> logger) : ILiveDeliveryService
 {
@@ -169,7 +170,9 @@ public sealed class LiveDeliveryService(
 						scope,
 						ChangeKind.Message,
 						Chat: null,
-						Message: new MessageDelivery(envelope, grant, verificationKey, scope, scopeSeen, withRecipients, omitted),
+						Message: new MessageDelivery(
+							envelope, grant, verificationKey, scope, scopeSeen, withRecipients, omitted,
+							authorship.RevisableByAuthor(recipient.AccountContextId, message)),
 						RecipientState: null,
 						DeviceState: null,
 						Unread: null,

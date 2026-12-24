@@ -106,7 +106,7 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 		}
 
 		// Serialize against in-flight legacy writes of the OLD context before ending it: ChatService.
-		// CreateChat / BaseHub.SendMessage mutate under TrustedMutation, which holds exactly these device
+		// CreateChat and the message acceptance mutate under TrustedMutation, which holds exactly these device
 		// and session rows. Locking them here (account -> device -> session, the module's one order) means
 		// either their chat is already committed and the scan below sees it, or they block until this
 		// commits and then fail their own commit-time trust check (the account context has ended). Without

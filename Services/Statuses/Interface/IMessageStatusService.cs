@@ -20,8 +20,7 @@ namespace Services.Statuses.Interface;
 /// <item><b>unread</b> - per membership stint, decremented exactly once per message by that first
 /// logical Seen.</item>
 /// </list>
-/// The server ACK (<c>new-message-created</c>) stays what it always was: proof the server stored the
-/// message, and nothing about any recipient.
+/// The acceptance result is proof the server stored the message, and nothing about any recipient.
 ///
 /// Every write here goes through <see cref="Services.Membership.Interface.IChatAccessAuthority"/>
 /// (rights, fresh-start boundary, per-message windows) and - for the paths that own their transaction -
@@ -107,17 +106,6 @@ public interface IMessageStatusService
 	/// <exception cref="InvalidOperationException">No explicit transaction is open on the shared DbContext.</exception>
 	Task<NewMessageStatusEffects> RecordNewSyncMessageAsync(
 		ClaimsPrincipal sender, ChatAccess senderAccess, int legacyChatId, SyncMessageEntity message, CancellationToken ct = default);
-
-	/// <summary>
-	/// The caller has the chat open: every permitted message it has not logically Seen becomes Seen with
-	/// reason Observed, its unread goes to what is left, and this device's own observation is recorded
-	/// separately. Owns its transaction and its trust re-check; returns the marks to publish.
-	///
-	/// Per-message visibility (50 % for 500 ms, invisible mode, the covering-screen rule) is stage 17 and
-	/// is deliberately NOT claimed here - this is the same coarse "the chat is open" signal the legacy
-	/// hub always used, now recorded in the logical model with a reason.
-	/// </summary>
-	Task<Result<ReceiptBatchResult>> MarkChatObservedAsync(ClaimsPrincipal caller, int legacyChatId, CancellationToken ct = default);
 
 	/// <summary>
 	/// Marks the older messages a membership change just shared logically Seen for the added member,

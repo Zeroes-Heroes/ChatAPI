@@ -2,7 +2,6 @@
 
 public static class LiveEvents
 {
-	public static readonly string NewMessage = "new-message";
 	public static readonly string FriendRequestAnswer = "friend-request-answer";
 	public static readonly string NewFriendRequest = "friend-request";
 	public static readonly string ChatCreated = "chat-created";
@@ -16,7 +15,6 @@ public static class LiveEvents
 	/// and the same profile data over SignalR as over HTTP.
 	/// </summary>
 	public static readonly string PersonalRelationChanged = "personal-relation-changed";
-	public static readonly string NewMessageCreated = "new-message-created";
 	public static readonly string MessageStatusUpdate = "message-status-update";
 
 	/// <summary>Client event name for a wire SessionControlEvent, sent to <see cref="SessionGroupFormat"/>'s group - see Services/Sessions/Service/SessionRevocationNotifier.cs.</summary>

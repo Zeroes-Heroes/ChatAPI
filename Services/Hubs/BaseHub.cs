@@ -1,5 +1,4 @@
 using Database.Context;
-using Database.Entities;
 using Database.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
@@ -17,7 +16,6 @@ using Services.Membership.Interface;
 using Services.Membership.Models;
 using Services.Messaging.Interface;
 using Services.Messaging.Models;
-using Services.NotificationDispatch.Interface;
 using Services.Presence.Interface;
 using Services.Sessions;
 using Services.Sessions.Interface;
@@ -240,126 +238,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		await base.OnDisconnectedAsync(exception);
 	}
 
-	[HubMethodName("send-message")]
-	public async Task SendMessage(SendMessage sendMessageEvent)
-	{
-		await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
-		IServiceProvider serviceProvider = scope.ServiceProvider;
-		AppDbContext dbContext = serviceProvider.GetRequiredService<AppDbContext>();
-		INotificationDispatch notificationDispatch = serviceProvider.GetRequiredService<INotificationDispatch>();
-		ISessionTrustChecker trustChecker = serviceProvider.GetRequiredService<ISessionTrustChecker>();
-
-		ClaimsPrincipal? user = Context.User;
-
-		if (user == null)
-			return;
-
-		int senderId = user.Id();
-		int chatId = sendMessageEvent.ChatId;
-		MessageEntity? insertedMessage = null;
-
-		// A new account context may never publish into the old context's chats (plan/06 fresh start).
-		IAccountContextBoundary contextBoundary = serviceProvider.GetRequiredService<IAccountContextBoundary>();
-		if (await contextBoundary.IsLegacyChatExcludedAsync(user, chatId, Context.ConnectionAborted))
-		{
-			return;
-		}
-
-		IChatAccessAuthority accessAuthority = serviceProvider.GetRequiredService<IChatAccessAuthority>();
-
-		// SessionGuardHubFilter already re-checked trust on ENTRY to this invocation, but that alone
-		// cannot stop a request admitted a moment before a concurrent revoke's commit from still
-		// persisting/publishing after it - a plain second read immediately before this insert would
-		// still race the exact same way. TrustedMutation locks the device(+session) row inside the SAME
-		// transaction that performs the insert, which is what actually serializes this write against
-		// DeviceTrustService.RevokeDeviceAsync/RefreshTokenService.RotateAsync for this caller (see
-		// ISessionTrustChecker.CheckAndLockDeviceForMutationAsync's own doc comment for the full
-		// lock-ordering argument).
-		//
-		// Stage 07 adds the second serialization point inside the very same transaction: the chat's own
-		// counter row, which every membership mutation allocates its change sequence from. Checking the
-		// publish right under that lock is what makes "Промените на правата се сериализират със записите в
-		// чата" true - a concurrent removal/leave either commits first (and this send is then refused) or
-		// waits until this message has committed.
-		bool mayPublish = false;
-		NewMessageStatusEffects statusEffects = NewMessageStatusEffects.None;
-		IMessageStatusService statusService = serviceProvider.GetRequiredService<IMessageStatusService>();
-		TrustCheckResult trust = await TrustedMutation.RunAsync(dbContext, trustChecker, user, async () =>
-		{
-			ChatAccess access = await accessAuthority.LockChatAndAuthorizeAsync(user, chatId, Context.ConnectionAborted);
-			// Stage 09: CanSendNewMessages, not CanSend. A personal chat whose two people blocked each
-			// other or stopped being contacts keeps everything it already has - readable history that goes
-			// on receiving status updates - and only loses the right to create NEW correspondence. The
-			// chat row taken just above is what serializes this against a concurrent block: either the
-			// message commits before the block is visible, or this read waits and is then refused.
-			mayPublish = access.CanSendNewMessages;
-			if (!mayPublish)
-			{
-				// A frozen archive is read-only, a non-member has nothing here at all, and a suspended
-				// personal chat accepts no new messages.
-				return;
-			}
-
-			insertedMessage = dbContext.Messages.Add(new MessageEntity(sendMessageEvent.Content, senderId, chatId, DateTime.UtcNow)).Entity;
-			await dbContext.SaveChangesAsync();
-			notificationDispatch.StageNewLegacyMessage(chatId, insertedMessage.Id, senderId);
-
-			// Stage 10, in the SAME transaction and under the SAME chat row: every eligible recipient's
-			// unread goes up by exactly one, and this sender's own older incoming messages become
-			// logically Seen with reason OwnSend. A crash between the message and these would otherwise
-			// leave a committed message with no unread and a sender whose own send did not clear its
-			// backlog.
-			statusEffects = await statusService.RecordNewMessageAsync(
-				user, access, chatId, insertedMessage, Context.ConnectionAborted);
-			await dbContext.SaveChangesAsync();
-		}, Context.ConnectionAborted);
-
-		if (!trust.IsTrusted)
-		{
-			Context.Abort();
-			return;
-		}
-
-		if (!mayPublish)
-		{
-			return;
-		}
-
-		MessageEntity messageEntity = insertedMessage!;
-
-		int[] chatParticipants = (await dbContext.Chats.Where(c => c.Id == sendMessageEvent.ChatId).Select(c => c.Users.Select(u => u.Id)).FirstOrDefaultAsync() ?? []).Except([senderId]).ToArray();
-
-		// Only currently active members receive new content; a removed/departed participant keeps its
-		// archive but is not a recipient of anything created after it left (the legacy participant row it
-		// still has is what preserves that archive, so it cannot be used as the recipient list).
-		int[] receiversIds = [.. await accessAuthority.ActiveLegacyRecipientsAsync(chatId, chatParticipants, Context.ConnectionAborted)];
-
-		// The server ACK, and nothing more: it proves the server stored the message
-		// ("Server ACK доказва успешен запис на сървъра"). Stage 10 adds the denominator of this
-		// message's group proportions - how many PEOPLE have the right to it, author excluded - because
-		// no later event carries it and the author cannot derive it from a participant list.
-		NewMessageCreatedEvent newMessageCreatedEvent = new(
-			messageEntity.Id, messageEntity.ChatId, sendMessageEvent.TempId, messageEntity.CreatedAt, statusEffects.RecipientCount);
-		NewMessageEvent newMessageEvent = new(messageEntity.Id, senderId, messageEntity.ChatId, sendMessageEvent.Content, messageEntity.CreatedAt);
-
-		await Clients
-			.GetUserById(senderId)
-			.SendAsync(LiveEvents.NewMessageCreated, newMessageCreatedEvent);
-
-		// Recipient-side context isolation: a phone that started over keeps the same legacy user id, so a
-		// plain user-id fan-out would deliver this old-context chat to its fresh context's connection.
-		await SendToLegacyUsersAsync(
-			Clients, contextBoundary, receiversIds, chatId, LiveEvents.NewMessage, newMessageEvent, Context.ConnectionAborted);
-
-		// Stage 10: presence used to be turned into a status here - "in the chat" became Seen and "online"
-		// became Received, for a device that had not confirmed anything. Both are now the recipient
-		// device's own business: it reports CiphertextStored/Received through `message-receipt` once its
-		// local write really completed, and its Seen through `chat-entered`/a Seen receipt. What this
-		// send DOES publish immediately is the sender's own OwnSend marking of its older incoming
-		// messages, committed above.
-		await PublishStatusMarksAsync(contextBoundary, chatId, statusEffects.OwnSendSeen);
-	}
-
 	/// <summary>
 	/// Publishes committed status marks to the authors they belong to, strictly AFTER the write that
 	/// produced them (stage 10). Nothing here decides anything: the marks are what
@@ -562,8 +440,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
 
-		// The same OwnSend marks the legacy send publishes, for the same reason and in the same shape:
-		// they describe committed state, so they are published only after the commit.
+		// The OwnSend marks describe committed state, so they are published only after the commit.
 		await PublishStatusMarksAsync(
 			serviceProvider.GetRequiredService<IAccountContextBoundary>(),
 			LegacyChatIdOf(request!.Scope?.ChatId),
@@ -930,6 +807,10 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	/// <summary>The legacy chat id behind a v1 ChatId, or 0 when it names no legacy chat - which publishes nothing, because the mark list is then empty anyway.</summary>
 	private static int LegacyChatIdOf(string? chatId) => int.TryParse(chatId, out int legacyChatId) ? legacyChatId : 0;
 
+	/// <summary>
+	/// Presence only. An open chat is not an observation of any message: Seen comes from the device's own
+	/// receipt for a message that was really visible, and never from invisible mode.
+	/// </summary>
 	[HubMethodName("chat-entered")]
 	public async Task ChatEntered(ChatEnteredEvent chatEnteredEvent)
 	{
@@ -945,17 +826,14 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		int receiverId = user.Id();
 
 		// Same fresh-start boundary as every other surface: an excluded chat is not this context's
-		// history, so entering it must not mark anything seen or reveal its messages.
+		// history, so this caller must not be registered as present in it.
 		IAccountContextBoundary contextBoundary = serviceProvider.GetRequiredService<IAccountContextBoundary>();
 		if (await contextBoundary.IsLegacyChatExcludedAsync(user, chatId, Context.ConnectionAborted))
 		{
 			return;
 		}
 
-		// Stage 07: a read-only archive publishes nothing - entering it must neither mark its messages Seen
-		// for everyone else nor register this caller as present in it. The statuses are the status
-		// service's, which re-reads rights under the chat lock inside its own transaction and refuses an
-		// archive there too.
+		// Stage 07: a read-only archive publishes nothing, this caller's presence in it included.
 		IChatAccessAuthority accessAuthority = serviceProvider.GetRequiredService<IChatAccessAuthority>();
 		ChatAccess access = await accessAuthority.GetAsync(user, chatId, Context.ConnectionAborted);
 		if (!access.CanSend)
@@ -969,25 +847,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			await serviceProvider.GetRequiredService<IPresenceService>()
 				.ChatEnteredAsync(receiverId, deviceRegistrationId, Context.ConnectionId, chatId);
 		}
-
-		// Stage 10: the chat being open is an OBSERVATION of this person, recorded in the logical model
-		// with reason Observed - the first accepted transition fixes its time and takes the message out of
-		// unread exactly once. This device's own observation is recorded separately, per local instance.
-		// Per-message visibility (50 % for 500 ms, invisible mode, a covering screen) is stage 17.
-		IMessageStatusService statusService = serviceProvider.GetRequiredService<IMessageStatusService>();
-		Result<ReceiptBatchResult> result = await statusService.MarkChatObservedAsync(user, chatId, Context.ConnectionAborted);
-
-		if (!result.IsSuccess)
-		{
-			if (result.StatusCode == (int)System.Net.HttpStatusCode.Unauthorized)
-			{
-				Context.Abort();
-			}
-
-			return;
-		}
-
-		await PublishStatusMarksAsync(contextBoundary, chatId, result.Data.Marks);
 	}
 
 	[HubMethodName("chat-exited")]

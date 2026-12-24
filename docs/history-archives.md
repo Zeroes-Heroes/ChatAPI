@@ -105,8 +105,8 @@ so the sweep now requires `ChatAccessState.Active`. Archives are restored throug
 instead.
 
 The sweep also treats `Seen` as received. The legacy status table is a log with one row per reached
-status, and a recipient can reach `Seen` with no `Received` row at all - `SendMessage`'s in-chat fast
-path writes only `Seen`, and this stage marks newly shared older history `Seen` at the add. Selecting
+status, and a recipient can reach `Seen` with no `Received` row at all - this stage marks newly shared older history
+`Seen` at the add. Selecting
 candidates by "no `Received` row" alone therefore wrote a `Received` row for messages that were already
 `Seen` and published `MessageStatusUpdate(Received)` to their authors, whose view regressed
 Seen -> Delivered and never recovered - the opposite of docs/sync-contract-v1.md's "Later device

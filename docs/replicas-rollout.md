@@ -84,12 +84,31 @@ used.
 | `POST /operations/rebalance` body `{ "count": n }` | 202 `{ selected }`: moves up to `n` of the oldest connections that are at least `Rollout:MinConnectionAgeSeconds` (default 300) old, as in "Draining" step 3 but always in portions of `Rollout:PortionSize`, however long that takes; readiness stays on. 400 for `n < 1`; 409 while draining or while another operation runs |
 | `POST /operations/outbox/release` body `{ "count": n }` | 200 `{ released }`: up to `n` of the oldest `Failed` live deliveries (`SyncOutbox`, shared by all replicas) get a fresh set of attempts. 400 for `n < 1` |
 | `POST /operations/push/release` body `{ "count": n }` | the same for `Failed` push tasks (docs/push.md) |
+| `POST /operations/keys/rewrap` body `{ "masterKeyVersion": "v", "count": n }` | 200 `{ masterKeyVersion, rewrapped, failed, remaining }`: up to `n` records protected by an older master secret are moved to version `v`. 400 for `n` outside 1..1000; 409 when `v` is not this replica's current version |
 
 The age limit keeps a connection that has just moved from being moved again.
 
 Release after the cause of the failures is gone. Released rows are older than new ones and are claimed
 first, so `count` bounds how long they hold new deliveries back. Repeat the call until it answers less than
 `n`.
+
+## Rotating the master secret
+
+1. Mount the new secret file beside the old one on every replica. Restart nothing with it as current until
+   all of them have it: a replica without the file cannot open what another one writes with it.
+2. Make the new version current on every replica (`docs/key-module.md`) and finish that rolling update. A
+   replica still on the old version keeps writing records under it.
+3. Repeat `POST /operations/keys/rewrap` with the new version until `remaining` is 0. Any replica may take
+   the call, also several at once. It re-encrypts the protection only; messages, signed packages and
+   rights do not change and connected clients are not affected.
+4. `failed` counts records the call could not open; the log names them. They stay as they are and stay in
+   `remaining`. Do not remove the old secret while any of them may still be opened with it. One call stops
+   after 1000 failures.
+5. Remove the old secret at least 5 minutes after the last replica switched: answers kept for a repeated
+   token refresh are protected by it that long and are not moved.
+
+The call reads each of the three tables once to find and count the old records; there is no index on the
+version.
 
 ## Rolling update
 
@@ -100,9 +119,27 @@ first, so `count` bounds how long they hold new deliveries back. Repeat the call
 
 With a single replica the same stop drains it. Its clients reconnect once a replica is ready again.
 
-After adding replicas, read `GET /operations/connections` on each replica and call
-`POST /operations/rebalance` on the busy ones with roughly their excess. The moved clients reconnect
-through the balancer.
+## Added replicas
+
+`ConnectionRebalancer` moves a part of the established connections to replicas added later. Every
+`Rollout:RebalanceIntervalSeconds` (default 30; 0 turns it off) each ready replica publishes its
+connection count in the shared Redis, in the hash `{Presence:KeyPrefix}replicas`, and reads the others'. An
+entry expires after three missed passes and is withdrawn when the replica drains or stops.
+
+- A replica acts only on its own excess over the average of the published replicas, and only when the
+  excess is at least `Rollout:RebalanceMinExcess` (default 10) and a tenth of the average.
+- One pass moves at most `Rollout:PortionSize` connections or a tenth of its own, whichever is more, and
+  never more than the excess. They move like those of `POST /operations/rebalance`: oldest first, in
+  portions, with the `Draining` notice, and only when at least `Rollout:MinConnectionAgeSeconds` old. So one
+  connection moves at most once in that time.
+- A single replica moves nothing. Neither does a replica without a configured or reachable Redis.
+- A replica of an older version publishes nothing and is not part of the average.
+
+The moved clients reconnect through the balancer, which decides where they go; it must balance by active
+connections. A ready replica the balancer does not route to still counts, and the others would keep moving
+connections for it: turn the interval to 0 while such a replica exists.
+
+`POST /operations/rebalance` moves connections at once, also below these limits.
 
 ## Client obligations
 

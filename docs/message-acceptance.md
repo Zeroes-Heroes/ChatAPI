@@ -122,4 +122,6 @@ Seen in one space cannot erase the other's contribution.
   the device-side consumer. The legacy `message-receipt` method is unchanged and still operates on
   legacy messages.
 - **No v1 history/sync.** The journal entries this stage writes are read by stage 13.
-- The legacy `send-message` path is unchanged and still writes legacy messages.
+- This is the only way to create a message. The legacy hub method `send-message`, which stored
+  plaintext, does not exist: SignalR answers a client that still invokes it with an error, and nothing
+  is stored. Existing legacy messages stay readable through `GET /chat/history`.

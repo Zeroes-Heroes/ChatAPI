@@ -4,7 +4,7 @@ Stage 09 only (plan/09-contacts-privacy.md). Adds `Services/Contacts/` — the s
 between two people — and `Services/Authorship/` — the author rights a future edit/delete will need. It
 wires both into the entrypoints that exist today: `GET /friends`, `POST /friends/add/{phone}`,
 `POST /friends/resend`, `POST /friends/request-respond`, `POST /friends/block|unblock|remove`,
-`GET /chat/get-chats`, `GET /chat/history`, the hub's `send-message`, and the push fan-out.
+`GET /chat/get-chats`, `GET /chat/history`, the hub's `sync-send-message`, and the push fan-out.
 
 Stage 07's `IPersonalBlockDirectory` said this would happen here ("Stage 09 owns the full personal-block
 model … this interface is the single place that would change"); it is now a thin adapter over the new
@@ -70,7 +70,7 @@ row (also a lifted one) or a common chat, including one that either of them has 
 | `CanRead` / history | true | **true** |
 | `CanSend` (active stint: `chat-entered`, the reconnect sweep, presence, Seen) | true | **true** |
 | `PermitsMessageAt` for the existing messages | true | **true** |
-| `CanSendNewMessages` (`send-message`, the chat list's composer) | true | **false** |
+| `CanSendNewMessages` (`sync-send-message`, the chat list's composer) | true | **false** |
 
 That split is the stage's requirement, not an accident: "Разрешените стари съобщения остават достъпни и
 продължават да получават статусни промени."
@@ -130,7 +130,8 @@ surface that renders those ids.
 edit/delete this message": the message is its own, it is still inside a window this caller holds —
 **including a frozen archive**, the case the plan names explicitly — and the caller carries its
 account/device claims (the stage-05 `AppSessionRequirement` has already re-checked trust for this
-request). `GET /chat/history` returns it per message as `canAuthorRevise`.
+request). `GET /chat/history` returns it per message as `canAuthorRevise`. A v1 message carries the same
+answer in `MessageDelivery.canAuthorRevise` on history, delta and live deliveries.
 
 The operations themselves are a later stage. When they arrive they must ask this authority **and**
 re-validate trust at the moment of the write through `TrustedMutation`, exactly like every other
@@ -145,7 +146,7 @@ mutation here: a read-time answer is not a write-time authorization.
   the suspension flips does `AppendIfFlippedAsync` take each projected Direct chat's counter (ascending
   chat id) and the catalog counters of its active stints (ascending legacy user id).
 - **A send racing a block** has exactly one serialization point, the one stage 07 built:
-  `BaseHub.SendMessage` calls `LockChatAndAuthorizeAsync`, which takes the chat's
+  the message acceptance takes the chat's
   `SyncChatSequenceCounters` row `FOR UPDATE` inside the write transaction and then re-reads the rights
   — now including the block. Either the message commits before the block is visible, or the send waits
   and is then refused. Verified in SQL: a committing block does not delay an unrelated rights read

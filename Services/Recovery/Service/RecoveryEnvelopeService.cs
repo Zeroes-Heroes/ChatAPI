@@ -322,7 +322,7 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 	}
 
 	/// <summary>Key id is "version:authorKeyId", so an entry can only be unwrapped as the one it claims to be.</summary>
-	private static KeyProtectionContext EscrowContextFor(string accountId, long recoveryVersion, string authorKeyId) =>
+	internal static KeyProtectionContext EscrowContextFor(string accountId, long recoveryVersion, string authorKeyId) =>
 		new(KeyProtectionFormatVersions.V1, KeyProtectionPurposes.AuthorKeyEscrow, accountId,
 			$"{recoveryVersion.ToString(CultureInfo.InvariantCulture)}:{authorKeyId}");
 
@@ -371,7 +371,7 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 	}
 
 	/// <summary>Owner context is the account context; key id is the recovery version, so a row can only be unwrapped as the version it claims to be.</summary>
-	private static KeyProtectionContext ContextFor(string accountId, long recoveryVersion) =>
+	internal static KeyProtectionContext ContextFor(string accountId, long recoveryVersion) =>
 		new(KeyProtectionFormatVersions.V1, KeyProtectionPurposes.RecoveryEnvelope, accountId,
 			recoveryVersion.ToString(CultureInfo.InvariantCulture));
 

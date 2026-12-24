@@ -10,9 +10,9 @@ namespace Services.Membership.Interface;
 /// <list type="bullet">
 /// <item>HTTP - <see cref="Services.Chat.Interface.IChatService.GetChats"/> (which chats, and whether a
 /// listed chat is a read-only archive).</item>
-/// <item>Socket - <see cref="Services.Hubs.BaseHub"/>'s <c>send-message</c> (publish right, re-checked
-/// under the chat lock inside the write transaction) and <c>chat-entered</c> (a frozen member marks
-/// nothing Seen).</item>
+/// <item>Socket - <see cref="Services.Hubs.BaseHub"/>'s <c>sync-send-message</c> (publish right,
+/// re-checked under the chat lock inside the write transaction) and <c>chat-entered</c> (a frozen member
+/// registers no presence).</item>
 /// <item>Statuses - <see cref="Services.Statuses.Interface.IMessageStatusService"/> (every device
 /// receipt, every logical Seen and the unread counter behind them), which re-reads rights through
 /// <see cref="LockChatAndAuthorizeAsync"/> inside its own write transaction.</item>

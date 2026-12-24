@@ -3,7 +3,7 @@
 Stage 07 only (plan/07-membership.md). Adds `Services/Membership/` - the single writer of the
 chat/membership model and the single shared access check behind every reachable surface - and wires it
 into the entrypoints that exist today: `POST /chat/create-chat`, the new `POST /chat/add-members`,
-`POST /chat/remove-member`, `POST /chat/leave`, `GET /chat/get-chats`, the hub's `send-message`,
+`POST /chat/remove-member`, `POST /chat/leave`, `GET /chat/get-chats`, the hub's
 `chat-entered` and its reconnect sweep, and the push fan-out. Key grants are stages 11-13.
 
 > Stage 08 extends this module: `POST /chat/add-members` now carries the shared period, `FreezeAsync`
@@ -89,11 +89,11 @@ rights list any more - which is exactly why every surface now goes through the a
 | Surface | Before | Now |
 | --- | --- | --- |
 | `GET /chat/get-chats` | legacy participants | membership: active set, or the composition as of this caller's own removal |
-| `send-message` | legacy participant | active stint, re-checked **inside** the write transaction under the chat lock |
+| `sync-send-message` | - | active stint, re-checked **inside** the write transaction under the chat lock |
 | live recipients | legacy participants | `ActiveLegacyRecipientsAsync` (current contexts with an active stint) |
 | push | legacy participants | the participants whose open stint covers the message, decided when the push task is due (docs/push.md) |
 | reconnect sweep | every undelivered message | only messages this membership's windows permit |
-| `chat-entered` | marks everything Seen | a frozen archive marks nothing and registers no presence |
+| `chat-entered` | marks everything Seen | registers presence only, and none in a frozen archive |
 | `message-status-update-received` | every status row of any chat | the status updates of the caller's own messages, and only with an active stint |
 
 ## Locks and serialization
@@ -114,9 +114,8 @@ broadcast only ever runs after a successful commit.
 
 - **Rights vs chat writes.** A membership mutation allocates its change sequence with
   `SyncSequenceAllocator.AllocateChangeSequenceAsync`, which holds the chat's counter row until commit.
-  `BaseHub.SendMessage` takes the same row with `SELECT … FOR UPDATE` (no allocation) inside its own
-  write transaction and re-evaluates the publish right under it. A concurrent send and removal
-  therefore have exactly one serialization point, in either arrival order, with no lock-order inversion
+  A message acceptance takes the same row inside its own write transaction and re-evaluates the publish
+  right under it. A concurrent send and removal therefore have exactly one serialization point, in either arrival order, with no lock-order inversion
   (verified in SQL against a real PostgreSQL: both orders block and then proceed, zero deadlocks).
 - **Duplicate exact participant set.** Creation takes `pg_advisory_xact_lock` over a key derived from
   the canonically sorted participant list and only then looks for a chat whose **current active** set

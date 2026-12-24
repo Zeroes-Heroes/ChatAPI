@@ -14,8 +14,7 @@ on any of its devices (MESSAGE_SYNC_ANALYSIS.md: "При поне едно он�
   Redis server clock (`TIME` inside the scripts), never a replica's own clock.
 - The legacy chat a connection has open (`chat-entered`/`chat-exited`) is a field of the hash
   `{prefix}u:{<legacyUserId>}:chat`, keyed by the same member. `chat-exited` clears it only when it still
-  names that chat; it counts only while its connection's member is unexpired. The legacy Seen marking
-  of `chat-entered` does not depend on it.
+  names that chat; it counts only while its connection's member is unexpired.
 - Both keys also carry a Redis EXPIRE of the TTL, so a user whose every connection stopped being renewed
   disappears on its own.
 - Configuration section `Presence`: `KeyPrefix` (default `presence:`), `TtlSeconds` (default 60).

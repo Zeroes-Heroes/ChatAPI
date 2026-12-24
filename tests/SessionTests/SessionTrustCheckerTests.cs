@@ -220,7 +220,7 @@ public class SessionTrustCheckerTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task CheckAndLockDeviceForMutationAsync_ForATrustedDevice_SucceedsInsideAnAmbientTransaction()
 	{
-		// See Services/Hubs/BaseHub.cs's SendMessage - this is the exact calling shape: an ambient
+		// The calling shape of TrustedMutation: an ambient
 		// transaction already open, this call locking the device row within it before the mutation.
 		await using AppDbContext db = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(db);

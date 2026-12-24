@@ -92,6 +92,14 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   never `MessageId`/`ChatId`, and never the underlying raw key - matching "Rotation never changes
   message ciphertext, author package, MessageId or rights version."
 
+- **`IMasterSecretRewrap`** / `MasterSecretRewrapService` - the rotation of the master secret, called by
+  the operator through `POST /operations/keys/rewrap` (`docs/replicas-rollout.md`, "Rotating the master
+  secret"). It moves everything the master secret protects durably: `SyncMessageKeys` (through `Rewrap`),
+  `SyncRecoveryEnvelopes` and `SyncAuthorKeyEscrows`. Rows are walked in key order and locked with
+  `FOR UPDATE SKIP LOCKED` in portions of 100, one transaction per portion, so several calls and replicas
+  share the work, none waits for another, and an interrupted call keeps its committed portions. Readers
+  take no lock and always see one whole version of a row. A record that cannot be opened stays unchanged.
+
 ## Storage shape: `SyncMessageKeyEntity` extended, not replaced
 
 Stage 02 already created `SyncMessageKeys` (`MessageId`, `KeyVersion`, `ProtectedKey`, `Nonce`, `Tag`,

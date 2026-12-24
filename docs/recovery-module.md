@@ -106,7 +106,7 @@ or blocks and fails its own commit-time trust check against the now-ended contex
 The legacy chat/message tables have no account context and no creation timestamp, so the boundary is
 recorded as data: `SyncLegacyContextExclusions` lists the legacy chats that existed for that phone at the
 moment of the fresh start. `IAccountContextBoundary` applies it at the surfaces that actually serve them:
-`ChatService.GetChats`, `BaseHub`'s connect-time undelivered scan, `SendMessage`, `ChatEntered`, and -
+`ChatService.GetChats`, `BaseHub`'s connect-time undelivered scan, `ChatEntered`, the v1 message acceptance, and -
 because SignalR addresses users by legacy id - recipient-side delivery (`ResolveLegacyRecipientsAsync`
 switches an affected phone to per-connection targeting). Push is the same problem without a connection
 to target: the push dispatcher addresses a person's CURRENT context only, and `NotifiableLegacyUserIdsAsync`

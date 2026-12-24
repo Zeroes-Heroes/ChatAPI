@@ -26,7 +26,7 @@ namespace Services.Contacts.Service;
 /// <see cref="PersonalCorrespondenceJournal"/> takes the pair's lock and, only when the correspondence
 /// suspension flips, the personal chat's counter and the catalog counters, in the
 /// account -&gt; device -&gt; session -&gt; pair -&gt; chat -&gt; catalog order. A send racing a block still
-/// has exactly one serialization point - <c>BaseHub.SendMessage</c>'s <c>LockChatAndAuthorizeAsync</c>, which re-reads
+/// has exactly one serialization point - the message acceptance's <c>LockChatAndAuthorizeAsync</c>, which re-reads
 /// the rights (now including this block) under the chat's own counter row - so either the message
 /// commits before the block is visible, or the send waits and is then refused.
 /// </summary>

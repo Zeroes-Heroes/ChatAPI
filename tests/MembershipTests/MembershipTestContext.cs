@@ -213,6 +213,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			// The same projection the HTTP pages answer from: a live status event and a catch-up page have
 			// to describe the same row identically, including its EventId.
 			Projection(db),
+			new MessageAuthorshipAuthority(),
 			Hub,
 			NullLogger<LiveDeliveryService>.Instance);
 
@@ -230,6 +231,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(new FixedMasterSecretProvider())),
 			new ProtectedMessageKeyStore(),
 			Authority(db),
+			new MessageAuthorshipAuthority(),
 			NullLogger<SyncProjection>.Instance);
 
 	public ISyncSessionService SyncSessions(AppDbContext db, IDependencyHealth? health = null, HealthOptions? healthOptions = null) =>

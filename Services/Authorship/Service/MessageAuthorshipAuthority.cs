@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Database.Entities.Sync;
 using Services.Authorship.Interface;
 using Services.Authorship.Models;
 using Services.Extensions;
@@ -44,4 +45,7 @@ public sealed class MessageAuthorshipAuthority : IMessageAuthorshipAuthority
 
 		return revisable;
 	}
+
+	public bool RevisableByAuthor(string accountContextId, SyncMessageEntity deliveredMessage) =>
+		string.Equals(deliveredMessage.SenderAccountId, accountContextId, StringComparison.Ordinal);
 }

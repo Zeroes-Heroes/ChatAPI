@@ -31,7 +31,7 @@ The legacy `DeviceNotifications` table is neither read nor written.
 | Kind | Written | Recipients |
 | --- | --- | --- |
 | `Message` (v1) | in the acceptance transaction, beside the outbox row | derived at dispatch from rights |
-| `LegacyMessage` | in the `send-message` transaction | derived at dispatch from rights |
+| `LegacyMessage` | no longer written; tasks already queued are still sent | derived at dispatch from rights |
 | `NewChat` | in the chat creation transaction | the participants except the creator |
 | `FriendRequest`, `FriendAccepted`, `FriendRejected`, `Blocked` | in the relation transaction | the one addressed person |
 

@@ -89,5 +89,7 @@ public sealed record MessageDelivery(
     // Only on the author's own scope: the people entitled to this message, author excluded.
     IReadOnlyList<string>? RecipientAccountContextIds = null,
     // True only on a live author delivery whose set did not fit the hub frame: the set must be read over HTTP.
-    bool RecipientSetOmitted = false);
+    bool RecipientSetOmitted = false,
+    // The scope's account holds the author right a future edit/delete will need, from any of its trusted devices.
+    bool CanAuthorRevise = false);
 

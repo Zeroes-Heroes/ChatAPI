@@ -43,6 +43,7 @@ public sealed class SyncProjection(
 	IMessageKeyProvisioningService messageKeys,
 	IProtectedMessageKeyStore keyStore,
 	IChatAccessAuthority authority,
+	IMessageAuthorshipAuthority authorship,
 	ILogger<SyncProjection> logger)
 {
 	/// <summary>One message and the status changes a page reports with it.</summary>
@@ -164,6 +165,7 @@ public sealed class SyncProjection(
 			{
 				ScopeSeen = recipientStates[message.Id].Select(s => s.ScopeSeen).FirstOrDefault(s => s is not null),
 				RecipientAccountContextIds = recipientSets.GetValueOrDefault(message.Id),
+				CanAuthorRevise = authorship.RevisableByAuthor(caller.AccountContextId, message),
 			};
 
 			changes.Insert(0, SyncChangeFactory.Message(scope, delivery, message.ChangeSequence));

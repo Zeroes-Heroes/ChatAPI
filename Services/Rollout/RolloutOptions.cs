@@ -21,4 +21,10 @@ public sealed class RolloutOptions
 
 	/// <summary>A rebalance moves only connections at least this old, so a connection that has just moved is not moved again.</summary>
 	public int MinConnectionAgeSeconds { get; set; } = 300;
+
+	/// <summary>How often a replica compares its connection count with the other replicas and moves a part of its excess. 0 turns the automatic rebalance off.</summary>
+	public int RebalanceIntervalSeconds { get; set; } = 30;
+
+	/// <summary>The least excess over the average that is worth making clients reconnect; above 100 connections on average a tenth of the average counts instead.</summary>
+	public int RebalanceMinExcess { get; set; } = 10;
 }

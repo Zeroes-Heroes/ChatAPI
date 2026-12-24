@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Database.Entities.Sync;
 using Services.Authorship.Models;
 using Services.Membership.Models;
 
@@ -26,7 +27,8 @@ namespace Services.Authorship.Interface;
 /// per request, and must still carry its device-registration claim here.</item>
 /// </list>
 ///
-/// This stage answers the question and publishes the answer (<c>GET /chat/history</c>); it performs no
+/// This answers the question and publishes the answer (<c>GET /chat/history</c> and the v1
+/// <see cref="Services.Sync.Contracts.MessageDelivery"/> on history, delta and live); it performs no
 /// mutation. When the edit/delete operations arrive, they must ask THIS and then re-validate trust at
 /// the moment of the write through <see cref="Services.Sessions.Service.TrustedMutation"/>, exactly as
 /// every other mutation in this codebase does - a read-time answer is not a write-time authorization.
@@ -38,4 +40,11 @@ public interface IMessageAuthorshipAuthority
 	/// ids this caller holds author rights over.
 	/// </summary>
 	IReadOnlySet<int> RevisableByAuthor(ClaimsPrincipal caller, ChatAccess access, IReadOnlyCollection<AuthoredMessage> messages);
+
+	/// <summary>
+	/// The same answer for a v1 message about to be delivered to a trusted device of
+	/// <paramref name="accountContextId"/>. The delivery itself has already established the device's trust
+	/// and, through the stint's own grants (a frozen archive's included), the access to this message.
+	/// </summary>
+	bool RevisableByAuthor(string accountContextId, SyncMessageEntity deliveredMessage);
 }

@@ -582,7 +582,58 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			(await profiles.ResolveAsync(caller.Principal, new ProfileQuery(SyncProtocol.Version, ["not an id"]))).Failure!.Code);
 	}
 
+	// ---------------------------------------------------------------- author right
+
+	[Fact]
+	public async Task AuthorRight_IsTrueOnlyForTheAuthor_FromEveryDevice_OnHistoryDeltaAndLive()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember secondDevice = await context.AddDeviceAsync(db, group.Founder);
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "mine to revise later");
+
+		Assert.True(AuthorRight(await HistoryDeliveryAsync(context, db, group.Founder, group.Chat.Id, sent, "conn-right-1")));
+		Assert.True(AuthorRight(await DeltaDeliveryAsync(context, db, group.Founder, group.Chat.Id, sent, "conn-right-2")));
+		Assert.True(AuthorRight(await HistoryDeliveryAsync(context, db, secondDevice, group.Chat.Id, sent, "conn-right-3")));
+		Assert.False(AuthorRight(await HistoryDeliveryAsync(context, db, group.Second, group.Chat.Id, sent, "conn-right-4")));
+		Assert.False(AuthorRight(await DeltaDeliveryAsync(context, db, group.Second, group.Chat.Id, sent, "conn-right-5")));
+
+		SyncOutboxEntity outbox = await db.SyncOutbox.AsNoTracking()
+			.SingleAsync(o => o.MessageId == sent.Message.MessageId && o.ChangeKind == SyncChangeKind.Message);
+		context.Hub.Sent.Clear();
+		await using AppDbContext consumer = context.CreateContext();
+		await context.Delivery(consumer).DeliverAsync(new DeliveryTask(
+			SyncProtocol.Version, outbox.Id, sent.Message.ChatId, sent.Message.MessageId, sent.Message.ChangeSequence,
+			DeliveryEventId.ForChatChange(sent.Message.ChatId, long.Parse(sent.Message.ChangeSequence))));
+
+		Assert.True(AuthorRight(LiveTo(context, group.Founder).Change.Message!));
+		Assert.True(AuthorRight(LiveTo(context, secondDevice).Change.Message!));
+		Assert.False(AuthorRight(LiveTo(context, group.Second).Change.Message!));
+	}
+
+	[Fact]
+	public async Task AuthorRight_InAFrozenArchive_CoversTheOwnMessagesOnly()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted own = await SendAsync(context, db, group.Second, group.Chat.Id, "mine");
+		Accepted foreign = await SendAsync(context, db, group.Founder, group.Chat.Id, "not mine");
+
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+
+		Assert.True(AuthorRight(await HistoryDeliveryAsync(context, db, group.Second, group.Chat.Id, own, "conn-archive-own")));
+		Assert.False(AuthorRight(await HistoryDeliveryAsync(context, db, group.Second, group.Chat.Id, foreign, "conn-archive-foreign")));
+	}
+
 	// ---------------------------------------------------------------- helpers
+
+	/// <summary>Read from the wire form, which is what a device sees; an absent property fails the test.</summary>
+	private static bool AuthorRight(MessageDelivery delivery) =>
+		JsonSerializer.SerializeToElement(delivery, SyncJson).GetProperty("canAuthorRevise").GetBoolean();
 
 	private static string[] Sorted(params TestMember[] members) =>
 		[.. members.Select(m => m.Account.Id).Order(StringComparer.Ordinal)];

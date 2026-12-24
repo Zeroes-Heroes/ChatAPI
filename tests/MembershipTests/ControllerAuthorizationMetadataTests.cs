@@ -128,6 +128,7 @@ public class ControllerAuthorizationMetadataTests
 		nameof(OperationsController.Rebalance),
 		nameof(OperationsController.ReleaseOutbox),
 		nameof(OperationsController.ReleasePush),
+		nameof(OperationsController.RewrapKeys),
 	];
 
 	/// <summary>The operations endpoints take no user token (D-2): the operations secret is their only credential, so it must cover every action.</summary>

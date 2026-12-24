@@ -11,11 +11,11 @@ the sequence-space state tables start in stage 11.
 | --- | --- | --- |
 | this SQLite copy stored the package | `SyncLegacyMessageDeviceStates.CiphertextStoredAtUtc` | the device's own receipt |
 | this SQLite copy holds a readable copy | `…DeviceStates.ReceivedAtUtc` | the device's own receipt |
-| this SQLite copy really observed it | `…DeviceStates.ObservedSeenAtUtc` | the device's own receipt / entering the chat |
+| this SQLite copy really observed it | `…DeviceStates.ObservedSeenAtUtc` | the device's own receipt |
 | the PERSON received it | `SyncLegacyMessageRecipientStates.ReceivedAtUtc` | the first device that proved it |
 | the PERSON saw it, and why | `…RecipientStates.SeenAtUtc` + `SeenReason` | the first accepted transition |
 | how much is unread for one stint | `SyncUnreadStates.Count` (+ the stage-10 legacy pointers) | the status service |
-| the server stored the message | the `new-message-created` ACK | `send-message`, unchanged |
+| the server stored the message | the result of `sync-send-message` | the message acceptance |
 
 Stored ciphertext never produces a public mark ("Записването само на ciphertext се отчита отделно").
 `Received` requires a completed durable write — and, from stage 11, an available key and a successful
@@ -65,7 +65,7 @@ because the log is append-only and this path never appends a status below the on
 
 | Reason | Trigger | Unread |
 | --- | --- | --- |
-| `Observed` | a Seen receipt, or `chat-entered` | decremented |
+| `Observed` | a Seen receipt | decremented |
 | `HistoryShared` | `POST /chat/add-members` sharing older history | untouched (starts at zero) |
 | `OwnSend` | the first commit of the sender's own new message, for the older incoming messages inside its **current** windows | decremented |
 
@@ -81,9 +81,10 @@ public Received, because "Received изисква устойчив запис, �
 `HistoryShared` or `OwnSend` mark is a logical statement about the PERSON and proves nothing about any
 device, so a v1 message may legitimately read "Seen, never Received" until a real receipt arrives.
 
-`chat-entered` is still the coarse "the chat is open" signal the legacy hub used, now recorded in the
-logical model with a reason — it creates no device row for a message this device never stored. Real
-per-message visibility (50 % for 500 ms, invisible mode, a covering screen) is **stage 17**.
+`chat-entered` registers presence and marks nothing: an open chat is not an observation. The device
+decides that a message was really visible (50 % for 500 ms, no covering screen, not in invisible mode)
+and reports it with a `Seen` receipt — `sync-receipt` for a v1 message, `message-receipt` for a legacy
+one.
 
 ## Unread
 
@@ -110,8 +111,6 @@ message by its sequence, a legacy one by its time), author
 excluded: a member added afterwards is not one of them, a removed member whose archive covers it still
 is. It is counted per person on both surfaces it travels on:
 
-- the ACK (`new-message-created.RecipientCount`) — the only moment the author learns it, since no later
-  event carries it;
 - `GET /chat/history` (`recipientCount` per message), resolved at the archive's own snapshot for a
   frozen message;
 - v1 `MessageDelivery.recipientAccountContextIds` (history, delta and live) and `POST sync/v1/recipients`,
@@ -137,9 +136,9 @@ under-count would be the normal case rather than the exception.
 
 `BaseHub.OnConnectedAsync` used to mark every undelivered message `Received` for the reconnecting user
 and publish that to its authors. Reconnecting proves nothing about a message, and the device whose
-connection it is may never have held it — so that sweep is gone. `send-message` likewise no longer turns
-presence into a status ("in the chat" → Seen, "online" → Received). Both marks now come from the
-recipient device's own receipt.
+connection it is may never have held it — so that sweep is gone. Presence is never turned into a status
+either ("in the chat" → Seen, "online" → Received). Both marks come from the recipient device's own
+receipt.
 
 **Consequence, stated plainly:** a message that was never delivered live stays without a `Received`
 mark until a device actually receives and reports it. Catch-up delivery of messages missed while offline
@@ -198,9 +197,8 @@ nothing is lost by it going with the message.
    the client's reported instant separately (`SeenClientReportedAtUtc`). Stage 14/17 must add the sample
    mechanism before that time may become authoritative — accepting an echoed timestamp today would let a
    device name any moment it likes.
-3. **Per-message visibility (stage 17).** `chat-entered` marks everything permitted; the 50 %/500 ms
-   rule, invisible mode and the covering-screen rule are not implemented here. The `Seen` receipt kind
-   is the surface stage 17's client will use.
+3. **Per-message visibility (stage 17).** *Done by the client's `Seen` receipts*; see "Where a logical
+   Seen comes from".
 4. **Sequence-space rows.** *Done in part by stage 11*: accepting a v1 message writes
    `SyncMessageRecipientStates` (the sender's `OwnSend` marks), the `SyncUnreadStates` sequence
    pointers, and `SyncChatChanges` entries of kind `Message`/`Unread`/`RecipientState` —
@@ -210,8 +208,7 @@ nothing is lost by it going with the message.
    `docs/sync-receipts.md`. The journalling of *legacy* status changes is still unwritten.
 5. **Operation idempotence.** *Done by stage 11*: the `OwnSend` boundary of a v1 send is the accepted
    message's own `MessageSequence`, which is also what the result returns as `OwnSendThroughSequence`,
-   so a retry that re-answers the original result necessarily re-answers the original boundary. The
-   legacy `send-message` path still has no `ClientOperationId` and is unchanged.
+   so a retry that re-answers the original result necessarily re-answers the original boundary.
 6. **Pre-stage-07 chats.** A chat with no membership projection has no stint to key a logical row by, so
    a receipt there still writes only the legacy `MessagesStatus` projection (idempotently, monotonically
    and with a derived `StateVersion`) and `unreadCount` is null. The first membership mutation projects

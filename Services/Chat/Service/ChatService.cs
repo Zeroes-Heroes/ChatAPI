@@ -144,7 +144,7 @@ internal class ChatService(
 			}
 
 			// Stage 09: the same authority answers whether new correspondence is possible, so the list and
-			// the hub's send-message refusal can never disagree about one chat.
+			// the message acceptance's refusal can never disagree about one chat.
 			chatsResponse.Add(new GetChatsResponse(
 				chat.Id, chat.Name!, [.. view.MemberLegacyUserIds], view.IsGroup, view.IsArchived, chatAccess.CanSendNewMessages,
 				// Absent (null), not zero, for a chat with no counter: the client keeps its own local count

@@ -79,43 +79,7 @@ public sealed partial class MessageStatusService(
 			foreach (MessageReceipt receipt in ordered)
 			{
 				outcomes.Add(await ApplyReceiptAsync(
-					caller, access, device, legacyChatId, messages, receipt, now, applied, deviceHoldsIt: true, ct));
-			}
-
-			return (outcomes, applied);
-		}, ct);
-	}
-
-	public async Task<Result<ReceiptBatchResult>> MarkChatObservedAsync(
-		ClaimsPrincipal caller, int legacyChatId, CancellationToken ct = default)
-	{
-		if (await DeviceOfAsync(caller, ct) is not DeviceIdentity device)
-		{
-			return Result<ReceiptBatchResult>.Failure("This session has no local instance.", HttpStatusCode.BadRequest);
-		}
-
-		return await WriteAsync(caller, legacyChatId, device, async (access, now) =>
-		{
-			if (!access.CanSend)
-			{
-				// A read-only archive publishes nothing: entering it must not mark its messages Seen for
-				// everyone else ("Публичните отметки и unread в замразения чат остават непроменени").
-				return ([], []);
-			}
-
-			List<MessageReceiptOutcome> outcomes = [];
-			List<AppliedMark> applied = [];
-
-			// Everything this person may currently read and has not logically Seen yet. The coarse "the
-			// chat is open" signal of the legacy hub, now recorded with a reason - per-message visibility
-			// is stage 17.
-			foreach (MessageEntity message in await UnseenInCurrentWindowsAsync(
-				access, legacyChatId, caller.Id(), device.AccountContextId, ct))
-			{
-				MessageReceipt receipt = new(message.Id, ReceiptKind.Seen);
-				outcomes.Add(await ApplyReceiptAsync(
-					caller, access, device, legacyChatId, new Dictionary<int, MessageEntity> { [message.Id] = message },
-					receipt, now, applied, deviceHoldsIt: false, ct));
+					caller, access, device, legacyChatId, messages, receipt, now, applied, ct));
 			}
 
 			return (outcomes, applied);
@@ -478,7 +442,7 @@ public sealed partial class MessageStatusService(
 	}
 
 	/// <summary>
-	/// The one write shape both device-driven paths share: this caller's own trusted transaction, the
+	/// The write shape of a batch of legacy receipts: this caller's own trusted transaction, the
 	/// chat row, current rights re-read under it, then the per-message decisions, then unread, then the
 	/// commit. Nothing is broadcast here - the marks travel back to the caller, which publishes after the
 	/// commit, so a crash in between loses a live event and never a status.
@@ -536,16 +500,10 @@ public sealed partial class MessageStatusService(
 	/// message of somebody else inside a window that is still open. The three kinds are deliberately not
 	/// collapsed: stored ciphertext is not readiness, and readiness is not an observation.
 	/// </summary>
-	/// <param name="deviceHoldsIt">
-	/// Whether this receipt is the device's own evidence about a copy it has (a real receipt), or a
-	/// person-level signal that happens to arrive over this connection (entering the chat). In the second
-	/// case an existing device row is still updated, but none is CREATED: a device that never stored the
-	/// message must not end up claiming it observed it.
-	/// </param>
 	private async Task<MessageReceiptOutcome> ApplyReceiptAsync(
 		ClaimsPrincipal caller, ChatAccess access, DeviceIdentity device, int legacyChatId,
 		IReadOnlyDictionary<int, MessageEntity> messages, MessageReceipt receipt, DateTime now,
-		List<AppliedMark> applied, bool deviceHoldsIt, CancellationToken ct)
+		List<AppliedMark> applied, CancellationToken ct)
 	{
 		if (!messages.TryGetValue(receipt.LegacyMessageId, out MessageEntity? message)
 			|| access.WindowAt(message.CreatedAt) is not LegacyHistoryWindow window)
@@ -564,9 +522,9 @@ public sealed partial class MessageStatusService(
 			return await ApplyLegacyOnlyAsync(caller, message, receipt, now, applied, ct);
 		}
 
-		SyncLegacyMessageDeviceStateEntity? deviceState = await DeviceStateAsync(
-			device, window.MembershipId, legacyChatId, message.Id, create: deviceHoldsIt, ct);
-		bool changed = deviceState is not null && ApplyDeviceState(deviceState, receipt.Kind, now);
+		SyncLegacyMessageDeviceStateEntity deviceState = await DeviceStateAsync(
+			device, window.MembershipId, legacyChatId, message.Id, ct);
+		bool changed = ApplyDeviceState(deviceState, receipt.Kind, now);
 
 		bool isOwnMessage = message.SenderId == caller.Id();
 		if (isOwnMessage || window.IsFrozen || receipt.Kind == ReceiptKind.CiphertextStored)
@@ -578,7 +536,7 @@ public sealed partial class MessageStatusService(
 			return new MessageReceiptOutcome(
 				message.Id,
 				changed ? ReceiptDisposition.Applied : ReceiptDisposition.AlreadyApplied,
-				deviceState?.Version);
+				deviceState.Version);
 		}
 
 		SyncLegacyMessageRecipientStateEntity state = await RecipientStateAsync(
@@ -971,14 +929,14 @@ public sealed partial class MessageStatusService(
 		return state;
 	}
 
-	private async Task<SyncLegacyMessageDeviceStateEntity?> DeviceStateAsync(
-		DeviceIdentity device, string membershipId, int legacyChatId, int legacyMessageId, bool create, CancellationToken ct)
+	private async Task<SyncLegacyMessageDeviceStateEntity> DeviceStateAsync(
+		DeviceIdentity device, string membershipId, int legacyChatId, int legacyMessageId, CancellationToken ct)
 	{
 		SyncLegacyMessageDeviceStateEntity? state = db.SyncLegacyMessageDeviceStates.Local
 			.FirstOrDefault(s => s.LocalInstanceId == device.LocalInstanceId && s.LegacyMessageId == legacyMessageId)
 			?? await db.SyncLegacyMessageDeviceStates
 				.FirstOrDefaultAsync(s => s.LocalInstanceId == device.LocalInstanceId && s.LegacyMessageId == legacyMessageId, ct);
-		if (state is not null || !create)
+		if (state is not null)
 		{
 			return state;
 		}
