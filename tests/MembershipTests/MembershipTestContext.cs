@@ -271,10 +271,13 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 		await db.SaveChangesAsync();
 	}
 
+	/// <summary>Unique by construction: the suite keeps every row it ever wrote, and a phone belongs to one user.</summary>
+	public static string NewPhone() => $"+1555{new System.Numerics.BigInteger(Guid.NewGuid().ToByteArray(), isUnsigned: true)}";
+
 	/// <summary>A legacy user plus its current account context and one trusted device/session, i.e. a caller that passes the real trust check.</summary>
 	public async Task<TestMember> CreateMemberAsync(AppDbContext db)
 	{
-		UserEntity user = new($"Test {Guid.NewGuid():N}", $"+1555{Random.Shared.Next(1000000, 9999999)}");
+		UserEntity user = new($"Test {Guid.NewGuid():N}", NewPhone());
 		db.Users.Add(user);
 		await db.SaveChangesAsync();
 

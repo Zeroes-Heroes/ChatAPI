@@ -19,11 +19,8 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 
 	public async Task<Result> Register(UserRegisterDTO dto)
 	{
-		if (await userRepo.DoesUserExist(dto.Phone))
+		if (!await userRepo.TryRegister(dto))
 			return Result.Failure("This number is already in use.");
-
-		userRepo.AddUserDevice(dto);
-		await userRepo.SaveChangesAsync();
 
 		RequestSmsCodeDTO smsCodeDTO = new(dto.Phone, dto.DeviceId);
 

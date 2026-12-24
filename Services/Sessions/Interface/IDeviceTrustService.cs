@@ -1,5 +1,6 @@
 using Database.Context;
 using Services.Sessions.Models;
+using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Sessions.Interface;
 
@@ -63,6 +64,13 @@ public interface IDeviceTrustService
 	Task<EnrollmentRequirement> TryTrustPendingDeviceAsync(
 		AppDbContext db, string accountId, string deviceRegistrationId, ApprovalAssertion? approval,
 		bool recoveryProofVerified, DateTime now, CancellationToken ct = default);
+
+	/// <summary>
+	/// The account context's currently trusted devices, newest first - what the person chooses from when
+	/// revoking one. Pending and revoked registrations are not listed.
+	/// </summary>
+	Task<IReadOnlyList<WireContracts.TrustedDevice>> ListTrustedDevicesAsync(
+		AppDbContext db, string accountId, string currentDeviceRegistrationId, CancellationToken ct = default);
 
 	/// <summary>
 	/// Explicit revocation: ONE transaction (opened and committed internally - see below) that locks the

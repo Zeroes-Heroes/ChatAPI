@@ -1,6 +1,8 @@
 ﻿using Database.Context;
 using Database.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Services.Membership;
 using Services.Repositories.User.Interface;
 using Services.User.Models;
 
@@ -9,16 +11,27 @@ namespace Services.Repositories.User.Repository;
 public class UserRepository(AppDbContext dbContext) : IUserRepository
 {
 	/// <summary>
-	/// Add a new user with a user device to the database.
+	/// Adds a new user with a user device, unless the phone already has one. Registrations of the same
+	/// phone wait for each other across API replicas: no database constraint keeps a phone to one user.
 	/// </summary>
 	/// <param name="dto">A model containing information about the user and device</param>
-	public void AddUserDevice(UserRegisterDTO dto)
+	/// <returns>True if the user was added or false if the phone is already in use.</returns>
+	public async Task<bool> TryRegister(UserRegisterDTO dto)
 	{
+		await using IDbContextTransaction tx = await dbContext.Database.BeginTransactionAsync();
+		await SyncChatIdentity.LockKeyAsync(dbContext, $"user-phone:{dto.Phone}", CancellationToken.None);
+
+		if (await dbContext.Users.AnyAsync(u => u.Phone == dto.Phone))
+			return false;
+
 		UserDeviceEntity userDevice = new(
 			new UserEntity(dto.Name, dto.Phone),
 			dto.DeviceId);
 
 		dbContext.UserDevices.Add(userDevice);
+		await dbContext.SaveChangesAsync();
+		await tx.CommitAsync();
+		return true;
 	}
 
 	/// <summary>
@@ -35,13 +48,6 @@ public class UserRepository(AppDbContext dbContext) : IUserRepository
 
 	public Task<UserEntity?> GetUserByEmailAsNoTracking(string email) =>
 		dbContext.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Name == email);
-
-	/// <summary>
-	/// Returns whether or not a user with the given phone number exists in the database.
-	/// </summary>
-	/// <returns>True if the user exists or false if he doesn't.</returns>
-	public Task<bool> DoesUserExist(string phone) =>
-		dbContext.Users.AnyAsync(u => u.Phone == phone);
 
 	/// <summary>
 	/// Returns whether or not a user with the given id exists in the database.

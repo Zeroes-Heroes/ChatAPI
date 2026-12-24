@@ -14,6 +14,29 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 	private readonly DeviceTrustService _service = new();
 
 	[Fact]
+	public async Task ListTrustedDevices_GivesOnlyThisAccountsTrustedDevices_NewestFirst_AndMarksTheCaller()
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var older = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-older");
+		var newer = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-newer", isFirstDevice: false);
+		older.CreatedAtUtc = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+		await TestData.CreatePendingDeviceAsync(db, account, spki, "key-pending");
+		var revoked = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-revoked", isFirstDevice: false);
+		await TestData.CreateTrustedDeviceAsync(db, await TestData.CreateAccountAsync(db), spki, "key-other-account");
+		var instance = await TestData.CreateLocalInstanceAsync(db, older);
+		var session = await TestData.CreateSessionAsync(db, account, older, instance, TestData.NewId("raw"));
+
+		await _service.RevokeDeviceAsync(db, account.Id, older.Id, older.TrustVersion, revoked.Id, DateTime.UtcNow, session.Id);
+		var devices = await _service.ListTrustedDevicesAsync(db, account.Id, older.Id);
+
+		Assert.Equal(new[] { newer.Id, older.Id }, devices.Select(d => d.DeviceRegistrationId));
+		Assert.Equal(new[] { false, true }, devices.Select(d => d.IsCurrent));
+		Assert.StartsWith("2026-01-02T03:04:05", devices[1].AddedAtUtc);
+	}
+
+	[Fact]
 	public async Task DetermineEnrollmentRequirement_EmptyAccount_IsFirstDevice()
 	{
 		await using AppDbContext db = fixture.CreateContext();

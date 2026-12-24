@@ -174,7 +174,7 @@ every bootstrap endpoint unreachable. This also fixed the inherited `DeviceSessi
 
 | endpoint | policy |
 | --- | --- |
-| `GET/POST /recovery/envelope`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack`, `POST /device-session/revoke`, `POST /device-session/logout` | default (currently trusted app session) |
+| `GET/POST /recovery/envelope`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack`, `GET /device-session/devices`, `POST /device-session/revoke`, `POST /device-session/logout` | default (currently trusted app session) |
 | `POST /recovery/bootstrap-challenge`, `POST /recovery/bootstrap-register`, `POST /recovery/new-context` | `Bootstrap` (legacy SMS/PIN credential) |
 
 ## Tests and what is not proven here

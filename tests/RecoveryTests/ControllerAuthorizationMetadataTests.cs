@@ -70,6 +70,7 @@ public class ControllerAuthorizationMetadataTests
 
 	public static TheoryData<Type, string> AppSessionActions() => new()
 	{
+		{ typeof(DeviceSessionController), nameof(DeviceSessionController.GetDevices) },
 		{ typeof(DeviceSessionController), nameof(DeviceSessionController.Revoke) },
 		{ typeof(DeviceSessionController), nameof(DeviceSessionController.Logout) },
 		{ typeof(RecoveryController), nameof(RecoveryController.GetEnvelope) },

@@ -283,7 +283,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 
 		// Enough people that their ids alone exceed the hub limit; none needs a device.
 		List<UserEntity> users = [.. Enumerable.Range(0, 900).Select(_ =>
-			new UserEntity($"Test {Guid.NewGuid():N}", $"+1555{Random.Shared.Next(1000000, 9999999)}"))];
+			new UserEntity($"Test {Guid.NewGuid():N}", MembershipTestContext.NewPhone()))];
 		db.Users.AddRange(users);
 		await db.SaveChangesAsync();
 		List<SyncAccountEntity> accounts = [.. users.Select(u =>

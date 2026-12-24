@@ -48,6 +48,12 @@ public sealed record SessionBindingChallengeRequest(
 /// <summary>Stage 05 addition. The acting account/device/session come from the caller's own authenticated app-token claims, never from this body - only the target is caller-supplied.</summary>
 public sealed record RevokeDeviceRequest(string TargetDeviceRegistrationId);
 
+/// <summary>One currently trusted device of the caller's account context. <see cref="DeviceRegistrationId"/> is what a revoke names; <see cref="IsCurrent"/> marks the device that asked.</summary>
+public sealed record TrustedDevice(
+    string DeviceRegistrationId,
+    string AddedAtUtc,
+    bool IsCurrent);
+
 /// <summary>Stage 05. <see cref="LocalInstanceId"/> (stage 06) is bound server-side into the challenge row - the pinned approval array has no field for it - and register rejects any other local instance.</summary>
 public sealed record DeviceChallengeRequest(
     string DeviceRegistrationId,

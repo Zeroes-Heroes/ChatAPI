@@ -18,8 +18,9 @@ namespace Turbo.Controllers.DeviceSession.Controller;
 /// "Bootstrap" policy (legacy SMS/PIN credential only, no session yet); the refresh pair is
 /// [AllowAnonymous] because a session legitimately needs to refresh after its access token has expired
 /// (account/device/session are always resolved server-side from SessionId, never trusted from the
-/// request - see <see cref="ISessionRefreshCoordinator"/>); revoke and logout require the default
-/// app-session policy, since only an already-trusted device may revoke a sibling or log itself out.
+/// request - see <see cref="ISessionRefreshCoordinator"/>); the device list, revoke and logout
+/// require the default app-session policy, since only an already-trusted device may see or revoke its
+/// siblings or log itself out.
 ///
 /// Authorization is declared per action, with no class-level [Authorize] (stage 06 fix): ASP.NET Core
 /// ANDs controller and action policies, and this project's app-session and bootstrap requirements are
@@ -143,6 +144,18 @@ public class DeviceSessionController(
 		}
 
 		return await refreshCoordinator.RefreshAsync(db, request, ct);
+	}
+
+	[Authorize]
+	[HttpGet("devices")]
+	public async Task<ActionResult<IReadOnlyList<WireContracts.TrustedDevice>>> GetDevices(CancellationToken ct)
+	{
+		string accountId = User.FindFirstValue(SessionClaimTypes.AccountContextId)
+			?? throw new InvalidOperationException("AppSessionRequirement guarantees this claim is present.");
+		string deviceRegistrationId = User.FindFirstValue(SessionClaimTypes.DeviceRegistrationId)
+			?? throw new InvalidOperationException("AppSessionRequirement guarantees this claim is present.");
+
+		return Ok(await trustService.ListTrustedDevicesAsync(db, accountId, deviceRegistrationId, ct));
 	}
 
 	[Authorize]

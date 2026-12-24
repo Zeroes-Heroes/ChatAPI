@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
+using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Sessions.Service;
 
@@ -285,6 +286,20 @@ public sealed class DeviceTrustService : IDeviceTrustService
 		await tx.CommitAsync(ct);
 
 		return endedSessionIds;
+	}
+
+	public async Task<IReadOnlyList<WireContracts.TrustedDevice>> ListTrustedDevicesAsync(
+		AppDbContext db, string accountId, string currentDeviceRegistrationId, CancellationToken ct = default)
+	{
+		var devices = await db.SyncDeviceRegistrations.AsNoTracking()
+			.Where(d => d.AccountId == accountId && d.TrustState == DeviceTrustState.Trusted)
+			.OrderByDescending(d => d.CreatedAtUtc)
+			.ThenBy(d => d.Id)
+			.Select(d => new { d.Id, d.CreatedAtUtc })
+			.ToListAsync(ct);
+
+		return devices.ConvertAll(d => new WireContracts.TrustedDevice(
+			d.Id, RfcTimestamp.Format(d.CreatedAtUtc), d.Id == currentDeviceRegistrationId));
 	}
 
 	public async Task<IReadOnlyList<string>> LogOutDeviceAsync(
