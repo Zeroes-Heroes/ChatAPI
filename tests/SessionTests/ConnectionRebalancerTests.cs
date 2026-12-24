@@ -14,8 +14,8 @@ namespace SessionTests;
 
 /// <summary>
 /// Automatic rebalancing between replicas built from the production registrations over a real Redis.
-/// Only the background workers of the rollout module run. A moved connection goes to the replica with
-/// the fewest connections, as the balancer sends it. Every test has its own key prefix and removes its
+/// Only the background workers of the rollout module run. A moved connection goes to the routed replica
+/// with the fewest connections, as the balancer sends it. Every test has its own key prefix and removes its
 /// own key.
 /// </summary>
 public sealed class ConnectionRebalancerTests : IAsyncLifetime
@@ -61,6 +61,48 @@ public sealed class ConnectionRebalancerTests : IAsyncLifetime
 		(DateTime AtUtc, string ConnectionId)[] moves = [.. _moved];
 		Assert.All(moves, move => Assert.InRange(
 			moves.Count(m => m.AtUtc >= move.AtUtc && m.AtUtc < move.AtUtc.AddMilliseconds(300)), 1, PortionSize));
+	}
+
+	[RedisFact]
+	public async Task ReplicaTheBalancerDoesNotRouteTo_StopsCausingMoves_AndTakesItsPartOnceItIsRoutedTo()
+	{
+		Replica busy = await StartAsync(minConnectionAgeSeconds: 1);
+		Connect(busy, 40);
+		Replica unrouted = await StartAsync(minConnectionAgeSeconds: 1, routed: false);
+
+		await WaitForAsync(() => _moved.Count >= 3 * PortionSize);
+		await Task.Delay(SeveralPasses);
+
+		Assert.Equal(3 * PortionSize, _moved.Count);
+		Assert.Equal((40, 0), (busy.Count, unrouted.Count));
+
+		unrouted.Routed = true;
+		Connect(unrouted, 1);
+		await WaitForAsync(() => unrouted.Count >= 11);
+		await Task.Delay(SeveralPasses);
+
+		Assert.Equal(41, busy.Count + unrouted.Count);
+		Assert.InRange(busy.Count - unrouted.Count, 0, 20);
+	}
+
+	[RedisFact]
+	public async Task ReplicaTheBalancerDoesNotRouteTo_DoesNotKeepARealNewOneFromTakingItsPart()
+	{
+		Replica busy = await StartAsync();
+		Connect(busy, 60);
+		Replica unrouted = await StartAsync(routed: false);
+		await WaitForAsync(() => _moved.Count >= 3 * PortionSize);
+		await Task.Delay(SeveralPasses);
+		// A tenth of 60 is more than the configured portion.
+		Assert.Equal(3 * 6, _moved.Count);
+
+		Replica added = await StartAsync();
+		await WaitForAsync(() => added.Count >= 20);
+		await Task.Delay(SeveralPasses);
+
+		Assert.Equal(0, unrouted.Count);
+		Assert.Equal(60, busy.Count + added.Count);
+		Assert.InRange(busy.Count - added.Count, 0, 20);
 	}
 
 	[RedisFact]
@@ -122,10 +164,10 @@ public sealed class ConnectionRebalancerTests : IAsyncLifetime
 		Assert.False(Assert.IsAssignableFrom<BackgroundService>(Assert.Single(replica.Workers)).ExecuteTask!.IsFaulted);
 	}
 
-	private Task<Replica> StartAsync() =>
-		StartAsync(Environment.GetEnvironmentVariable(RedisFactAttribute.EnvironmentVariable));
+	private Task<Replica> StartAsync(int minConnectionAgeSeconds = 300, bool routed = true) =>
+		StartAsync(Environment.GetEnvironmentVariable(RedisFactAttribute.EnvironmentVariable), minConnectionAgeSeconds, routed);
 
-	private async Task<Replica> StartAsync(string? redis)
+	private async Task<Replica> StartAsync(string? redis, int minConnectionAgeSeconds = 300, bool routed = true)
 	{
 		IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
 		{
@@ -133,6 +175,7 @@ public sealed class ConnectionRebalancerTests : IAsyncLifetime
 			["Presence:KeyPrefix"] = _prefix,
 			["Rollout:RebalanceIntervalSeconds"] = "1",
 			["Rollout:PortionSize"] = PortionSize.ToString(),
+			["Rollout:MinConnectionAgeSeconds"] = minConnectionAgeSeconds.ToString(),
 		}).Build();
 		ServiceCollection services = new();
 		services.AddSingleton(configuration).AddLogging(logging => logging.ClearProviders());
@@ -144,7 +187,7 @@ public sealed class ConnectionRebalancerTests : IAsyncLifetime
 			services.Remove(worker);
 		}
 
-		Replica replica = new(services.BuildServiceProvider());
+		Replica replica = new(services.BuildServiceProvider()) { Routed = routed };
 		_replicas.Add(replica);
 		replica.Services.GetRequiredService<DependencyHealth>().Report(postgres: true, redis: true, broker: true);
 		foreach (IHostedService worker in replica.Workers)
@@ -174,7 +217,7 @@ public sealed class ConnectionRebalancerTests : IAsyncLifetime
 				replica.Registry.Unregister(id);
 				lock (_moved)
 				{
-					Connect(_replicas.Where(r => !r.Stopped).MinBy(r => r.Count)!, DateTimeOffset.UtcNow);
+					Connect(_replicas.Where(r => r.Routed && !r.Stopped).MinBy(r => r.Count)!, DateTimeOffset.UtcNow);
 				}
 			}));
 	}
@@ -198,6 +241,8 @@ public sealed class ConnectionRebalancerTests : IAsyncLifetime
 		public ISessionConnectionRegistry Registry { get; } = services.GetRequiredService<ISessionConnectionRegistry>();
 
 		public int Count => Registry.Snapshot().Count;
+
+		public bool Routed { get; set; }
 
 		public bool Stopped { get; private set; }
 

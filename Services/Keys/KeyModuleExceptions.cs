@@ -7,9 +7,21 @@ namespace Services.Keys;
 /// </summary>
 public sealed class MasterSecretUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
-/// <summary>The mounted master secret is readable, but it is not the one the records of its version were protected with.</summary>
-public sealed class MasterSecretMismatchException(string version)
-	: Exception($"Master secret version '{version}' is mounted with bytes that do not open the records of that version.");
+/// <summary>The mounted master secret is readable, but the records of its version do not prove it to be the right one.</summary>
+public sealed class MasterSecretMismatchException : Exception
+{
+	public MasterSecretMismatchException(string version)
+		: base($"Master secret version '{version}' is mounted with other bytes than the ones its check record was stored with. {Guidance}")
+	{
+	}
+
+	public MasterSecretMismatchException(string version, int opened, int tried)
+		: base($"Master secret version '{version}' opens {opened} of the {tried} records tried: its bytes are wrong or those records are damaged. {Guidance}")
+	{
+	}
+
+	private const string Guidance = "See docs/key-module.md, \"Resolving a refused secret\".";
+}
 
 /// <summary>
 /// AES-256-GCM authentication failed while unprotecting a stored key record: tampered ciphertext/

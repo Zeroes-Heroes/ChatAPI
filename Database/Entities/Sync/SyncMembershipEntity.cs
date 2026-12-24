@@ -64,9 +64,10 @@ public class SyncMembershipEntity
 	/// <summary>
 	/// The chat change position at which the change that added this member began. Everyone added by one change
 	/// shares it, so members added together are inside each other's period. The end of the period is
-	/// <see cref="SyncMembershipMetadataSnapshotEntity.CapturedAtChangeSequence"/>. Null for a stint whose
-	/// addition had already left the change journal when positions were first recorded; its period is then
-	/// told by time.
+	/// <see cref="SyncMembershipMetadataSnapshotEntity.CapturedAtChangeSequence"/>. Null for a stint added
+	/// by a replica that did not record positions: while its addition is in the change journal the position is
+	/// read from there, and retention stores it here before removing the addition. A stint whose addition had
+	/// left the journal earlier stays null, and its start is told by time.
 	/// </summary>
 	public long? StartedAtChangeSequence { get; set; }
 

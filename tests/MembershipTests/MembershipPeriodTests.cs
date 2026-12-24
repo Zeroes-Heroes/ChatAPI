@@ -22,7 +22,7 @@ public class MembershipPeriodTests(DatabaseFixture fixture)
 		new(fixture, context.Clock.GetUtcNow() + TimeSpan.FromSeconds(offsetSeconds));
 
 	/// <summary>The membership events a device that has applied nothing yet reads in the scope of one stint.</summary>
-	private static async Task<(string Subject, MembershipEventKind Kind)[]> EventsAsync(
+	internal static async Task<(string Subject, MembershipEventKind Kind)[]> EventsAsync(
 		MembershipTestContext context, TestMember reader, int legacyChatId, SyncMembershipState state, bool delta)
 	{
 		await using AppDbContext db = context.CreateContext();
@@ -126,14 +126,16 @@ public class MembershipPeriodTests(DatabaseFixture fixture)
 		}
 	}
 
-	[Fact]
-	public async Task AStintWithoutARecordedStart_IsStillLimitedByTime()
+	[Theory]
+	[InlineData(0)]
+	[InlineData(-120)]
+	public async Task AStintWithoutARecordedStart_TakesItFromTheJournal(int addingClockOffsetSeconds)
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
-		Assert.True((await context.Membership(db).AddMembersAsync(
+		Assert.True((await ReplicaOf(context, addingClockOffsetSeconds).Membership(db).AddMembersAsync(
 			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId])).IsSuccess);
 		string chatId = group.Chat.Id.ToString();
 		await db.SyncMemberships.Where(m => m.ChatId == chatId)

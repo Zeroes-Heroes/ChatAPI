@@ -119,6 +119,14 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 			return 0;
 		}
 
+		// The additions below are about to lose their only other record of the position.
+		foreach ((DateTime at, long? start) in await UnrecordedMembershipStarts.ReadAsync(db, chatId, ct))
+		{
+			await db.SyncMemberships
+				.Where(m => m.ChatId == chatId && m.StartedAtChangeSequence == null && m.CreatedAtUtc == at)
+				.ExecuteUpdateAsync(set => set.SetProperty(m => m.StartedAtChangeSequence, start), ct);
+		}
+
 		int removed = await db.SyncChatChanges
 			.Where(c => c.ChatId == chatId && c.ChangeSequence <= through && c.OccurredAtUtc < horizon)
 			.ExecuteDeleteAsync(ct);

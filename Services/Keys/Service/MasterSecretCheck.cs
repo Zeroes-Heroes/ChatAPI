@@ -27,9 +27,10 @@ public sealed class MasterSecretCheck(
 		if (check is null)
 		{
 			Sample sample = await SampleAsync(db, current, ct);
-			if (sample is { Tried: > 0, Opened: false })
+			LogFailed(current, sample);
+			if (sample.Failed.Count > 0 && !sample.Proves)
 			{
-				throw new MasterSecretMismatchException(current);
+				throw new MasterSecretMismatchException(current, sample.Opened, sample.Tried);
 			}
 
 			// Read back: of two replicas that start together with different bytes only the first one is right.
@@ -54,10 +55,12 @@ public sealed class MasterSecretCheck(
 		}
 		else
 		{
-			// One record alone cannot tell its own damage from a wrong secret, like a version that a single
-			// record carries (IProtectedMessageKeyStore.IsKnownVersionAsync).
 			Sample sample = await SampleAsync(db, version, ct);
-			right = sample.Opened || sample.Tried < 2;
+			right = sample.Proves;
+			if (!right)
+			{
+				LogFailed(version, sample);
+			}
 		}
 
 		if (!right)
@@ -67,7 +70,7 @@ public sealed class MasterSecretCheck(
 		return right;
 	}
 
-	/// <summary>Best effort: a version whose secret is missing or opens nothing keeps being judged by its records.</summary>
+	/// <summary>Best effort: a version whose secret is missing or not proven keeps being judged by its records.</summary>
 	private async Task EstablishOlderAsync(AppDbContext db, string current, CancellationToken ct)
 	{
 		List<string> versions = await db.SyncMessageKeys.Select(k => k.KeyVersion)
@@ -80,13 +83,11 @@ public sealed class MasterSecretCheck(
 		{
 			try
 			{
-				if ((await SampleAsync(db, version, ct)).Opened)
+				Sample sample = await SampleAsync(db, version, ct);
+				LogFailed(version, sample);
+				if (sample.Proves)
 				{
 					await RecordAsync(db, version, ct);
-				}
-				else
-				{
-					logger.LogError("The mounted master secret version {Version} opens none of the records tried.", version);
 				}
 			}
 			catch (MasterSecretUnavailableException ex)
@@ -127,36 +128,60 @@ public sealed class MasterSecretCheck(
 		}
 	}
 
+	private void LogFailed(string version, Sample sample)
+	{
+		if (sample.Failed.Count > 0)
+		{
+			logger.LogError(
+				"The mounted master secret version {Version} opens {Opened} of the {Tried} records tried. Either its bytes are wrong or these records are damaged: {Records}. See docs/key-module.md, \"Resolving a refused secret\".",
+				version, sample.Opened, sample.Tried, string.Join(", ", sample.Failed));
+		}
+	}
+
+	/// <summary>In key order, so that every replica judges by the same records; message ids are random, so they are an even sample.</summary>
 	private async Task<Sample> SampleAsync(AppDbContext db, string version, CancellationToken ct)
 	{
 		List<SyncMessageKeyEntity> messageKeys = await db.SyncMessageKeys.AsNoTracking()
-			.Where(k => k.KeyVersion == version).Take(SampleSize).ToListAsync(ct);
+			.Where(k => k.KeyVersion == version).OrderBy(k => k.MessageId).Take(SampleSize).ToListAsync(ct);
 		List<SyncRecoveryEnvelopeEntity> envelopes = await db.SyncRecoveryEnvelopes.AsNoTracking()
-			.Where(e => e.MasterKeyVersion == version).Take(SampleSize).ToListAsync(ct);
+			.Where(e => e.MasterKeyVersion == version)
+			.OrderBy(e => e.AccountId).ThenBy(e => e.RecoveryVersion).Take(SampleSize).ToListAsync(ct);
 		List<SyncAuthorKeyEscrowEntity> escrows = await db.SyncAuthorKeyEscrows.AsNoTracking()
-			.Where(e => e.MasterKeyVersion == version).Take(SampleSize).ToListAsync(ct);
+			.Where(e => e.MasterKeyVersion == version)
+			.OrderBy(e => e.AccountId).ThenBy(e => e.RecoveryVersion).ThenBy(e => e.AuthorKeyId).Take(SampleSize).ToListAsync(ct);
 
-		IEnumerable<(ProtectedKeyMaterial Material, KeyProtectionContext Context)> records =
+		List<(string Name, ProtectedKeyMaterial Material, KeyProtectionContext Context)> records =
 		[
 			.. messageKeys.Select(k => (
+				$"message key {k.MessageId}",
 				new ProtectedKeyMaterial(version, k.Nonce, k.ProtectedKey, k.Tag),
 				new KeyProtectionContext(k.FormatVersion, k.Purpose, k.ChatId, k.MessageId))),
 			.. envelopes.Select(e => (
+				$"recovery envelope {e.AccountId}/{e.RecoveryVersion}",
 				new ProtectedKeyMaterial(version, e.Nonce, e.ProtectedEnvelope, e.Tag),
 				RecoveryEnvelopeService.ContextFor(e.AccountId, e.RecoveryVersion))),
 			.. escrows.Select(e => (
+				$"author key escrow {e.AccountId}/{e.RecoveryVersion}/{e.AuthorKeyId}",
 				new ProtectedKeyMaterial(version, e.Nonce, e.ProtectedPayload, e.Tag),
 				RecoveryEnvelopeService.EscrowContextFor(e.AccountId, e.RecoveryVersion, e.AuthorKeyId))),
 		];
 		return new Sample(
-			messageKeys.Count + envelopes.Count + escrows.Count,
-			records.Any(record => Opens(record.Material, record.Context)));
+			records.Count, [.. records.Where(record => !Opens(record.Material, record.Context)).Select(record => record.Name)]);
 	}
 
 	private static KeyProtectionContext ContextOf(string version) =>
 		new(KeyProtectionFormatVersions.V1, KeyProtectionPurposes.MasterSecretCheck, Owner, version);
 
-	private readonly record struct Sample(int Tried, bool Opened);
+	private sealed record Sample(int Tried, List<string> Failed)
+	{
+		public int Opened => Tried - Failed.Count;
+
+		/// <summary>
+		/// One record that opens is not enough: a start with a wrong secret may have written it. Neither is one
+		/// that does not: it may be damaged. Without a majority the two cannot be told apart.
+		/// </summary>
+		public bool Proves => Opened > Failed.Count;
+	}
 
 	/// <summary>The same secrets with another version as the one to protect with.</summary>
 	private sealed class PinnedVersion(IMasterSecretProvider secrets, string version) : IMasterSecretProvider

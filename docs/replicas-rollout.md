@@ -114,7 +114,8 @@ is not set.
 1. Put the new secret file beside the old one on every replica. Restart nothing with it as current until
    all of them have it: a replica without the file cannot open what another one writes with it.
    The files must be identical: a replica whose current secret differs from the first one's does not start,
-   and pages with records of an older version whose file is wrong answer `Unavailable` until it is corrected.
+   and pages with records of an older version whose file is wrong answer `Unavailable` until it is corrected
+   (`docs/key-module.md`, "Resolving a refused secret").
 2. Make the new version current on every replica (`docs/key-module.md`) and finish that rolling update. A
    replica still on the old version keeps writing records under it.
 3. Repeat `POST /operations/keys/rewrap` with the new version until `remaining` is 0. Any replica may take
@@ -145,7 +146,7 @@ With a single replica the same stop drains it. Its clients reconnect once a repl
 connection count in the shared Redis, in the hash `{Presence:KeyPrefix}replicas`, and reads the others'. An
 entry expires after three missed passes and is withdrawn when the replica drains or stops.
 
-- A replica acts only on its own excess over the average of the published replicas, and only when the
+- A replica acts only on its own excess over the average of the replicas it counts, and only when the
   excess is at least `Rollout:RebalanceMinExcess` (default 10) and a tenth of the average.
 - One pass moves at most `Rollout:PortionSize` connections or a tenth of its own, whichever is more, and
   never more than the excess. They move like those of `POST /operations/rebalance`: oldest first, in
@@ -153,10 +154,12 @@ entry expires after three missed passes and is withdrawn when the replica drains
   connection moves at most once in that time.
 - A single replica moves nothing. Neither does a replica without a configured or reachable Redis.
 - A replica of an older version publishes nothing and is not part of the average.
+- A ready replica the balancer does not route to stops counting: each replica that moves connections leaves
+  one below the average out after three own moves during which its published count did not rise. It counts
+  again at the first rise, whoever connects, or when it leaves the hash and returns.
 
 The moved clients reconnect through the balancer, which decides where they go; it must balance by active
-connections. A ready replica the balancer does not route to still counts, and the others would keep moving
-connections for it: turn the interval to 0 while such a replica exists.
+connections.
 
 `POST /operations/rebalance` moves connections at once, also below these limits.
 

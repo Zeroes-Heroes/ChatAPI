@@ -1,10 +1,15 @@
+using System.ComponentModel.DataAnnotations;
+using System.Net;
 using System.Numerics;
 using Database.Context;
+using Database.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Services.Repositories.User.Repository;
+using Services.Token.Interface;
+using Services.Token.Models;
 using Services.User.Models;
 using Services.User.Service;
 using Services.Utilities;
@@ -33,7 +38,26 @@ public class PhoneRegistrationTests(DatabaseFixture fixture)
 
 	/// <summary>One connection and one service each, as two replicas have.</summary>
 	private static Task<Result> RegisterAsync(AppDbContext db, string phone) =>
-		new UserService(new UserRepository(db), null!, Options.Create(new AppSettings())).Register(Registration(phone));
+		Users(db).Register(Registration(phone));
+
+	private static UserService Users(AppDbContext db) =>
+		new(new UserRepository(db), new IssuedTokens(), Options.Create(new AppSettings()));
+
+	/// <summary>The check the controller runs before the action.</summary>
+	private static bool PassesValidation(object payload) =>
+		Validator.TryValidateObject(payload, new ValidationContext(payload), [], validateAllProperties: true);
+
+	/// <summary>The same number in ways that are not the one stored form.</summary>
+	public static TheoryData<string> RefusedForms() =>
+	[
+		$"{NewPhone()}\n",
+		InDigitsFrom('\u0660', NewPhone()),
+		InDigitsFrom('\u06f0', NewPhone()),
+		InDigitsFrom('\uff10', NewPhone()),
+	];
+
+	private static string InDigitsFrom(char zero, string phone) =>
+		string.Concat(phone.Select(c => c == '+' ? c : (char)(zero + (c - '0'))));
 
 	[Fact]
 	public async Task ConcurrentRegistrationsOfOnePhone_CreateOneUser_AndTheOthersAreToldItIsInUse()
@@ -76,5 +100,60 @@ public class PhoneRegistrationTests(DatabaseFixture fixture)
 		Assert.True((await RegisterAsync(db, NewPhone())).IsSuccess);
 
 		Assert.Equal(1, await db.Users.CountAsync(u => u.Phone == phone));
+	}
+
+	[Theory]
+	[MemberData(nameof(RefusedForms))]
+	public async Task APhoneInAnotherForm_IsRefusedByEveryEndpoint(string phone)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+
+		Assert.False(PassesValidation(Registration(phone)));
+		Assert.Equal((int)HttpStatusCode.BadRequest, (await Users(db).RequestSmsCode(new(phone, "device"))).StatusCode);
+		Assert.Equal((int)HttpStatusCode.BadRequest, (await Users(db).VerifySmsCode(Verification(phone, "device"))).StatusCode);
+		Assert.Equal((int)HttpStatusCode.Unauthorized, (await Users(db).Login(new(phone, "device", Guid.NewGuid()))).StatusCode);
+	}
+
+	[Fact]
+	public async Task APhoneInTheStoredForm_IsAccepted_AndAnUnknownOneIsNotFound()
+	{
+		string phone = NewPhone();
+		await using AppDbContext db = fixture.CreateContext();
+
+		Assert.True(PassesValidation(Registration(phone)));
+		Assert.True((await Users(db).RequestSmsCode(new(phone, "device"))).IsSuccess);
+		Assert.Equal((int)HttpStatusCode.NotFound, (await Users(db).VerifySmsCode(Verification(phone, "device"))).StatusCode);
+	}
+
+	[Theory]
+	[MemberData(nameof(RefusedForms))]
+	public async Task AUserStoredUnderARefusedForm_StillSignsIn(string phone)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		UserEntity user = new("Test", phone);
+		db.Users.Add(user);
+		await db.SaveChangesAsync();
+		string deviceId = $"device-{Guid.NewGuid():N}";
+		VerifySmsCodeDTO verification = Verification(phone, deviceId);
+
+		Assert.True((await Users(db).RequestSmsCode(new(phone, deviceId))).IsSuccess);
+		Assert.True(PassesValidation(verification));
+		Result<SecretLoginCodeDTO> verified = await Users(db).VerifySmsCode(verification);
+		Assert.True(verified.IsSuccess);
+		Result<UserLoginResponseDTO> login = await Users(db).Login(new(phone, deviceId, verified.Data.SecretLoginCode));
+
+		Assert.True(login.IsSuccess);
+		Assert.Equal(user.Id, login.Data.UserId);
+	}
+
+	private static VerifySmsCodeDTO Verification(string phone, string deviceId) =>
+		new() { Phone = phone, DeviceId = deviceId, SmsVerificationCode = "000000" };
+
+	private sealed class IssuedTokens : ITokenService
+	{
+		public Task<TokensDTO> GenerateTokens(int userId, string deviceId) => Task.FromResult(new TokensDTO("access", "refresh"));
+		public Task RevokeTokens(int userId) => throw new NotSupportedException();
+		public Task<bool> ValidateAccessToken(string accessToken) => throw new NotSupportedException();
+		public Task<bool> ValidateRefreshToken(string refreshToken) => throw new NotSupportedException();
 	}
 }

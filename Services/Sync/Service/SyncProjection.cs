@@ -50,14 +50,27 @@ public sealed class SyncProjection(
 	/// <summary>
 	/// The part of a chat's life one stint took part in. Its bounds are positions in the chat's change stream,
 	/// the order the chat lock gave the changes; the clocks of the replicas that stamped them can disagree.
-	/// A bound that was never recorded is compared by time; an event without a position is older than every
-	/// recorded one.
+	/// Where a position is missing the times decide, and the positions that are known can only narrow that.
+	/// A start without a position has left the journal, so it is at or before <see cref="PrunedThrough"/>.
 	/// </summary>
 	private sealed record StintPeriod(long? From, long? Through, DateTime FromUtc, DateTime? ThroughUtc)
 	{
-		public bool Contains(long? position, DateTime at) =>
-			(From is long from ? position >= from : at >= FromUtc)
-			&& (ThroughUtc is null || (Through is long through ? (position ?? 0) <= through : at <= ThroughUtc));
+		public long PrunedThrough { get; init; } = long.MaxValue;
+
+		public bool Contains(long? position, DateTime at)
+		{
+			bool? started = (From, position) switch
+			{
+				(long from, long known) => known >= from,
+				(null, long known) when known > PrunedThrough => true,
+				_ => null,
+			};
+			bool? open = ThroughUtc is null ? true : Through is long through && position is long p ? p <= through : null;
+
+			return started is not null && open is not null
+				? started.Value && open.Value
+				: started != false && open != false && at >= FromUtc && (ThroughUtc is null || at <= ThroughUtc);
+		}
 	}
 
 	/// <summary>One message and the status changes a page reports with it.</summary>
@@ -202,12 +215,12 @@ public sealed class SyncProjection(
 		{
 			if (ex is KeyProtectionIntegrityException && !await masterSecretCheck.IsRightSecretAsync(db, keyRow.KeyVersion, ct))
 			{
-				// Every record of this version fails the same way until the secret is corrected, so none of
-				// them may be left out of a page that the device takes as complete.
+				// The message may open once the secret is corrected, so it may not be left out of a page that
+				// the device takes as complete.
 				logger.LogError(
-					"Message {MessageId} is waiting: master secret version {Version} is mounted with the wrong bytes.",
+					"Message {MessageId} is waiting: the mounted master secret version {Version} is wrong or not proven to be the right one.",
 					message.Id, keyRow.KeyVersion);
-				throw new MasterSecretUnavailableException($"Master secret version '{keyRow.KeyVersion}' is mounted with the wrong bytes.", ex);
+				throw new MasterSecretUnavailableException($"Master secret version '{keyRow.KeyVersion}' is not proven to be the right one.", ex);
 			}
 
 			// The stored record itself is damaged and stays so: it is reported and left out, and the rest of
@@ -836,6 +849,11 @@ public sealed class SyncProjection(
 					m.CreatedAtUtc,
 					m.EndedAtUtc))
 				.FirstOrDefaultAsync(ct);
+			if (period is { From: null })
+			{
+				period = await WithStartAsync(
+					period, scope.ChatId, await UnrecordedMembershipStarts.ReadAsync(db, scope.ChatId, ct), ct);
+			}
 			if (period is null || !period.Contains(position, occurredAtUtc))
 			{
 				return null;
@@ -893,6 +911,8 @@ public sealed class SyncProjection(
 	public async Task<IReadOnlyList<(string MembershipId, MembershipEvent Event)>> RecoverableMembershipEventsAsync(
 		SyncScopeContext scope, string recipientAccountId, CancellationToken ct)
 	{
+		// Before the stints: retention moves these positions to the stint rows, so a start is in one of the two.
+		IReadOnlyDictionary<DateTime, long?> unrecorded = await UnrecordedMembershipStarts.ReadAsync(db, scope.ChatId, ct);
 		var stints = await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.ChatId == scope.ChatId)
 			.Select(m => new
@@ -916,15 +936,20 @@ public sealed class SyncProjection(
 		}
 
 		StintPeriod period = new(own.StartedAt, own.EndedAt, own.CreatedAtUtc, own.EndedAtUtc);
+		if (period.From is null)
+		{
+			period = await WithStartAsync(period, scope.ChatId, unrecorded, ct);
+		}
 		bool Visible(string membershipId, long? position, DateTime at) =>
 			string.Equals(membershipId, scope.MembershipId, StringComparison.Ordinal) || period.Contains(position, at);
 
 		List<(string MembershipId, long? Position, DateTime At, MembershipEvent Event)> events = [];
 		foreach (var stint in stints)
 		{
-			if (Visible(stint.Id, stint.StartedAt, stint.CreatedAtUtc))
+			long? startedAt = stint.StartedAt ?? unrecorded.GetValueOrDefault(stint.CreatedAtUtc);
+			if (Visible(stint.Id, startedAt, stint.CreatedAtUtc))
 			{
-				events.Add((stint.Id, stint.StartedAt, stint.CreatedAtUtc, new MembershipEvent(
+				events.Add((stint.Id, startedAt, stint.CreatedAtUtc, new MembershipEvent(
 					scope.Scope, MembershipEventKind.Added, stint.AccountId, stint.AddedByAccountId, RfcTimestamp.Format(stint.CreatedAtUtc))));
 			}
 
@@ -947,9 +972,29 @@ public sealed class SyncProjection(
 				RfcTimestamp.Format(endedAt))));
 		}
 
-		// Without a position an event is older than every recorded one.
-		return [.. events.OrderBy(e => e.Position ?? 0).ThenBy(e => e.At).ThenBy(e => e.MembershipId, StringComparer.Ordinal).Select(e => (e.MembershipId, e.Event))];
+		// An event without a position stands before the first one that has a position and a later time.
+		return
+		[
+			.. events
+				.OrderBy(e => e.Position ?? events.Where(o => o.Position is not null && o.At > e.At).Min(o => o.Position) ?? long.MaxValue)
+				.ThenBy(e => e.Position is not null)
+				.ThenBy(e => e.At)
+				.ThenBy(e => e.MembershipId, StringComparer.Ordinal)
+				.Select(e => (e.MembershipId, e.Event)),
+		];
 	}
+
+	private async Task<StintPeriod> WithStartAsync(
+		StintPeriod period, string chatId, IReadOnlyDictionary<DateTime, long?> unrecorded, CancellationToken ct) =>
+		unrecorded.GetValueOrDefault(period.FromUtc) is long start
+			? period with { From = start }
+			: period with
+			{
+				PrunedThrough = await db.SyncChatSequenceCounters.AsNoTracking()
+					.Where(c => c.ChatId == chatId)
+					.Select(c => c.PrunedThroughChangeSequence)
+					.FirstAsync(ct),
+			};
 
 	/// <summary>
 	/// The messages of one scope inside its own history grants, ordered by message sequence. This is the

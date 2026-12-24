@@ -1,12 +1,11 @@
 ﻿using Services.Utilities.Attributes;
 using System.ComponentModel.DataAnnotations;
-using PhoneAttribute = Services.Utilities.Attributes.PhoneAttribute;
 
 namespace Services.User.Models;
 
 public class VerifySmsCodeDTO
 {
-	[Required, StringLength(50), Phone]
+	[Required, StringLength(50)]
 	public required string Phone { get; set; }
 
 	[Required, StringLength(100)]

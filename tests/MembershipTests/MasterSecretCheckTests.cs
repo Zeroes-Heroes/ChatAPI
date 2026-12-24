@@ -105,6 +105,106 @@ public class MasterSecretCheckTests(DatabaseFixture fixture)
 		Assert.True(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == right.CurrentVersion));
 	}
 
+	[Theory]
+	[InlineData(5, 1)]
+	[InlineData(30, 1)]
+	public async Task AWrongSecretThatAlreadyWroteRecords_IsRefused_AndTheRightOneStarts(int rightRecords, int wrongRecords)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Secrets right = new(NewVersion());
+		Secrets wrong = new(right.CurrentVersion);
+		await SendManyAsync(context, db, group, right, rightRecords);
+		await SendManyAsync(context, db, group, wrong, wrongRecords);
+
+		await Assert.ThrowsAsync<MasterSecretMismatchException>(() => CheckOf(wrong).EstablishAsync(db));
+		await CheckOf(right).EstablishAsync(db);
+		await Assert.ThrowsAsync<MasterSecretMismatchException>(() => CheckOf(wrong).EstablishAsync(db));
+	}
+
+	[Fact]
+	public async Task OneDamagedRecordAmongReadableOnes_DoesNotRefuseTheRightSecret()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Secrets right = new(NewVersion());
+		List<Accepted> sent = await SendManyAsync(context, db, group, right, 3);
+		await DamageAsync(db, sent[0]);
+
+		await CheckOf(right).EstablishAsync(db);
+
+		Assert.True(await CheckOf(right).IsRightSecretAsync(db, right.CurrentVersion));
+	}
+
+	/// <summary>
+	/// One damaged record, or as many records of each of two secrets: the data cannot tell the right secret, so
+	/// both are refused. A new version, with the refused secret as an older one, lets the replicas start.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task ASecretTheRecordsCannotProve_IsRefusedWithWhatWasTried_AndStartsAsAnOlderVersion(bool damaged)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Secrets right = new(NewVersion());
+		Secrets wrong = new(right.CurrentVersion);
+		List<Accepted> sent = await SendManyAsync(context, db, group, right, 1);
+		if (damaged)
+		{
+			await DamageAsync(db, sent[0]);
+		}
+		else
+		{
+			await SendManyAsync(context, db, group, wrong, 1);
+		}
+
+		MasterSecretMismatchException refused = await Assert.ThrowsAsync<MasterSecretMismatchException>(
+			() => CheckOf(right).EstablishAsync(db));
+		Assert.Contains(damaged ? "opens 0 of the 1 records" : "opens 1 of the 2 records", refused.Message);
+		await Assert.ThrowsAsync<MasterSecretMismatchException>(() => CheckOf(wrong).EstablishAsync(db));
+		Assert.False(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == right.CurrentVersion));
+
+		Secrets next = new(NewVersion(), right);
+		await CheckOf(next).EstablishAsync(db);
+
+		Assert.True(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == next.CurrentVersion));
+		Assert.False(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == right.CurrentVersion));
+	}
+
+	[Theory]
+	[InlineData(1)]
+	[InlineData(2)]
+	public async Task AWrongOlderSecretFromTheFirstStart_HoldsThePage_UntilItIsCorrected(int oldRecords)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Secrets old = new(NewVersion());
+		await SendManyAsync(context, db, group, old, oldRecords);
+
+		Secrets mounted = new(NewVersion(), new Secrets(old.CurrentVersion));
+		await CheckOf(mounted).EstablishAsync(db);
+		Assert.False(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == old.CurrentVersion));
+		await SendManyAsync(context, db, group, mounted, 1);
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, $"conn-wrong-older-{oldRecords}");
+		SyncBoundary boundary = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Second, handshake), b => b.Scope!.ChatId == group.Chat.Id.ToString());
+		SyncPageRequest request = new(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50);
+
+		SyncResult<SyncPage> held = await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal, request);
+		Assert.Equal(SyncErrorCode.Unavailable, held.Failure?.Code);
+
+		context.MasterSecrets = new Secrets(NewVersion(), old, mounted);
+		SyncResult<SyncPage> arrived = await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal, request);
+		Assert.Null(arrived.Failure);
+		Assert.Equal(oldRecords + 1, arrived.Value!.Changes.Count(c => c.Kind == ChangeKind.Message));
+	}
+
 	[Fact]
 	public async Task ANewCurrentVersion_AlsoFixesTheOlderOnesWhoseRecordsItsReplicaCanOpen()
 	{
@@ -171,6 +271,22 @@ public class MasterSecretCheckTests(DatabaseFixture fixture)
 			await service.StopAsync(CancellationToken.None);
 		}
 	}
+
+	private static async Task<List<Accepted>> SendManyAsync(
+		MembershipTestContext context, AppDbContext db, SharedHistoryTests.Group group, Secrets secrets, int count)
+	{
+		context.MasterSecrets = secrets;
+		List<Accepted> sent = [];
+		for (int i = 0; i < count; i++)
+		{
+			sent.Add(await SendAsync(context, db, group.Founder, group.Chat.Id, $"message {i}"));
+		}
+		return sent;
+	}
+
+	private static Task DamageAsync(AppDbContext db, Accepted message) =>
+		db.SyncMessageKeys.Where(k => k.MessageId == message.Message.MessageId)
+			.ExecuteUpdateAsync(set => set.SetProperty(k => k.Tag, new byte[16]));
 
 	private static string NewVersion() => Guid.NewGuid().ToString("N");
 

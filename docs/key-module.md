@@ -66,13 +66,14 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   which otherwise looks like damaged records. `SyncMasterKeyChecks` holds one known text per version,
   protected with that version's secret; the first replica that starts with a new version stores it.
   * At start `MasterSecretCheckHostedService` verifies the current version. A secret that does not open the
-    known text, or - before that record exists - none of the existing records tried, stops the replica with
-    `MasterSecretMismatchException`, which names the version only. While PostgreSQL does not answer, the
+    known text stops the replica with `MasterSecretMismatchException`. While PostgreSQL does not answer, the
     replica runs and `VerifiedMasterSecretProvider` keeps the current secret closed until it does.
   * When a record fails authentication, `IsRightSecretAsync` tells a damaged record from a wrong secret. A
-    wrong one is read from its file again on the next use, so a corrected file needs no restart. A version
-    without a known text (its secret was replaced before the check existed) is judged by its records: wrong
-    when at least two are tried and none opens.
+    wrong one is read from its file again on the next use, so a corrected file needs no restart.
+  * A version without a known text is judged by its records: up to 20 of each table in key order. The secret is
+    right when it opens more of them than it does not; a current version without any record is taken as
+    mounted. Otherwise a current version stops the replica and an older one makes the pages with its unopened
+    records answer `Unavailable`. The log names the records that did not open in either case.
 - **`IMessageKeyProtector`** / `AesGcmMessageKeyProtector` - AES-256-GCM wrap/unwrap using
   `System.Security.Cryptography.AesGcm`, fresh random 12-byte nonce per protect call, associated data
   built by `KeyProtectionAad` as a versioned compact JSON string array (same style as the wire
@@ -110,6 +111,30 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   `FOR UPDATE SKIP LOCKED` in portions of 100, one transaction per portion, so several calls and replicas
   share the work, none waits for another, and an interrupted call keeps its committed portions. Readers
   take no lock and always see one whole version of a row. A record that cannot be opened stays unchanged.
+
+### Resolving a refused secret
+
+A record written under other bytes and a damaged one fail in the same way, so the data alone cannot tell:
+
+- one record that does not open: a wrong secret or damage;
+- as many records that open as ones that do not: a wrong secret with which one start wrote records, or damage;
+- a few that do not open among many that do: counted as damaged and left out of the pages, but they may have
+  been written during a start with a wrong secret. The log names them once, when the known text is stored.
+
+What to do, in this order:
+
+1. Compare the file with the one kept from when the version was introduced. If it differs, mount the right one
+   and start the replica again; for an older version no restart is needed.
+2. If the file is right, or two files were in use under one version, introduce a new version
+   (`docs/replicas-rollout.md`, "Rotating the master secret") and keep the file as the older one. The new
+   version has no records, so the replicas start. The rewrap moves every record the file opens. If there is a
+   second file, mount it under the same older version, restart the replicas and repeat the rewrap.
+3. What `failed` still counts opens with no known file. Restore those rows from a backup taken before the
+   damage. Only when there is none and the messages are given up, remove their rows from `SyncMessageKeys`,
+   after saving a copy: until then the pages with them answer `Unavailable`, afterwards they are left out.
+
+A known text stored by a start with a wrong secret refuses the right one. When the files are certain, save and
+remove the row of that version from `SyncMasterKeyChecks`; the next start judges by the records again.
 
 ## Storage shape: `SyncMessageKeyEntity` extended, not replaced
 

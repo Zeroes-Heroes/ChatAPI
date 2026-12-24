@@ -5,6 +5,7 @@ using Services.Token.Interface;
 using Services.User.Interface;
 using Services.User.Models;
 using Services.Utilities;
+using Services.Utilities.Attributes;
 using Services.Utilities.Models;
 using System.Net;
 using Twilio.Exceptions;
@@ -15,6 +16,8 @@ namespace Services.User.Service;
 
 public class UserService(IUserRepository userRepo, ITokenService tokenService, IOptions<AppSettings> options) : IUserService
 {
+	private const string InvalidPhone = "The phone number is not valid.";
+
 	private readonly AppSettings appSettings = options.Value;
 
 	public async Task<Result> Register(UserRegisterDTO dto)
@@ -31,6 +34,10 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 
 	public async Task<Result> RequestSmsCode(RequestSmsCodeDTO dto)
 	{
+		// A user stored under a number that registration refuses keeps signing in with it.
+		if (!PhoneAttribute.IsValidPhoneNumber(dto.Phone) && await userRepo.GetUserNoTracking(dto.Phone) is null)
+			return Result.Failure(InvalidPhone);
+
 		if (EnvironmentHelper.IsDevelopment())
 			return Result.Success();
 
@@ -61,7 +68,9 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 		UserEntity? user = await userRepo.GetUserIncludingDevicesAndLoginCode(dto.Phone);
 
 		if (user is null)
-			return Result<SecretLoginCodeDTO>.Failure("User with that phone is not found.", HttpStatusCode.NotFound);
+			return PhoneAttribute.IsValidPhoneNumber(dto.Phone)
+				? Result<SecretLoginCodeDTO>.Failure("User with that phone is not found.", HttpStatusCode.NotFound)
+				: Result<SecretLoginCodeDTO>.Failure(InvalidPhone);
 
 		if (!EnvironmentHelper.IsDevelopment())
 		{

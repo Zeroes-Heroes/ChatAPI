@@ -238,7 +238,9 @@ its start is told by time. The back-fill updates `SyncMemberships` in one statem
 locks until it ends.
 
 Order: apply the migration, then upgrade the replicas one at a time. An older replica runs beside new ones: it
-ignores both additions, and a stint it creates keeps `NULL`. Before the upgrade every replica needs its master
+ignores both additions. A stint it creates has `NULL`; new replicas read its position from the journal, and
+retention stores it before it removes the addition. Finish the upgrade within the 30 days the journal is kept:
+retention of an older replica does not store it. Before the upgrade every replica needs its master
 secret folder mounted (`docs/replicas-rollout.md`), because a new one does not start without it.
 
 Rolling back drops both; nothing else refers to them. Stop the new replicas first, since they read the column.

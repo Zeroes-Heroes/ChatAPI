@@ -63,6 +63,19 @@ public sealed class RetentionDatabaseCollection : ICollectionFixture<RetentionDa
 }
 
 /// <summary>
+/// For the random lives of groups: they also run the journal retention, and leave more sessions than the
+/// retention tests can sweep past.
+/// </summary>
+public sealed class LifeDatabaseFixture() : DatabaseFixture(
+	Environment.GetEnvironmentVariable("MEMBERSHIPTESTS_LIFE_PG_DB") ?? $"{MembershipDatabase}_life");
+
+[CollectionDefinition(Name)]
+public sealed class LifeDatabaseCollection : ICollectionFixture<LifeDatabaseFixture>
+{
+	public const string Name = "Membership life database collection";
+}
+
+/// <summary>
 /// For the push dispatcher tests: a claim takes every due task of its database, so the tasks every
 /// accepted message writes in the shared database must not be claimable here.
 /// </summary>
