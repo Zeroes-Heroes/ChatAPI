@@ -24,6 +24,9 @@ public static class KeyProtectionPurposes
 
 	/// <summary>Stage 06: an author key sealed to a recovery version's verification key (the envelope is a one-time snapshot; this is how authorship created afterwards stays recoverable). Owner context is the account context, key id is "version:authorKeyId".</summary>
 	public const string AuthorKeyEscrow = "authorkey-escrow";
+
+	/// <summary>The known text that tells whether the mounted secret of a version is the right one. Key id is that version.</summary>
+	public const string MasterSecretCheck = "master-secret-check";
 }
 
 public static class KeyProtectionFormatVersions

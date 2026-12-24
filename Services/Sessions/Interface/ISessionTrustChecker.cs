@@ -25,7 +25,8 @@ public interface ISessionTrustChecker
 	Task<TrustCheckResult> CheckAsync(ClaimsPrincipal principal, CancellationToken ct = default);
 
 	/// <summary>
-	/// Same check as <see cref="CheckAsync"/>, but first takes a <c>FOR UPDATE</c> lock on the caller's
+	/// Same check as <see cref="CheckAsync"/>, but first takes a <c>FOR KEY SHARE</c> lock on the account
+	/// row and then a <c>FOR UPDATE</c> lock on the caller's
 	/// device registration row AND the caller's own session row, participating in the CALLER's OWN
 	/// ambient transaction (the caller must already have one open - see the status writes behind
 	/// <see cref="Services.Hubs.BaseHub.ReportMessageReceipts"/> (<see cref="Services.Statuses.Interface.IMessageStatusService"/>),

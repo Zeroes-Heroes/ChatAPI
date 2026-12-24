@@ -62,6 +62,8 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 {
 	public FakeTimeProvider Clock { get; } = new(now ?? DateTimeOffset.UtcNow);
 
+	public IMasterSecretProvider MasterSecrets { get; set; } = new FixedMasterSecretProvider();
+
 	public RecordingHubContext Hub { get; } = new();
 
 	public AppDbContext CreateContext() => fixture.CreateContext();
@@ -146,7 +148,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			AuthorKeys(db),
 			Authority(db),
 			Membership(db),
-			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(new FixedMasterSecretProvider())),
+			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(MasterSecrets)),
 			new ProtectedMessageKeyStore(),
 			Statuses(db),
 			new AccountContextBoundary(db, new Services.Sessions.Service.SessionConnectionRegistry()),
@@ -208,7 +210,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			db,
 			Authority(db),
 			AuthorKeys(db),
-			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(new FixedMasterSecretProvider())),
+			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(MasterSecrets)),
 			new ProtectedMessageKeyStore(),
 			// The same projection the HTTP pages answer from: a live status event and a catch-up page have
 			// to describe the same row identically, including its EventId.
@@ -228,8 +230,9 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 	public SyncProjection Projection(AppDbContext db) =>
 		new(db,
 			AuthorKeys(db),
-			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(new FixedMasterSecretProvider())),
+			new MessageKeyProvisioningService(new AesGcmMessageKeyProtector(MasterSecrets)),
 			new ProtectedMessageKeyStore(),
+			new MasterSecretCheck(MasterSecrets, Clock, NullLogger<MasterSecretCheck>.Instance),
 			Authority(db),
 			new MessageAuthorshipAuthority(),
 			NullLogger<SyncProjection>.Instance);

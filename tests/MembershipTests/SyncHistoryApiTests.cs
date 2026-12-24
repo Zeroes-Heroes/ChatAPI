@@ -37,7 +37,7 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 	/// <summary>One accepted v1 message plus what a test needs to check what was answered about it.</summary>
 	internal sealed record Accepted(AcceptedMessage Message, MessageBinding Binding, byte[] Spki, string Plaintext);
 
-	private static SessionContext SessionOf(TestMember member) =>
+	internal static SessionContext SessionOf(TestMember member) =>
 		new(new DeviceContext(member.Account.Id, member.Device.Id, member.Instance.Id),
 			member.Session.Id,
 			member.Device.TrustVersion.ToString());

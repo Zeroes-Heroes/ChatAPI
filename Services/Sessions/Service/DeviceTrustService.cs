@@ -158,6 +158,7 @@ public sealed class DeviceTrustService : IDeviceTrustService
 			.SingleAsync(d => d.AccountId == accountId && d.Id == deviceRegistrationId, ct);
 
 		device.TrustState = DeviceTrustState.Trusted;
+		device.RevokedAtUtc = null;
 		device.IsFirstDevice = requirement.Kind == EnrollmentRequirementKind.FirstDevice;
 		device.ApprovedByDeviceRegistrationId = requirement.Kind == EnrollmentRequirementKind.ApprovalRequired ? approval!.ApproverDeviceRegistrationId : null;
 

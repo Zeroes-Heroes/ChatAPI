@@ -220,3 +220,25 @@ replace - so a public mark accepted after a later-delivered earlier observation 
 backwards on the first read after the rollback. Without the two original-instant columns a
 selected time that fell back to server receipt can no longer be explained at all. If a
 rollback is unavoidable, stop the new writers first and accept both losses explicitly.
+
+
+## Membership start positions and master secret checks (24 December 2026)
+
+`20261224175256_AddMembershipStartAndMasterKeyCheck` adds:
+
+- `SyncMemberships.StartedAtChangeSequence` (nullable `bigint`, CHECK `> 0`) - the chat change position at
+  which the change that added the member began. Together with the position in the freeze snapshot it bounds
+  which membership events a stint may see, independently of the clocks of the replicas.
+- `SyncMasterKeyChecks` - one known text per master secret version (`docs/key-module.md`). It starts empty;
+  the first upgraded replica writes the row of its current version.
+
+The migration back-fills the position from the additions that are still in `SyncChatChanges`; members added
+by one change share its first position. A stint whose addition retention has already removed keeps `NULL`, and
+its start is told by time. The back-fill updates `SyncMemberships` in one statement and holds the table's row
+locks until it ends.
+
+Order: apply the migration, then upgrade the replicas one at a time. An older replica runs beside new ones: it
+ignores both additions, and a stint it creates keeps `NULL`. Before the upgrade every replica needs its master
+secret folder mounted (`docs/replicas-rollout.md`), because a new one does not start without it.
+
+Rolling back drops both; nothing else refers to them. Stop the new replicas first, since they read the column.

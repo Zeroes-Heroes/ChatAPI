@@ -32,6 +32,17 @@ public sealed class SessionTrustChecker(AppDbContext db, TimeProvider timeProvid
 		string? accountId = principal.FindFirstValue(SessionClaimTypes.AccountContextId);
 		string? deviceRegistrationId = principal.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
 		string? sessionId = principal.FindFirstValue(SessionClaimTypes.SessionId);
+		if (!string.IsNullOrEmpty(accountId))
+		{
+			// The account row comes first, as in RevokeDeviceAsync, LogOutDeviceAsync and
+			// StartNewAccountContextAsync. Without it the mutation reaches that row only through the foreign
+			// key of what it inserts, i.e. after the device row, and deadlocks with those three. KEY SHARE is
+			// the lock such an insert takes anyway: it waits for their FOR UPDATE, never for another mutation.
+			await db.SyncAccounts
+				.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {accountId} FOR KEY SHARE""")
+				.AsNoTracking()
+				.ToListAsync(ct);
+		}
 		if (!string.IsNullOrEmpty(accountId) && !string.IsNullOrEmpty(deviceRegistrationId))
 		{
 			// Participates in the caller's own ambient transaction (Database.CurrentTransaction) - see

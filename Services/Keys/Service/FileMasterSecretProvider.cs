@@ -63,6 +63,8 @@ public sealed class FileMasterSecretProvider : IMasterSecretProvider
 		return (byte[])_cache.GetOrAdd(version, LoadFromDisk).Clone();
 	}
 
+	public void Reload(string version) => _cache.TryRemove(version, out _);
+
 	private byte[] LoadFromDisk(string version)
 	{
 		string path = Path.Combine(_directoryPath, $"{version}.key");

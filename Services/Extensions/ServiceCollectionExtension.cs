@@ -281,7 +281,11 @@ public static class ServiceCollectionExtension
 			// injects AppDbContext directly (it has no per-call caller to supply one: it is invoked
 			// from the authorization handler/hub filter) and so must be Scoped, not Singleton.
 			.AddSingleton<TimeProvider>(TimeProvider.System)
-			.AddSingleton<IMasterSecretProvider, FileMasterSecretProvider>()
+			.AddSingleton<FileMasterSecretProvider>()
+			.AddSingleton<VerifiedMasterSecretProvider>()
+			.AddSingleton<IMasterSecretProvider>(services => services.GetRequiredService<VerifiedMasterSecretProvider>())
+			.AddSingleton<IMasterSecretCheck, MasterSecretCheck>()
+			.AddHostedService<MasterSecretCheckHostedService>()
 			.AddSingleton<IReplayPayloadProtector, AesGcmReplayPayloadProtector>()
 			.AddSingleton<IDeviceProofVerifier, DeviceProofVerifier>()
 			.AddSingleton<IDeviceChallengeService, DeviceChallengeService>()

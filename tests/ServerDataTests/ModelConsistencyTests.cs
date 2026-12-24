@@ -46,7 +46,7 @@ public class ModelConsistencyTests(DatabaseFixture fixture)
 			"SyncAccounts", "SyncDeviceRegistrations", "SyncLocalInstances", "SyncAccountCatalogCounters",
 			"SyncChats", "SyncChatSequenceCounters", "SyncMemberships", "SyncMembershipHistoryGrants",
 			"SyncMembershipMetadataSnapshots", "SyncMembershipMetadataSnapshotMembers",
-			"SyncMembershipMessageStatusSnapshots", "SyncMessages", "SyncMessageKeys",
+			"SyncMembershipMessageStatusSnapshots", "SyncMessages", "SyncMessageKeys", "SyncMasterKeyChecks",
 			"SyncOperationResults", "SyncOutbox", "SyncMessageRecipientStates", "SyncMessageDeviceStates",
 			"SyncUnreadStates", "SyncChatChanges", "SyncCatalogEntries"
 		];

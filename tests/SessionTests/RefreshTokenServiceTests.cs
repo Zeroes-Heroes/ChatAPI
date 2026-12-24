@@ -27,6 +27,83 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 		return (new RefreshTokenService(clock, issuer, protector, notifier), clock, notifier);
 	}
 
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	public async Task ExpiredRefreshToken_IsRefused_AndLeavesTheSessionAsItWas(int secondsPastExpiry)
+	{
+		using var dir = new TestMasterSecretDirectory();
+		var (service, clock, notifier) = MakeService(dir);
+
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
+		var instance = await TestData.CreateLocalInstanceAsync(db, device);
+		DateTime expiresAtUtc = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
+		var session = await TestData.CreateSessionAsync(db, account, device, instance, "raw-token-1", expiresAtUtc);
+
+		clock.Advance(TimeSpan.FromSeconds(60 + secondsPastExpiry));
+		RefreshSessionResult result = await service.RotateAsync(db, account.Id, session.Id, TestData.NewId("op"), "raw-token-1");
+
+		Assert.Equal(RefreshOutcome.ReauthenticationRequired, result.Outcome);
+		Assert.Null(result.Tokens);
+		await using AppDbContext verifyDb = fixture.CreateContext();
+		var stored = await verifyDb.SyncDeviceSessions.SingleAsync(s => s.Id == session.Id);
+		Assert.Null(stored.EndedAtUtc);
+		Assert.Equal(session.CurrentRefreshTokenHash, stored.CurrentRefreshTokenHash);
+		Assert.False(await verifyDb.SyncRefreshTokenRotations.AnyAsync(r => r.SessionId == session.Id));
+		Assert.Equal(DeviceTrustState.Trusted, (await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == device.Id)).TrustState);
+		Assert.Empty(notifier.Calls);
+	}
+
+	[Fact]
+	public async Task DeviceInNormalUse_StaysSignedInFarBeyondOneRefreshTokenLifetime()
+	{
+		using var dir = new TestMasterSecretDirectory();
+		var (service, clock, _) = MakeService(dir);
+
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
+		var instance = await TestData.CreateLocalInstanceAsync(db, device);
+		var session = await TestData.CreateSessionAsync(
+			db, account, device, instance, "raw-token-1", clock.GetUtcNow().UtcDateTime.AddDays(30));
+
+		string token = "raw-token-1";
+		for (int i = 0; i < 4; i++)
+		{
+			clock.Advance(TimeSpan.FromDays(30) - TimeSpan.FromMinutes(1));
+			RefreshSessionResult result = await service.RotateAsync(db, account.Id, session.Id, TestData.NewId("op"), token);
+			Assert.Equal(RefreshOutcome.Rotated, result.Outcome);
+			token = result.Tokens!.RefreshToken;
+		}
+	}
+
+	[Fact]
+	public async Task CommittedRotationWhoseAnswerWasLost_IsStillReplayedAfterTheOldTokenExpired()
+	{
+		using var dir = new TestMasterSecretDirectory();
+		var (service, clock, _) = MakeService(dir);
+
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
+		var instance = await TestData.CreateLocalInstanceAsync(db, device);
+		var session = await TestData.CreateSessionAsync(
+			db, account, device, instance, "raw-token-1", clock.GetUtcNow().UtcDateTime.AddSeconds(5));
+
+		string operationId = TestData.NewId("op");
+		RefreshSessionResult first = await service.RotateAsync(db, account.Id, session.Id, operationId, "raw-token-1");
+		clock.Advance(TimeSpan.FromSeconds(10));
+		RefreshSessionResult retry = await service.RotateAsync(db, account.Id, session.Id, operationId, "raw-token-1");
+
+		Assert.Equal(RefreshOutcome.Rotated, retry.Outcome);
+		Assert.Equal(first.Tokens!.RefreshToken, retry.Tokens!.RefreshToken);
+	}
+
 	[Fact]
 	public async Task Rotate_WithTheCurrentToken_Succeeds()
 	{

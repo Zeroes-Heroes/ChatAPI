@@ -22,4 +22,9 @@ public interface IMasterSecretProvider
 	/// </summary>
 	/// <exception cref="Services.Keys.MasterSecretUnavailableException">The version is not mounted/readable, or is the wrong length.</exception>
 	byte[] GetKey(string version);
+
+	/// <summary>Drops what is kept of <paramref name="version"/>, so that the next call sees a corrected secret.</summary>
+	void Reload(string version)
+	{
+	}
 }

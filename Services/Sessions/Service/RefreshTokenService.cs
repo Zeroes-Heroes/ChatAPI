@@ -124,6 +124,12 @@ public sealed class RefreshTokenService(
 			return new WireContracts.RefreshSessionResult(WireContracts.RefreshOutcome.ReauthenticationRequired, null, null);
 		}
 
+		if (session.RefreshTokenExpiresAtUtc <= now)
+		{
+			await tx.CommitAsync(ct);
+			return new WireContracts.RefreshSessionResult(WireContracts.RefreshOutcome.ReauthenticationRequired, null, null);
+		}
+
 		string newRawToken = GenerateRawToken();
 		byte[] newHash = HashToken(newRawToken);
 		DateTime newRefreshExpiresAtUtc = now.AddDays(ISessionTokenIssuer.RefreshTokenLifetimeDays);

@@ -54,6 +54,10 @@ CURRENT active stint, and is filled with the most recently active chats without 
 * **Full** pages read the ENTITY tables: `SyncMessages` inside the stint's `SyncMembershipHistoryGrants`
   ranges, the protected key rows, the recipient/device states, unread, the membership snapshot and the
   membership events derived from the stint rows. They never touch the change journal.
+* **Membership events** - the scope's own, and those of other participants inside the stint's own period:
+  from the position its addition began at (`SyncMemberships.StartedAtChangeSequence`, shared by everyone
+  added in one change) to its freeze (`SyncMembershipMetadataSnapshots.CapturedAtChangeSequence`). Full and
+  delta apply the same rule. Only a stint without a recorded position is compared by time.
 * **Delta** pages walk `SyncChatChanges` / `SyncCatalogEntries` and resolve each pointer now, filtered by
   what the scope may see; a change the caller may not see leaves an empty group so the position still
   advances.
@@ -107,11 +111,11 @@ half-restored scope must never look like a stream applied up to some middle posi
 
 ## Keys that cannot be opened
 
-* **Damaged for good** - the stored key record fails authentication, names another message or carries an
+* **Damaged for good** - the stored key record fails authentication under the right master secret, names another message or carries an
   unknown master key version, or it or the author key is missing: the page leaves that message's body out with a warning in the log and goes on, so
   one record does not block the rest.
-* **Waiting** - the master secret version the record needs is known, but not mounted or readable
-  (`MasterSecretUnavailableException`): the whole History or Delta page answers `Unavailable` and its
+* **Waiting** - the master secret version the record needs is known, but not mounted or readable, or mounted
+  with the wrong bytes (`MasterSecretUnavailableException`; `docs/key-module.md`, `IMasterSecretCheck`): the whole History or Delta page answers `Unavailable` and its
   cursor stays as it was. The same request returns the messages once the secret is back, and the scope
   cannot reach `DataReady` without them.
 

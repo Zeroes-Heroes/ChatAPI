@@ -9,7 +9,8 @@ internal class SyncMembershipConfiguration : IEntityTypeConfiguration<SyncMember
 {
 	public void Configure(EntityTypeBuilder<SyncMembershipEntity> builder)
 	{
-		builder.ToTable("SyncMemberships");
+		builder.ToTable("SyncMemberships", tb =>
+			tb.HasCheckConstraint("CK_SyncMemberships_StartedAtChangeSequence_Positive", "\"StartedAtChangeSequence\" > 0"));
 
 		builder.HasKey(e => e.Id);
 		builder.Property(e => e.Id).HasMaxLength(100);

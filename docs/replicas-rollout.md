@@ -92,10 +92,29 @@ Release after the cause of the failures is gone. Released rows are older than ne
 first, so `count` bounds how long they hold new deliveries back. Repeat the call until it answers less than
 `n`.
 
+## The master secret folder
+
+A replica does not start without `MasterSecret__DirectoryPath` (a folder with one `{version}.key` file of
+exactly 32 raw bytes per version), `MasterSecret__CurrentVersion` and the file of that version. The files
+are kept outside the repository, the image and PostgreSQL, and are mounted read-only.
+
+`docker-compose.yml` mounts the host folder `MASTER_SECRET_HOST_DIRECTORY` and sets the path inside the
+container. `.env` supplies:
+
+```
+MASTER_SECRET_HOST_DIRECTORY=<absolute host path of the folder>
+MasterSecret__CurrentVersion=<version>
+```
+
+The files must be readable for the container's `app` user. Compose refuses to run while the folder variable
+is not set.
+
 ## Rotating the master secret
 
-1. Mount the new secret file beside the old one on every replica. Restart nothing with it as current until
+1. Put the new secret file beside the old one on every replica. Restart nothing with it as current until
    all of them have it: a replica without the file cannot open what another one writes with it.
+   The files must be identical: a replica whose current secret differs from the first one's does not start,
+   and pages with records of an older version whose file is wrong answer `Unavailable` until it is corrected.
 2. Make the new version current on every replica (`docs/key-module.md`) and finish that rolling update. A
    replica still on the old version keeps writing records under it.
 3. Repeat `POST /operations/keys/rewrap` with the new version until `remaining` is 0. Any replica may take

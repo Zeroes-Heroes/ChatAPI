@@ -109,6 +109,22 @@ public class FileMasterSecretProviderTests
 	}
 
 	[Fact]
+	public void GetKey_AfterAReload_ReturnsTheCorrectedFile()
+	{
+		using var dir = new TestMasterSecretDirectory();
+		dir.WriteVersion("v1");
+		dir.WriteVersion("v2");
+		var provider = new FileMasterSecretProvider(dir.OptionsFor("v1"));
+		byte[] wrong = provider.GetKey("v2");
+		byte[] corrected = dir.WriteVersion("v2");
+		Assert.Equal(wrong, provider.GetKey("v2"));
+
+		provider.Reload("v2");
+
+		Assert.Equal(corrected, provider.GetKey("v2"));
+	}
+
+	[Fact]
 	public void GetKey_ReturnsADistinctArrayInstance_EveryCall_SoCallerMutationCannotCorruptTheCache()
 	{
 		// Regression test for HIGH #4 (review-report.md): GetKey previously returned the exact same

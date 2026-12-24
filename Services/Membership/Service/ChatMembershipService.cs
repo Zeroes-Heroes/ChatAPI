@@ -163,7 +163,17 @@ public sealed class ChatMembershipService(
 		// reattached - see Services/Sessions/Service/SyncAccountProvisioningService.cs).
 		var stints = await db.SyncMemberships.AsNoTracking()
 			.Where(m => chatIds.Contains(m.ChatId) && (m.Account.EndedAtUtc == null || m.AccountId == accountId))
-			.Select(m => new { m.ChatId, m.AccountId, m.State, m.CreatedAtUtc, m.EndedAtUtc, LegacyUserId = m.Account.LegacyUserId })
+			.Select(m => new
+			{
+				m.Id,
+				m.ChatId,
+				m.AccountId,
+				m.State,
+				m.CreatedAtUtc,
+				m.EndedAtUtc,
+				LegacyUserId = m.Account.LegacyUserId,
+				FrozenAt = m.MetadataSnapshot == null ? (long?)null : m.MetadataSnapshot.CapturedAtChangeSequence,
+			})
 			.ToListAsync(ct);
 
 		foreach (var chat in chats)
@@ -180,12 +190,20 @@ public sealed class ChatMembershipService(
 
 			// An active stint sees the current composition; a frozen one sees the composition as of its own
 			// removal - "Последващи съобщения, статуси, имена и промени в състава остават извън достъпа му"
-			// (MESSAGE_SYNC_ANALYSIS.md). Derived from the stint rows themselves, so no snapshot table is
-			// needed for this answer; stage 08 adds the durable frozen metadata snapshots.
+			// (MESSAGE_SYNC_ANALYSIS.md) - which is what its freeze recorded. A stint frozen before freezes
+			// recorded it is derived from the stint rows by time.
 			int[] members;
 			if (!archived)
 			{
 				members = [.. chatStints.Where(m => m.State == SyncMembershipState.Active).Select(m => m.LegacyUserId).Distinct()];
+			}
+			else if (own.Where(m => m.FrozenAt is not null).MaxBy(m => m.FrozenAt) is { } last)
+			{
+				members = [.. await db.SyncMembershipMetadataSnapshotMembers.AsNoTracking()
+					.Where(m => m.MembershipId == last.Id && m.ParticipantStateAtSnapshot == SyncMembershipState.Active)
+					.Select(m => m.ParticipantAccount.LegacyUserId)
+					.Distinct()
+					.ToListAsync(ct)];
 			}
 			else
 			{
@@ -351,6 +369,7 @@ public sealed class ChatMembershipService(
 			await ResolveSharedHistoryAsync(context, selection, ct);
 
 		List<RecipientStatusMark> seenMarks = [];
+		long? startedAt = null;
 		foreach (int target in targets)
 		{
 			SyncAccountEntity account = await accounts.GetOrCreateActiveAccountAsync(db, target, context.Now, ct);
@@ -384,6 +403,7 @@ public sealed class ChatMembershipService(
 				new SyncMembershipHistoryGrantEntity(stint.Id, await NextMessageSequenceAsync(context.Chat.Id, ct), null));
 
 			long changeSequence = await AppendMembershipChangeAsync(context.Chat.Id, stint.Id, SyncMembershipEventKind.Added, context.Now, ct);
+			stint.StartedAtChangeSequence = startedAt ??= changeSequence;
 
 			foreach (SharedWindow window in sharedWindows)
 			{
@@ -672,8 +692,8 @@ public sealed class ChatMembershipService(
 			stint.Id, context.Chat.Name, context.Chat.Kind, changeSequence, context.Now));
 
 		// The composition this archive shows: everyone still active at the exit, plus the departing member
-		// itself, recorded as no longer taking part. Exactly the set DescribeAsync derives for a frozen
-		// stint today, now durable instead of re-derived from rows that keep changing.
+		// itself, recorded as no longer taking part. DescribeAsync answers from it, because the
+		// stint rows keep changing.
 		List<SyncMembershipEntity> remaining = await db.SyncMemberships
 			.Where(m => m.ChatId == context.Chat.Id
 				&& m.Id != stint.Id
@@ -1044,6 +1064,7 @@ public sealed class ChatMembershipService(
 		// them, so the chat and its counter are flushed before any sequence is allocated below.
 		await db.SaveChangesAsync(ct);
 
+		long? startedAt = null;
 		foreach (int legacyUserId in members)
 		{
 			SyncAccountEntity account = await accounts.GetOrCreateActiveAccountAsync(db, legacyUserId, now, ct);
@@ -1064,7 +1085,8 @@ public sealed class ChatMembershipService(
 			db.SyncMembershipHistoryGrants.Add(
 				new SyncMembershipHistoryGrantEntity(stint.Id, SyncSequenceConventions.FirstSequence, null));
 
-			await AppendMembershipChangeAsync(chatId, stint.Id, SyncMembershipEventKind.Added, now, ct);
+			long changeSequence = await AppendMembershipChangeAsync(chatId, stint.Id, SyncMembershipEventKind.Added, now, ct);
+			stint.StartedAtChangeSequence = startedAt ??= changeSequence;
 			await AppendCatalogAsync(account.Id, chatId, stint.Id, now, ct);
 		}
 

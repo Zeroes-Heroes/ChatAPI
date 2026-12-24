@@ -13,7 +13,11 @@ services:
     build:
       context: .
       dockerfile: ./Turbo/Dockerfile
+    environment:
+      - MasterSecret__DirectoryPath=/run/secrets/master
     volumes:
+      # docs/replicas-rollout.md "The master secret folder".
+      - ${MASTER_SECRET_HOST_DIRECTORY:?set it in .env to the folder that holds the master secret files}:/run/secrets/master:ro
       - ./chatappclient-93ff4-firebase-adminsdk-k2t2q-0f5d59c785.json:/app/chatappclient-93ff4-firebase-adminsdk-k2t2q-0f5d59c785.json
       - ./AuthKey_ZCC96MJZKQ.p8:/app/AuthKey_ZCC96MJZKQ.p8
     deploy:

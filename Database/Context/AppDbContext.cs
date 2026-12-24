@@ -36,6 +36,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 	public DbSet<SyncMembershipMessageStatusSnapshotEntity> SyncMembershipMessageStatusSnapshots { get; set; }
 	public DbSet<SyncMessageEntity> SyncMessages { get; set; }
 	public DbSet<SyncMessageKeyEntity> SyncMessageKeys { get; set; }
+	public DbSet<SyncMasterKeyCheckEntity> SyncMasterKeyChecks { get; set; }
 	public DbSet<SyncOperationResultEntity> SyncOperationResults { get; set; }
 	public DbSet<SyncOutboxEntity> SyncOutbox { get; set; }
 	public DbSet<SyncMessageRecipientStateEntity> SyncMessageRecipientStates { get; set; }
@@ -125,6 +126,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 		modelBuilder.ApplyConfiguration(new SyncMembershipMessageStatusSnapshotConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncMessageConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncMessageKeyConfiguration());
+		modelBuilder.ApplyConfiguration(new SyncMasterKeyCheckConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncOperationResultConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncOutboxConfiguration());
 		modelBuilder.ApplyConfiguration(new SyncMessageRecipientStateConfiguration());

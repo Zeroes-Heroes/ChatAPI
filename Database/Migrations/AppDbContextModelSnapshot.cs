@@ -1138,6 +1138,32 @@ namespace Database.Migrations
                     b.ToTable("SyncLocalInstances", (string)null);
                 });
 
+            modelBuilder.Entity("Database.Entities.Sync.SyncMasterKeyCheckEntity", b =>
+                {
+                    b.Property<string>("Version")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<byte[]>("Ciphertext")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("Nonce")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("Tag")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("Version");
+
+                    b.ToTable("SyncMasterKeyChecks", (string)null);
+                });
+
             modelBuilder.Entity("Database.Entities.Sync.SyncMembershipEntity", b =>
                 {
                     b.Property<string>("Id")
@@ -1177,6 +1203,9 @@ namespace Database.Migrations
                     b.Property<long>("RightsVersion")
                         .HasColumnType("bigint");
 
+                    b.Property<long?>("StartedAtChangeSequence")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("State")
                         .HasColumnType("integer");
 
@@ -1200,7 +1229,10 @@ namespace Database.Migrations
                         .IsUnique()
                         .HasFilter("\"State\" = 0");
 
-                    b.ToTable("SyncMemberships", (string)null);
+                    b.ToTable("SyncMemberships", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SyncMemberships_StartedAtChangeSequence_Positive", "\"StartedAtChangeSequence\" > 0");
+                        });
                 });
 
             modelBuilder.Entity("Database.Entities.Sync.SyncMembershipHistoryGrantEntity", b =>

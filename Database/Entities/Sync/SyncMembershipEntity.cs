@@ -61,6 +61,15 @@ public class SyncMembershipEntity
 	/// </summary>
 	public DateTime? LegacyHistoryFromUtc { get; set; }
 
+	/// <summary>
+	/// The chat change position at which the change that added this member began. Everyone added by one change
+	/// shares it, so members added together are inside each other's period. The end of the period is
+	/// <see cref="SyncMembershipMetadataSnapshotEntity.CapturedAtChangeSequence"/>. Null for a stint whose
+	/// addition had already left the change journal when positions were first recorded; its period is then
+	/// told by time.
+	/// </summary>
+	public long? StartedAtChangeSequence { get; set; }
+
 	public virtual SyncChatEntity Chat { get; set; } = null!;
 	public virtual SyncAccountEntity Account { get; set; } = null!;
 	public virtual SyncAccountEntity? EndedByAccount { get; set; }

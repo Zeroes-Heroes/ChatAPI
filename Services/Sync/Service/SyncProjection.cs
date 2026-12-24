@@ -42,10 +42,24 @@ public sealed class SyncProjection(
 	IAuthorKeyRegistry authorKeys,
 	IMessageKeyProvisioningService messageKeys,
 	IProtectedMessageKeyStore keyStore,
+	IMasterSecretCheck masterSecretCheck,
 	IChatAccessAuthority authority,
 	IMessageAuthorshipAuthority authorship,
 	ILogger<SyncProjection> logger)
 {
+	/// <summary>
+	/// The part of a chat's life one stint took part in. Its bounds are positions in the chat's change stream,
+	/// the order the chat lock gave the changes; the clocks of the replicas that stamped them can disagree.
+	/// A bound that was never recorded is compared by time; an event without a position is older than every
+	/// recorded one.
+	/// </summary>
+	private sealed record StintPeriod(long? From, long? Through, DateTime FromUtc, DateTime? ThroughUtc)
+	{
+		public bool Contains(long? position, DateTime at) =>
+			(From is long from ? position >= from : at >= FromUtc)
+			&& (ThroughUtc is null || (Through is long through ? (position ?? 0) <= through : at <= ThroughUtc));
+	}
+
 	/// <summary>One message and the status changes a page reports with it.</summary>
 	public sealed record MessageGroup(long MessageSequence, IReadOnlyList<SyncChange> Changes);
 
@@ -186,6 +200,16 @@ public sealed class SyncProjection(
 		}
 		catch (Exception ex) when (ex is KeyContextMismatchException or KeyProtectionIntegrityException)
 		{
+			if (ex is KeyProtectionIntegrityException && !await masterSecretCheck.IsRightSecretAsync(db, keyRow.KeyVersion, ct))
+			{
+				// Every record of this version fails the same way until the secret is corrected, so none of
+				// them may be left out of a page that the device takes as complete.
+				logger.LogError(
+					"Message {MessageId} is waiting: master secret version {Version} is mounted with the wrong bytes.",
+					message.Id, keyRow.KeyVersion);
+				throw new MasterSecretUnavailableException($"Master secret version '{keyRow.KeyVersion}' is mounted with the wrong bytes.", ex);
+			}
+
 			// The stored record itself is damaged and stays so: it is reported and left out, and the rest of
 			// the permitted set still arrives.
 			logger.LogWarning(ex, "Sync page skipped message {MessageId}: its protected key record is damaged.", message.Id);
@@ -795,12 +819,29 @@ public sealed class SyncProjection(
 	/// <summary>
 	/// One durable membership event, with the actor resolved per RECIPIENT: "ActorAccountContextId is
 	/// null whenever unauthorized, and always null for a Removed event delivered to the removed subject"
-	/// - the removed person learns that they were removed, never by whom.
+	/// - the removed person learns that they were removed, never by whom. Null for an event outside the
+	/// scope's own period (<see cref="StintPeriod"/>).
 	/// </summary>
 	public async Task<MembershipEvent?> MembershipEventAsync(
-		SyncScopeContext scope, string membershipId, SyncMembershipEventKind kind, DateTime occurredAtUtc,
+		SyncScopeContext scope, string membershipId, SyncMembershipEventKind kind, long position, DateTime occurredAtUtc,
 		string recipientAccountId, CancellationToken ct)
 	{
+		if (!string.Equals(membershipId, scope.MembershipId, StringComparison.Ordinal))
+		{
+			StintPeriod? period = await db.SyncMemberships.AsNoTracking()
+				.Where(m => m.Id == scope.MembershipId)
+				.Select(m => new StintPeriod(
+					m.StartedAtChangeSequence,
+					m.MetadataSnapshot == null ? (long?)null : m.MetadataSnapshot.CapturedAtChangeSequence,
+					m.CreatedAtUtc,
+					m.EndedAtUtc))
+				.FirstOrDefaultAsync(ct);
+			if (period is null || !period.Contains(position, occurredAtUtc))
+			{
+				return null;
+			}
+		}
+
 		var stint = await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.Id == membershipId && m.ChatId == scope.ChatId)
 			.Select(m => new { m.AccountId, m.AddedByAccountId, m.EndedByAccountId })
@@ -847,7 +888,7 @@ public sealed class SyncProjection(
 	///
 	/// A caller sees its own stint's events - including its own removal, which is exactly the event the
 	/// contract insists is kept for the subject - and the events of other participants that happened
-	/// while the caller itself was taking part.
+	/// inside its own period (<see cref="StintPeriod"/>).
 	/// </summary>
 	public async Task<IReadOnlyList<(string MembershipId, MembershipEvent Event)>> RecoverableMembershipEventsAsync(
 		SyncScopeContext scope, string recipientAccountId, CancellationToken ct)
@@ -863,6 +904,8 @@ public sealed class SyncProjection(
 				m.EndReason,
 				m.AddedByAccountId,
 				m.EndedByAccountId,
+				StartedAt = m.StartedAtChangeSequence,
+				EndedAt = m.MetadataSnapshot == null ? (long?)null : m.MetadataSnapshot.CapturedAtChangeSequence,
 			})
 			.ToListAsync(ct);
 
@@ -872,26 +915,26 @@ public sealed class SyncProjection(
 			return [];
 		}
 
-		bool Visible(string membershipId, DateTime at) =>
-			string.Equals(membershipId, scope.MembershipId, StringComparison.Ordinal)
-			|| (at >= own.CreatedAtUtc && (own.EndedAtUtc is null || at <= own.EndedAtUtc));
+		StintPeriod period = new(own.StartedAt, own.EndedAt, own.CreatedAtUtc, own.EndedAtUtc);
+		bool Visible(string membershipId, long? position, DateTime at) =>
+			string.Equals(membershipId, scope.MembershipId, StringComparison.Ordinal) || period.Contains(position, at);
 
-		List<(string MembershipId, DateTime At, MembershipEvent Event)> events = [];
+		List<(string MembershipId, long? Position, DateTime At, MembershipEvent Event)> events = [];
 		foreach (var stint in stints)
 		{
-			if (Visible(stint.Id, stint.CreatedAtUtc))
+			if (Visible(stint.Id, stint.StartedAt, stint.CreatedAtUtc))
 			{
-				events.Add((stint.Id, stint.CreatedAtUtc, new MembershipEvent(
+				events.Add((stint.Id, stint.StartedAt, stint.CreatedAtUtc, new MembershipEvent(
 					scope.Scope, MembershipEventKind.Added, stint.AccountId, stint.AddedByAccountId, RfcTimestamp.Format(stint.CreatedAtUtc))));
 			}
 
-			if (stint.EndedAtUtc is not DateTime endedAt || !Visible(stint.Id, endedAt))
+			if (stint.EndedAtUtc is not DateTime endedAt || !Visible(stint.Id, stint.EndedAt, endedAt))
 			{
 				continue;
 			}
 
 			bool removed = stint.EndReason == SyncMembershipEndReason.Removed;
-			events.Add((stint.Id, endedAt, new MembershipEvent(
+			events.Add((stint.Id, stint.EndedAt, endedAt, new MembershipEvent(
 				scope.Scope,
 				removed ? MembershipEventKind.Removed : MembershipEventKind.Left,
 				stint.AccountId,
@@ -904,7 +947,8 @@ public sealed class SyncProjection(
 				RfcTimestamp.Format(endedAt))));
 		}
 
-		return [.. events.OrderBy(e => e.At).ThenBy(e => e.MembershipId, StringComparer.Ordinal).Select(e => (e.MembershipId, e.Event))];
+		// Without a position an event is older than every recorded one.
+		return [.. events.OrderBy(e => e.Position ?? 0).ThenBy(e => e.At).ThenBy(e => e.MembershipId, StringComparer.Ordinal).Select(e => (e.MembershipId, e.Event))];
 	}
 
 	/// <summary>

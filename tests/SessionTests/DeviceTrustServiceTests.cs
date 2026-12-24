@@ -177,6 +177,34 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task TryTrustPendingDevice_ForARevokedDeviceApprovedByAnother_TrustsItAgain()
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var approver = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-approver");
+		var revoked = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-revoked", isFirstDevice: false);
+		long trustVersion = revoked.TrustVersion;
+		var approverInstance = await TestData.CreateLocalInstanceAsync(db, approver);
+		var approverSession = await TestData.CreateSessionAsync(db, account, approver, approverInstance, TestData.NewId("raw"));
+		await _service.RevokeDeviceAsync(db, account.Id, approver.Id, approver.TrustVersion, revoked.Id, DateTime.UtcNow, approverSession.Id);
+
+		await using AppDbContext approveDb = fixture.CreateContext();
+		await _service.TryTrustPendingDeviceAsync(
+			approveDb, account.Id, revoked.Id, new ApprovalAssertion(approver.Id, approverSession.Id, SignatureVerified: true), recoveryProofVerified: false, DateTime.UtcNow);
+		await approveDb.SaveChangesAsync();
+
+		await using AppDbContext verifyDb = fixture.CreateContext();
+		var reloaded = await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == revoked.Id);
+		Assert.Equal(DeviceTrustState.Trusted, reloaded.TrustState);
+		Assert.Null(reloaded.RevokedAtUtc);
+		Assert.Equal(approver.Id, reloaded.ApprovedByDeviceRegistrationId);
+		// The tokens from before the revocation stay invalid.
+		Assert.Equal(trustVersion + 1, reloaded.TrustVersion);
+		Assert.True((await verifyDb.SyncAccounts.SingleAsync(a => a.Id == account.Id)).RevocationBarrierActive);
+	}
+
+	[Fact]
 	public async Task RevokeDevice_EndsSessionsBumpsTrustVersionAndSetsStickyBarrier()
 	{
 		await using AppDbContext db = fixture.CreateContext();

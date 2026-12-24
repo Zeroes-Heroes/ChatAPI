@@ -746,7 +746,7 @@ public sealed class SyncPageService(
 				}
 
 				MembershipEvent? change = await projection.MembershipEventAsync(
-					scope, row.ReferenceId, kind, row.OccurredAtUtc, context.Caller!.AccountContextId, ct);
+					scope, row.ReferenceId, kind, row.ChangeSequence, row.OccurredAtUtc, context.Caller!.AccountContextId, ct);
 
 				return change is null ? null : SyncChangeFactory.MembershipEventChange(scope, row.ReferenceId, change, row.ChangeSequence);
 			}

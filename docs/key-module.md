@@ -62,6 +62,17 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   every subsequent Protect/Unprotect call, server-wide, until restart. `AesGcmMessageKeyProtector` zeroes
   its own copy in a `finally` once the AES-GCM call is done, never the shared cache and never a value
   it returns to its own caller.
+- **`IMasterSecretCheck`** / `MasterSecretCheck` - notices a master secret mounted with the wrong bytes,
+  which otherwise looks like damaged records. `SyncMasterKeyChecks` holds one known text per version,
+  protected with that version's secret; the first replica that starts with a new version stores it.
+  * At start `MasterSecretCheckHostedService` verifies the current version. A secret that does not open the
+    known text, or - before that record exists - none of the existing records tried, stops the replica with
+    `MasterSecretMismatchException`, which names the version only. While PostgreSQL does not answer, the
+    replica runs and `VerifiedMasterSecretProvider` keeps the current secret closed until it does.
+  * When a record fails authentication, `IsRightSecretAsync` tells a damaged record from a wrong secret. A
+    wrong one is read from its file again on the next use, so a corrected file needs no restart. A version
+    without a known text (its secret was replaced before the check existed) is judged by its records: wrong
+    when at least two are tried and none opens.
 - **`IMessageKeyProtector`** / `AesGcmMessageKeyProtector` - AES-256-GCM wrap/unwrap using
   `System.Security.Cryptography.AesGcm`, fresh random 12-byte nonce per protect call, associated data
   built by `KeyProtectionAad` as a versioned compact JSON string array (same style as the wire
