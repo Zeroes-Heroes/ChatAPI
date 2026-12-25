@@ -163,4 +163,66 @@ public class DeviceLogoutTests(DatabaseFixture fixture)
 		Assert.NotNull(session.EndedAtUtc);
 		Assert.Null(session.CurrentRefreshTokenHash);
 	}
+
+	[Fact]
+	public async Task LogOut_ThatWaitedWhileTheSameDeviceSignedInAgain_EndsTheNewSessionToo()
+	{
+		using TestMasterSecretDirectory dir = new();
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		DeviceEnrollmentCoordinator enrollment = DeviceEnrollmentCoordinatorTests.MakeCoordinator(dir, clock);
+		await using AppDbContext db = fixture.CreateContext();
+		SyncAccountEntity account = await TestData.CreateAccountAsync(db);
+		var (spki, key) = TestData.NewDeviceKey();
+		string deviceId = TestData.NewId("dev");
+		string localInstanceId = TestData.NewId("inst");
+		DeviceChallenge first = await enrollment.RequestEnrollmentChallengeAsync(db, account.LegacyUserId, deviceId, "key-1", spki, localInstanceId);
+		SessionTokens tokens = await enrollment.RegisterDeviceAsync(
+			db, account.LegacyUserId, localInstanceId, DeviceEnrollmentCoordinatorTests.SignProof(first, key), approval: null);
+		DeviceChallenge again = await enrollment.RequestEnrollmentChallengeAsync(db, account.LegacyUserId, deviceId, "key-1", spki, localInstanceId);
+		DateTime logoutStarted = clock.GetUtcNow().UtcDateTime;
+		clock.Advance(TimeSpan.FromSeconds(1));
+
+		await using AppDbContext signInDb = fixture.CreateContext();
+		await using AppDbContext logoutDb = fixture.CreateContext();
+		Task<SessionTokens> signIn;
+		Task<IReadOnlyList<string>> logout;
+		await using (AppDbContext holder = fixture.CreateContext())
+		await using (var held = await holder.Database.BeginTransactionAsync())
+		{
+			await holder.Database.ExecuteSqlInterpolatedAsync($"""SELECT 1 FROM "SyncAccounts" WHERE "Id" = {account.Id} FOR UPDATE""");
+			signIn = enrollment.RegisterDeviceAsync(
+				signInDb, account.LegacyUserId, localInstanceId, DeviceEnrollmentCoordinatorTests.SignProof(again, key), approval: null);
+			await WaitForBlockedAsync(1);
+			logout = _service.LogOutDeviceAsync(logoutDb, account.Id, deviceId, tokens.Session.SessionId, logoutStarted);
+			await WaitForBlockedAsync(2);
+			await held.CommitAsync();
+		}
+
+		string newSessionId = (await signIn).Session.SessionId;
+		Assert.Equal(new[] { tokens.Session.SessionId, newSessionId }.Order(StringComparer.Ordinal), (await logout).Order(StringComparer.Ordinal));
+
+		await using AppDbContext verify = fixture.CreateContext();
+		Assert.False(await verify.SyncDeviceSessions.AnyAsync(s => s.DeviceRegistrationId == deviceId && s.EndedAtUtc == null));
+	}
+
+	private async Task WaitForBlockedAsync(int expected)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		for (int attempt = 0; attempt < 200; attempt++)
+		{
+			int blocked = await db.Database.SqlQuery<int>(
+				$"""
+				SELECT count(*)::int AS "Value" FROM pg_stat_activity
+				WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
+				""").SingleAsync();
+			if (blocked >= expected)
+			{
+				return;
+			}
+
+			await Task.Delay(TimeSpan.FromMilliseconds(50));
+		}
+
+		Assert.Fail($"{expected} operation(s) never waited for the held account row.");
+	}
 }

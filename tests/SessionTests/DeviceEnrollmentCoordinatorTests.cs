@@ -16,7 +16,7 @@ namespace SessionTests;
 public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 {
 	private static byte[] DecodeBase64Url(string value) => Base64Url.TryDecode(value, out byte[] bytes) ? bytes : throw new FormatException("Invalid base64url test data");
-	private static DeviceEnrollmentCoordinator MakeCoordinator(TestMasterSecretDirectory dir, FakeTimeProvider clock)
+	internal static DeviceEnrollmentCoordinator MakeCoordinator(TestMasterSecretDirectory dir, FakeTimeProvider clock)
 	{
 		dir.WriteVersion("v1");
 		SessionTokenIssuer issuer = new(Options.Create(new AppSettings { TokenIssuer = "test-issuer", TokenAudience = "test-audience", TokenSigningKey = new string('k', 64) }));
@@ -30,7 +30,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 			issuer);
 	}
 
-	private static WireContracts.DeviceProof SignProof(WireContracts.DeviceChallenge challenge, ECDsa key)
+	internal static WireContracts.DeviceProof SignProof(WireContracts.DeviceChallenge challenge, ECDsa key)
 	{
 		Services.Sessions.Models.DeviceProofBinding binding = new(
 			challenge.ChallengeId, challenge.Purpose.ToString(), challenge.AccountContextId, challenge.DeviceRegistrationId,

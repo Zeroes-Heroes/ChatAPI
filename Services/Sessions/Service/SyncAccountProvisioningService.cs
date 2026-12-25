@@ -131,9 +131,10 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 		}
 
 		// Conditional on still being active: if a concurrent call already ended it, this one must not
-		// end a second context or create a duplicate successor.
+		// end a second context or create a duplicate successor. The context can be newer than `now`, when
+		// another fresh start created it after this one began; the schema refuses an end before its creation.
 		int ended = await db.Database.ExecuteSqlInterpolatedAsync(
-			$"""UPDATE "SyncAccounts" SET "EndedAtUtc" = {now} WHERE "Id" = {currentId} AND "EndedAtUtc" IS NULL""", ct);
+			$"""UPDATE "SyncAccounts" SET "EndedAtUtc" = GREATEST({now}, "CreatedAtUtc") WHERE "Id" = {currentId} AND "EndedAtUtc" IS NULL""", ct);
 		if (ended != 1)
 		{
 			throw new SessionNotTrustedException("The account context was concurrently superseded.");

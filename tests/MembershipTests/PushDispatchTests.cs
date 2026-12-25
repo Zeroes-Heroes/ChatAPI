@@ -1,9 +1,11 @@
+using System.Data.Common;
 using Database.Context;
 using Database.Entities;
 using Database.Entities.Sync;
 using Database.Enums;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Services.DeviceNotificationConfig.Models;
 using Services.Messaging.Models;
 using Services.Presence.Models;
@@ -571,6 +573,47 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		await using AppDbContext read = context.CreateContext();
 		Assert.NotNull((await read.SyncPushRegistrations.AsNoTracking().SingleAsync(r => r.DeviceRegistrationId == group.Second.Device.Id)).EndedAtUtc);
 		Assert.Equal(SyncPushOutcome.NoEnabledDevice, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+	}
+
+	[Fact]
+	public async Task AnUnregisteredTokenBoundWhileItsTaskWasBeingDispatched_EndsItsBinding()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		PushTaskClaim claim = (await ClaimOwnAsync(context, task.Id))!;
+
+		BeforeReadingBindingsInterceptor bind = new(async () =>
+		{
+			context.Clock.Advance(TimeSpan.FromSeconds(1));
+			await using AppDbContext bindDb = context.CreateContext();
+			_sender.Results[await RegisterAsync(context, bindDb, group.Second)] = PushSendResult.Unregistered;
+		});
+		await using AppDbContext dispatchDb = fixture.CreateContext(bind);
+		Assert.Equal(PushDispatchOutcome.Completed, await context.PushDispatch(dispatchDb, _presence, _sender).DispatchAsync(claim));
+
+		await using AppDbContext read = context.CreateContext();
+		Assert.NotNull((await read.SyncPushRegistrations.AsNoTracking().SingleAsync(r => r.DeviceRegistrationId == group.Second.Device.Id)).EndedAtUtc);
+	}
+
+	/// <summary>Runs <paramref name="action"/> once, right before the dispatcher reads the push bindings.</summary>
+	private sealed class BeforeReadingBindingsInterceptor(Func<Task> action) : DbCommandInterceptor
+	{
+		private bool _done;
+
+		public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+			DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+		{
+			if (!_done && command.CommandText.Contains("FROM \"SyncPushRegistrations\""))
+			{
+				_done = true;
+				await action();
+			}
+
+			return result;
+		}
 	}
 
 	[Fact]

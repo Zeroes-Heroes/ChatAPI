@@ -376,16 +376,17 @@ public sealed class DeviceTrustService : IDeviceTrustService
 			throw new SessionNotTrustedException("Acting session is no longer a live session of this device.");
 		}
 
+		// As in RevokeDeviceAsync: a sign-in or a push registration this call waited for is newer than `now`.
 		await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""
-			UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = {now}, "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL
+			UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = GREATEST({now}, "CreatedAtUtc"), "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL
 			WHERE "AccountId" = {accountId} AND "DeviceRegistrationId" = {deviceRegistrationId} AND "EndedAtUtc" IS NULL
 			""", ct);
 
 		await db.SyncPushRegistrations
 			.Where(r => r.DeviceRegistrationId == deviceRegistrationId && r.EndedAtUtc == null)
 			.ExecuteUpdateAsync(u => u
-				.SetProperty(r => r.EndedAtUtc, now)
+				.SetProperty(r => r.EndedAtUtc, r => (DateTime?)(r.CreatedAtUtc > now ? r.CreatedAtUtc : now))
 				.SetProperty(r => r.UpdatedAtUtc, now), ct);
 
 		await tx.CommitAsync(ct);

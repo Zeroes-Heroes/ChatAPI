@@ -327,9 +327,10 @@ public sealed class PushDispatchService(
 					break;
 
 				case PushSendStatus.Unregistered:
+					// The binding can be made after the dispatch began, and the schema refuses an end before its creation.
 					await db.SyncPushRegistrations
 						.Where(r => r.DeviceRegistrationId == device.DeviceRegistrationId && r.Token == device.Token && r.EndedAtUtc == null)
-						.ExecuteUpdateAsync(u => u.SetProperty(r => r.EndedAtUtc, now), ct);
+						.ExecuteUpdateAsync(u => u.SetProperty(r => r.EndedAtUtc, r => (DateTime?)(r.CreatedAtUtc > now ? r.CreatedAtUtc : now)), ct);
 					break;
 
 				default:

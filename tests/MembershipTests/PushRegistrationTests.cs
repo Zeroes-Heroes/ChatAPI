@@ -268,6 +268,7 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		TestMember member = await context.CreateMemberAsync(db);
+		MembershipTestContext logoutStarted = new(fixture, context.Clock.GetUtcNow());
 		context.Clock.Advance(TimeSpan.FromSeconds(1));
 
 		await using AppDbContext holderDb = context.CreateContext();
@@ -285,7 +286,7 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 
 			Task<Result> StartRegister() => context.PushRegistrations(registerDb)
 				.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"));
-			Task<ActionResult> StartLogout() => LogoutController(context, logoutDb, new RecordingRevocationNotifier(), member.Principal).Logout(default);
+			Task<ActionResult> StartLogout() => LogoutController(logoutStarted, logoutDb, new RecordingRevocationNotifier(), member.Principal).Logout(default);
 
 			if (registrationFirst)
 			{
@@ -321,6 +322,39 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 			Assert.Equal(HttpStatusCode.Unauthorized, (HttpStatusCode)registered.StatusCode);
 			Assert.Null(binding);
 		}
+	}
+
+	[Fact]
+	public async Task ARegistrationThatWaitedWhileAnotherDeviceBoundTheSameToken_StillTakesTheTokenOver()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember waiting = await context.CreateMemberAsync(db);
+		TestMember holder = await context.CreateMemberAsync(db);
+		string token = NewToken();
+
+		await using AppDbContext ownerDb = context.CreateContext();
+		await using AppDbContext waitingDb = context.CreateContext();
+		int waitingPid = await BackendPidAsync(waitingDb);
+		Task<Result> register;
+		await using (IDbContextTransaction owner = await ownerDb.Database.BeginTransactionAsync())
+		{
+			await ownerDb.Database.ExecuteSqlInterpolatedAsync(
+				$"""SELECT 1 FROM "SyncAccounts" WHERE "Id" = {waiting.Account.Id} FOR UPDATE""");
+			register = context.PushRegistrations(waitingDb)
+				.SubscribeDeviceForNotification(waiting.Principal, new DeviceNotificationDTO(token, "ios"));
+			await WaitUntilWaitingOnALockAsync(db, waitingPid);
+
+			context.Clock.Advance(TimeSpan.FromSeconds(1));
+			await using AppDbContext holderDb = context.CreateContext();
+			Assert.True((await context.PushRegistrations(holderDb)
+				.SubscribeDeviceForNotification(holder.Principal, new DeviceNotificationDTO(token, "ios"))).IsSuccess);
+			await owner.CommitAsync();
+		}
+
+		Assert.True((await register).IsSuccess);
+		Assert.NotNull((await BindingAsync(context, holder)).EndedAtUtc);
+		Assert.Null((await BindingAsync(context, waiting)).EndedAtUtc);
 	}
 
 	private static DeviceSessionController LogoutController(

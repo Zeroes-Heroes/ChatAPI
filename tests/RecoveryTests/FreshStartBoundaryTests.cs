@@ -240,6 +240,24 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		Assert.Equal(first.Id, (await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == successorDevice.Id)).AccountId);
 	}
 
+	[Fact]
+	public async Task AFreshStartThatBeganBeforeAnotherOneCreatedTheCurrentContext_StillEndsThatContext()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		SyncAccountEntity old = await TestData.CreateAccountAsync(db);
+		DateTime began = ctx.Clock.GetUtcNow().UtcDateTime;
+		ctx.Clock.Advance(TimeSpan.FromSeconds(1));
+		SyncAccountEntity other = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "op-other", ctx.Clock.GetUtcNow().UtcDateTime);
+
+		await using AppDbContext slowDb = fixture.CreateContext();
+		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(slowDb, old.LegacyUserId, "op-slow", began);
+
+		Assert.Equal(other.Id, fresh.PreviousAccountId);
+		await using AppDbContext verifyDb = fixture.CreateContext();
+		Assert.Equal(fresh.Id, (await verifyDb.SyncAccounts.SingleAsync(a => a.LegacyUserId == old.LegacyUserId && a.EndedAtUtc == null)).Id);
+	}
+
 	/// <summary>A genuinely new, user-requested fresh start carries a new operation id and really does start over; the superseded operation is never resurrected or disclosed.</summary>
 	[Fact]
 	public async Task ANewOperationStartsOver_AndTheSupersededOperationIsRefused()

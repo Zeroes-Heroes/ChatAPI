@@ -44,10 +44,11 @@ namespace Services.DeviceNotificationConfig.Service
 
 				// Ended in its own statement first: the active-token unique index is checked per statement, and
 				// EF would order these updates and the caller's re-pointed binding by key, not by that index.
+				// A binding made while this call waited is newer than `now`, and the schema refuses an earlier end.
 				await db.SyncPushRegistrations
 					.Where(r => r.Token == deviceData.Token && r.EndedAtUtc == null && r.DeviceRegistrationId != deviceRegistrationId)
 					.ExecuteUpdateAsync(u => u
-						.SetProperty(r => r.EndedAtUtc, now)
+						.SetProperty(r => r.EndedAtUtc, r => (DateTime?)(r.CreatedAtUtc > now ? r.CreatedAtUtc : now))
 						.SetProperty(r => r.UpdatedAtUtc, now), ct);
 
 				SyncPushRegistrationEntity? binding = await db.SyncPushRegistrations
