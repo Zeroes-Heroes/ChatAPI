@@ -9,5 +9,6 @@
   <ItemGroup>
     <Compile Include="../../Services/Sync/Contracts/*.cs" Link="Contracts/%(Filename)%(Extension)" />
     <Compile Include="../../Services/Sync/Serialization/*.cs" Link="Serialization/%(Filename)%(Extension)" />
+    <Compile Include="../../Services/Utilities/StorableStringConverter.cs" Link="Serialization/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

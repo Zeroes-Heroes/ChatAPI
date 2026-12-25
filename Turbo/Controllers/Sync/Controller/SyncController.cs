@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Services.Sync.Contracts;
 using Services.Sync.Interface;
 using Services.Sync.Models;
+using Services.Sync.Serialization;
 
 namespace Turbo.Controllers.Sync.Controller;
 
@@ -87,17 +88,7 @@ public class SyncController(ISyncPageService pages, ISyncProfileService profiles
 			return Failure(new SyncFailure(SyncErrorCode.InvalidRequest, null), HttpStatusCode.RequestEntityTooLarge);
 		}
 
-		TRequest? request;
-		try
-		{
-			request = JsonSerializer.Deserialize<TRequest>(body, SyncJson);
-		}
-		catch (JsonException)
-		{
-			request = null;
-		}
-
-		if (request is null)
+		if (!SyncRequestJson.TryRead(body, out TRequest? request))
 		{
 			return Failure(new SyncFailure(SyncErrorCode.InvalidRequest, null), HttpStatusCode.BadRequest);
 		}

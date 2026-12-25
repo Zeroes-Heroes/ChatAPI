@@ -77,6 +77,7 @@ using Services.Token.Interface;
 using Services.Token.Service;
 using Services.User.Interface;
 using Services.User.Service;
+using Services.Utilities;
 using Services.Utilities.Models;
 using StackExchange.Redis;
 using System.Security.Claims;
@@ -253,6 +254,8 @@ public static class ServiceCollectionExtension
 	public static IServiceCollection AddServices(this IServiceCollection services, IConfiguration configuration)
 	{
 		services
+			.Configure<Microsoft.AspNetCore.Mvc.JsonOptions>(options =>
+				options.JsonSerializerOptions.Converters.Add(new StorableStringConverter()))
 			.AddTransient<ITokenService, TokenService>()
 			.AddScoped<IAppleService, AppleService>()
 			.AddKeyedSingleton(AppleService.HttpClientKey, (_, _) => new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }))

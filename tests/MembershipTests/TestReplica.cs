@@ -46,10 +46,11 @@ internal static class TestReplica
 			builder.Services.Remove(worker);
 		}
 
+		builder.Services.AddDistributedMemoryCache();
 		builder.Services.AddSingleton(new Caller(caller ?? new ClaimsPrincipal()));
 		builder.Services.AddAuthentication(CallerHandler.SchemeName)
 			.AddScheme<AuthenticationSchemeOptions, CallerHandler>(CallerHandler.SchemeName, null);
-		builder.Services.AddAuthorization();
+		builder.Services.AddAuthorization(options => options.AddPolicy("Bootstrap", policy => policy.RequireAuthenticatedUser()));
 		builder.Services.AddControllers().AddApplicationPart(typeof(OperationsController).Assembly);
 		builder.Services
 			.AddScoped(_ => fixture.CreateContext())

@@ -25,6 +25,7 @@ using Services.Statuses.Interface;
 using Services.Statuses.Models;
 using Services.Sync.Contracts;
 using Services.Sync.Interface;
+using Services.Sync.Serialization;
 using Services.Utilities;
 using Services.Utilities.Statics;
 using System.Security.Claims;
@@ -365,7 +366,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("sync-register-author-key")]
 	public async Task<string?> RegisterAuthorKey(string requestJson)
 	{
-		if (!TryReadSyncRequest(requestJson, out AuthorKeyRegistrationRequest? request)
+		if (!SyncRequestJson.TryRead(requestJson, out AuthorKeyRegistrationRequest? request)
 			|| request!.Reference is null
 			|| request.ProtocolVersion != SyncProtocol.Version
 			|| !Base64Url.TryDecode(request.Spki, out byte[] spki))
@@ -418,7 +419,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
 
-		if (!TryReadSyncRequest(requestJson, out SendMessageRequest? request))
+		if (!SyncRequestJson.TryRead(requestJson, out SendMessageRequest? request))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -474,7 +475,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("sync-query-operation")]
 	public async Task<string?> SyncQueryOperation(string requestJson)
 	{
-		if (!TryReadSyncRequest(requestJson, out OperationQuery? query))
+		if (!SyncRequestJson.TryRead(requestJson, out OperationQuery? query))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -499,7 +500,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("sync-cancel-operation")]
 	public async Task<string?> SyncCancelOperation(string requestJson)
 	{
-		if (!TryReadSyncRequest(requestJson, out OperationQuery? query))
+		if (!SyncRequestJson.TryRead(requestJson, out OperationQuery? query))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -547,7 +548,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	public async Task<string?> SyncClockProbe(string requestJson)
 	{
 		if (System.Text.Encoding.UTF8.GetByteCount(requestJson ?? string.Empty) > SyncProtocol.MaxHubMessageBytes
-			|| !TryReadSyncRequest(requestJson, out ClockProbeRequest? request))
+			|| !SyncRequestJson.TryRead(requestJson, out ClockProbeRequest? request))
 		{
 			// "Enforce actual complete wire sizes at send/receive" - refused before anything is parsed.
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
@@ -597,7 +598,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
 
-		if (!TryReadSyncRequest(requestJson, out ReceiptRequest? request))
+		if (!SyncRequestJson.TryRead(requestJson, out ReceiptRequest? request))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -655,7 +656,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("sync-handshake")]
 	public async Task<string?> SyncHandshake(string requestJson)
 	{
-		if (!TryReadSyncRequest(requestJson, out SyncHandshakeRequest? request))
+		if (!SyncRequestJson.TryRead(requestJson, out SyncHandshakeRequest? request))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -697,7 +698,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("sync-boundary-page")]
 	public async Task<string?> GetSyncBoundaryPage(string requestJson)
 	{
-		if (!TryReadSyncRequest(requestJson, out SyncBoundaryPageRequest? request))
+		if (!SyncRequestJson.TryRead(requestJson, out SyncBoundaryPageRequest? request))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -725,7 +726,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
 
-		if (!TryReadSyncRequest(requestJson, out SyncPositionBatch? batch))
+		if (!SyncRequestJson.TryRead(requestJson, out SyncPositionBatch? batch))
 		{
 			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
 		}
@@ -752,6 +753,12 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	[HubMethodName("sync-readiness")]
 	public async Task<string?> SyncReadinessState(string syncSessionId)
 	{
+		// The one v1 request that is a bare text, so no JSON reader refused it.
+		if (syncSessionId?.Contains('\0') == true)
+		{
+			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
+		}
+
 		ClaimsPrincipal? user = Context.User;
 		if (user is null)
 		{
@@ -787,20 +794,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 	/// <summary>The v1 JSON options, built once: the contract's own encoding, never the legacy resolver's.</summary>
 	private static readonly System.Text.Json.JsonSerializerOptions SyncJson = SyncProtocol.CreateJsonOptions();
-
-	private static bool TryReadSyncRequest<T>(string? json, out T? request) where T : class
-	{
-		try
-		{
-			request = json is null ? null : System.Text.Json.JsonSerializer.Deserialize<T>(json, SyncJson);
-			return request is not null;
-		}
-		catch (System.Text.Json.JsonException)
-		{
-			request = null;
-			return false;
-		}
-	}
 
 	private static string WriteSync<T>(T value) => System.Text.Json.JsonSerializer.Serialize(value, SyncJson);
 
