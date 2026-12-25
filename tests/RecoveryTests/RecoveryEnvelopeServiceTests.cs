@@ -189,6 +189,21 @@ public class RecoveryEnvelopeServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task AVersionStoredByAReplicaWhoseClockIsAhead_CanStillBeConfirmed()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		var (account, _, _, caller) = await SeedTrustedCallerAsync(db, ctx);
+		IRecoveryEnvelopeService service = ctx.Envelopes(db);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		await service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, "1").Request, now.AddSeconds(1));
+
+		RecoveryEnvelopeView view = await service.ConfirmAsync(db, caller, "1", now);
+
+		Assert.Equal("1", view.ConfirmedVersion);
+	}
+
+	[Fact]
 	public async Task ConfirmingASecondVersion_IsRefusedAndLeavesTheFirstConfirmed()
 	{
 		using RecoveryTestContext ctx = new();

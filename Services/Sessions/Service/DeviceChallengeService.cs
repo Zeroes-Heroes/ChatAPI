@@ -100,10 +100,11 @@ public sealed class DeviceChallengeService(TimeProvider timeProvider) : IDeviceC
 
 		// Single atomic conditional UPDATE: two concurrent consumption attempts for the same
 		// challenge can never both affect a row. Participates in the caller's ambient transaction
-		// (Database.CurrentTransaction), if any.
+		// (Database.CurrentTransaction), if any. The replica that issued it can have a clock ahead of this
+		// one, and the schema refuses an end before the creation.
 		int affected = await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""
-			UPDATE "SyncDeviceChallenges" SET "ConsumedAtUtc" = {now}
+			UPDATE "SyncDeviceChallenges" SET "ConsumedAtUtc" = GREATEST({now}, "CreatedAtUtc")
 			WHERE "Id" = {challengeId} AND "ConsumedAtUtc" IS NULL AND "ExpiresAtUtc" > {now}
 			""", ct);
 

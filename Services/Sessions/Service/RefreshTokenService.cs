@@ -110,9 +110,10 @@ public sealed class RefreshTokenService(
 				// rotation reuse detection): the presented secret was valid at some point in this
 				// session's own history but is not the current one - someone (attacker or a genuine
 				// duplicate-device race) is replaying a superseded secret. Revoke the whole session,
-				// never guess at "which request is legitimate" by id alone.
+				// never guess at "which request is legitimate" by id alone. The replica that created the
+				// session can have a clock ahead of this one; a refused end would leave the session open.
 				await db.Database.ExecuteSqlInterpolatedAsync(
-					$"""UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = {now}, "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL WHERE "Id" = {sessionId}""", ct);
+					$"""UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = GREATEST({now}, "CreatedAtUtc"), "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL WHERE "Id" = {sessionId}""", ct);
 				await tx.CommitAsync(ct);
 				await revocationNotifier.NotifySessionRevokedAsync(sessionId, WireContracts.SessionControlReason.Revoked, ct);
 				return new WireContracts.RefreshSessionResult(WireContracts.RefreshOutcome.ReplayDetected, null, null);

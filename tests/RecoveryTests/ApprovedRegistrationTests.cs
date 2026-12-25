@@ -303,6 +303,25 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		}
 	}
 
+	[Fact]
+	public async Task ARegistrationThatBeganBeforeTheApprovalWasRecorded_StillClaimsIt()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario scenario = await SeedApprovedRequestAsync(db, ctx, approve: false);
+		DateTime afterTheRegistrationBegan = ctx.Clock.GetUtcNow().UtcDateTime.AddSeconds(1);
+
+		(Task approve, Task register) = await QueueOnTheAccountAsync(
+			scenario,
+			() => ApproveAsync(ctx, scenario, scenario.Challenge, afterTheRegistrationBegan),
+			() => RegisterAsync(ctx, scenario, scenario.Challenge));
+
+		await approve;
+		await register;
+		Assert.Equal(DeviceTrustState.Trusted, await TrustStateAsync(scenario));
+		Assert.NotNull((await db.SyncDeviceApprovalGrants.AsNoTracking().SingleAsync(g => g.ChallengeId == scenario.Challenge.ChallengeId)).ConsumedAtUtc);
+	}
+
 	private async Task<WireContracts.DeviceChallenge> ApproveNewRequestAsync(RecoveryTestContext ctx, Scenario scenario)
 	{
 		ctx.Clock.Advance(TimeSpan.FromSeconds(1));
@@ -314,7 +333,7 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		return challenge;
 	}
 
-	private async Task ApproveAsync(RecoveryTestContext ctx, Scenario scenario, WireContracts.DeviceChallenge challenge)
+	private async Task ApproveAsync(RecoveryTestContext ctx, Scenario scenario, WireContracts.DeviceChallenge challenge, DateTime? at = null)
 	{
 		await using AppDbContext db = fixture.CreateContext();
 		await ctx.Approvals.ApproveAsync(
@@ -323,7 +342,7 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 				challenge.ChallengeId,
 				RecoveryTestContext.Sign("chat-device-approval-v1", challenge, scenario.ApproverKey).Signature,
 				DeviceApprovalServiceTests.SomeHandoff()),
-			ctx.Clock.GetUtcNow().UtcDateTime);
+			at ?? ctx.Clock.GetUtcNow().UtcDateTime);
 	}
 
 	private async Task RegisterAsync(RecoveryTestContext ctx, Scenario scenario, WireContracts.DeviceChallenge challenge)

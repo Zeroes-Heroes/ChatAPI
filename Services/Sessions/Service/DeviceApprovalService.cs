@@ -180,9 +180,10 @@ public sealed class DeviceApprovalService(IDeviceProofVerifier proofVerifier) : 
 		AppDbContext db, string accountId, string deviceRegistrationId, string challengeId, DateTime now, CancellationToken ct = default)
 	{
 		// Scoped to the acknowledging device, and idempotent: a repeated ack simply affects no row.
+		// The replica that recorded it can have a clock ahead of this one, and the schema refuses an earlier end.
 		await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""
-			UPDATE "SyncAuthorKeyHandoffs" SET "DeliveredAtUtc" = {now}
+			UPDATE "SyncAuthorKeyHandoffs" SET "DeliveredAtUtc" = GREATEST({now}, "CreatedAtUtc")
 			WHERE "ChallengeId" = {challengeId} AND "AccountId" = {accountId}
 			  AND "PendingDeviceRegistrationId" = {deviceRegistrationId} AND "DeliveredAtUtc" IS NULL
 			""", ct);

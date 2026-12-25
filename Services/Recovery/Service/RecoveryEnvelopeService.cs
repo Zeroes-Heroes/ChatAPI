@@ -187,10 +187,11 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 		}
 
 		// Idempotent; no row is ever removed, because any stored version may be the one the user's
-		// password manager actually holds.
+		// password manager actually holds. The replica that stored it can have a clock ahead of this one,
+		// and the schema refuses a confirmation before the creation.
 		await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""
-			UPDATE "SyncRecoveryEnvelopes" SET "ConfirmedAtUtc" = {now}
+			UPDATE "SyncRecoveryEnvelopes" SET "ConfirmedAtUtc" = GREATEST({now}, "CreatedAtUtc")
 			WHERE "AccountId" = {accountId} AND "RecoveryVersion" = {confirmedVersion} AND "ConfirmedAtUtc" IS NULL
 			""", ct);
 

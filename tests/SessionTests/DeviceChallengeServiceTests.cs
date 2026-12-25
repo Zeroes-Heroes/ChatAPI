@@ -53,6 +53,22 @@ public class DeviceChallengeServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task Consume_AcceptsAChallengeIssuedByAReplicaWhoseClockIsAhead()
+	{
+		DateTimeOffset now = DateTimeOffset.UtcNow;
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		DeviceChallenge challenge = await new DeviceChallengeService(new FakeTimeProvider(now.AddSeconds(1)))
+			.IssueEnrollmentChallengeAsync(db, account.Id, TestData.NewId("dev"), "key-1", spki, TestData.NewId("inst"), Database.Enums.Sync.ChallengePurpose.Enrollment);
+
+		await using AppDbContext consumeDb = fixture.CreateContext();
+		var consumed = await new DeviceChallengeService(new FakeTimeProvider(now)).ConsumeAsync(consumeDb, challenge.ChallengeId);
+
+		Assert.NotNull(consumed.ConsumedAtUtc);
+	}
+
+	[Fact]
 	public async Task Consume_RejectsAnUnknownChallengeId()
 	{
 		DeviceChallengeService service = new(TimeProvider.System);

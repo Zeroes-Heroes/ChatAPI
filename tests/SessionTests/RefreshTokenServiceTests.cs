@@ -200,6 +200,30 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task Rotate_ReuseInASessionCreatedByAReplicaWhoseClockIsAhead_StillRevokesTheSession()
+	{
+		using var dir = new TestMasterSecretDirectory();
+		var (service, clock, notifier) = MakeService(dir);
+
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var device = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
+		var instance = await TestData.CreateLocalInstanceAsync(db, device);
+		var session = await service.CreateSessionAsync(
+			db, account.Id, device.Id, instance.Id, device.TrustVersion, clock.GetUtcNow().UtcDateTime.AddSeconds(1));
+		await db.SaveChangesAsync();
+		await service.RotateAsync(db, account.Id, session.SessionId, TestData.NewId("opA"), session.RawRefreshToken);
+
+		RefreshSessionResult reuse = await service.RotateAsync(db, account.Id, session.SessionId, TestData.NewId("opB"), session.RawRefreshToken);
+
+		Assert.Equal(RefreshOutcome.ReplayDetected, reuse.Outcome);
+		Assert.Contains(notifier.Calls, c => c.SessionId == session.SessionId);
+		await using AppDbContext verifyDb = fixture.CreateContext();
+		Assert.NotNull((await verifyDb.SyncDeviceSessions.SingleAsync(s => s.Id == session.SessionId)).EndedAtUtc);
+	}
+
+	[Fact]
 	public async Task Rotate_WithAWrongToken_NeverSeenBefore_IsRejectedWithoutMutatingTheSession()
 	{
 		using var dir = new TestMasterSecretDirectory();

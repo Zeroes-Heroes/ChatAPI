@@ -221,6 +221,22 @@ public class DeviceApprovalServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task Handoff_RecordedByAReplicaWhoseClockIsAhead_CanStillBeAcknowledged()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario scenario = await SeedPendingApprovalAsync(db, ctx);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		await ctx.Approvals.ApproveAsync(
+			db, scenario.Account.Id, scenario.Approver.Id, scenario.ApproverSession.Id,
+			ApprovalFor(scenario, scenario.ApproverKey, SomeHandoff()), now.AddSeconds(1));
+
+		await ctx.Approvals.AcknowledgeHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId, scenario.Challenge.ChallengeId, now);
+
+		Assert.Null(await ctx.Approvals.GetPendingHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId));
+	}
+
+	[Fact]
 	public async Task Handoff_IsNeverDeliveredToAnotherDevice()
 	{
 		using RecoveryTestContext ctx = new();

@@ -207,10 +207,11 @@ public sealed class DeviceEnrollmentCoordinator(
 		// One atomic conditional claim, exactly like the challenge's own consumption: two concurrent
 		// register attempts carrying the same grant can never both consume it. Participates in this
 		// method's caller's ambient transaction, so an abandoned registration rolls the claim back
-		// together with everything else rather than burning the approval.
+		// together with everything else rather than burning the approval. An approval this registration
+		// waited for is newer than `now`, and the schema refuses an earlier end.
 		int claimed = await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""
-			UPDATE "SyncDeviceApprovalGrants" SET "ConsumedAtUtc" = {now}
+			UPDATE "SyncDeviceApprovalGrants" SET "ConsumedAtUtc" = GREATEST({now}, "CreatedAtUtc")
 			WHERE "ChallengeId" = {grant.ChallengeId} AND "ConsumedAtUtc" IS NULL
 			""", ct);
 		if (claimed != 1)
