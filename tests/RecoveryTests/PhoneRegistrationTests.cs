@@ -114,6 +114,29 @@ public class PhoneRegistrationTests(DatabaseFixture fixture)
 		Assert.Equal((int)HttpStatusCode.Unauthorized, (await Users(db).Login(new(phone, "device", Guid.NewGuid()))).StatusCode);
 	}
 
+	/// <summary>Text no stored phone can hold: the database refuses the character, or the text has no UTF-8 form.</summary>
+	public static TheoryData<string> UnstorableForms() => [$"{NewPhone()}\0", "\0", $"{NewPhone()}\ud800", $"\udc00{NewPhone()}"];
+
+	[Theory]
+	[MemberData(nameof(UnstorableForms), DisableDiscoveryEnumeration = true)]
+	public async Task APhoneThatCannotBeStored_IsRefusedLikeAnyOtherInvalidOne(string phone)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+
+		Assert.False(PassesValidation(Registration(phone)));
+		Assert.Equal((int)HttpStatusCode.BadRequest, (await Users(db).RequestSmsCode(new(phone, "device"))).StatusCode);
+		Assert.Equal((int)HttpStatusCode.BadRequest, (await Users(db).VerifySmsCode(Verification(phone, "device"))).StatusCode);
+	}
+
+	[Theory]
+	[MemberData(nameof(UnstorableForms), DisableDiscoveryEnumeration = true)]
+	public async Task ALoginWithAPhoneThatCannotBeStored_IsRefusedAsWrongCredentials(string phone)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+
+		Assert.Equal((int)HttpStatusCode.Unauthorized, (await Users(db).Login(new(phone, "device", Guid.NewGuid()))).StatusCode);
+	}
+
 	[Fact]
 	public async Task APhoneInTheStoredForm_IsAccepted_AndAnUnknownOneIsNotFound()
 	{

@@ -42,7 +42,7 @@ HTTPS redirection does not apply under `/health`, because many probes count a re
 
 | Limit of `/chatHub` | Value | Client side |
 | --- | --- | --- |
-| from the WebSocket upgrade to the hub handshake request | 45 s (`HandshakeTimeout` in `AddServices`) | one start is given 45 s, 90 s after one that ran out of time; its library waits 30 s for the handshake answer |
+| from the WebSocket upgrade to the hub handshake request | 45 s (`HandshakeTimeout` in `AddServices`) | one start is given 45 s, up to 90 s when the last HTTP answer was slow; its library waits 30 s for the handshake answer |
 | silence of the client | 30 s (SignalR default) | it pings every 15 s |
 | silence of the server | it pings every 15 s (SignalR default) | the connection is given up after 30 s |
 

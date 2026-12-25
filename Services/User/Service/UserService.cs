@@ -35,7 +35,8 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 	public async Task<Result> RequestSmsCode(RequestSmsCodeDTO dto)
 	{
 		// A user stored under a number that registration refuses keeps signing in with it.
-		if (!PhoneAttribute.IsValidPhoneNumber(dto.Phone) && await userRepo.GetUserNoTracking(dto.Phone) is null)
+		if (!PhoneAttribute.IsValidPhoneNumber(dto.Phone)
+			&& (!PhoneAttribute.CanBeStored(dto.Phone) || await userRepo.GetUserNoTracking(dto.Phone) is null))
 			return Result.Failure(InvalidPhone);
 
 		if (EnvironmentHelper.IsDevelopment())
@@ -65,7 +66,9 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 	/// <returns>A secret login code</returns>
 	public async Task<Result<SecretLoginCodeDTO>> VerifySmsCode(VerifySmsCodeDTO dto)
 	{
-		UserEntity? user = await userRepo.GetUserIncludingDevicesAndLoginCode(dto.Phone);
+		UserEntity? user = PhoneAttribute.CanBeStored(dto.Phone)
+			? await userRepo.GetUserIncludingDevicesAndLoginCode(dto.Phone)
+			: null;
 
 		if (user is null)
 			return PhoneAttribute.IsValidPhoneNumber(dto.Phone)
@@ -137,7 +140,7 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 	/// <returns>Access, refresh tokens and the name of the user.</returns>
 	public async Task<Result<UserLoginResponseDTO>> Login(UserLoginDTO dto)
 	{
-		UserEntity? user = await userRepo.GetUserNoTracking(dto);
+		UserEntity? user = PhoneAttribute.CanBeStored(dto.Phone) ? await userRepo.GetUserNoTracking(dto) : null;
 
 		if (user is null)
 			return Result<UserLoginResponseDTO>.Failure("The login credentials are invalid.", HttpStatusCode.Unauthorized);
