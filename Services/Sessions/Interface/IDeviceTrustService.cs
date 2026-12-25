@@ -86,6 +86,10 @@ public interface IDeviceTrustService
 	/// call <c>SaveChangesAsync</c>/open its own transaction around this) and sends no live notification
 	/// itself - the caller notifies (<see cref="ISessionRevocationNotifier"/>) only after this returns,
 	/// i.e. only once the mutation is durable.
+	///
+	/// In the same transaction every approval the target has not used yet ends, with its request and the
+	/// author keys sealed for it. A target that is not trusted but had such an approval is revoked by exactly
+	/// that: its trust state and the account barrier stay as they are, and no session ends.
 	/// </summary>
 	/// <param name="actingDeviceRegistrationId">The device performing the revocation (from the caller's own authenticated app-token claims) - re-validated as currently Trusted, at <paramref name="actingTrustVersion"/>, under the same account lock, immediately before the target is touched.</param>
 	/// <param name="actingTrustVersion">The acting device's TrustVersion as claimed by the caller's own access token - must still match the device's live TrustVersion at commit, closing the gap between an authorization check earlier in the request pipeline and this mutation.</param>
@@ -108,7 +112,7 @@ public interface IDeviceTrustService
 	/// reuse-detection commit for the SAME session, rather than racing it.
 	/// </param>
 	/// <returns>The ids of every session that was ended, for the caller to notify.</returns>
-	/// <exception cref="SessionNotTrustedException">The acting device is no longer currently trusted (or its trust epoch moved) at commit, the acting session has ended, or the target device does not exist for this account or is already revoked.</exception>
+	/// <exception cref="SessionNotTrustedException">The acting device is no longer currently trusted (or its trust epoch moved) at commit, the acting session has ended, or the target device does not exist for this account or is not trusted and has no unused approval.</exception>
 	Task<IReadOnlyList<string>> RevokeDeviceAsync(
 		AppDbContext db, string accountId, string actingDeviceRegistrationId, long actingTrustVersion,
 		string targetDeviceRegistrationId, DateTime now, string actingSessionId, CancellationToken ct = default);

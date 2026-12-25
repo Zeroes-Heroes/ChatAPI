@@ -42,6 +42,17 @@ public sealed class DeviceEnrollmentCoordinator(
 
 		await using var tx = await db.Database.BeginTransactionAsync(ct);
 
+		// The account row comes before the challenge and the approval grant: RevokeDeviceAsync holds it while
+		// it ends both, so the other order deadlocks with it.
+		await db.SyncAccounts
+			.FromSqlInterpolated(
+				$"""
+				SELECT * FROM "SyncAccounts"
+				WHERE "Id" = (SELECT "AccountId" FROM "SyncDeviceChallenges" WHERE "Id" = {proof.ChallengeId}) FOR UPDATE
+				""")
+			.AsNoTracking()
+			.ToListAsync(ct);
+
 		SyncDeviceChallengeEntity challenge = await challengeService.ConsumeAsync(db, proof.ChallengeId, ct);
 
 		if (challenge.Purpose != ChallengePurpose.Enrollment && challenge.Purpose != ChallengePurpose.DeviceApproval)

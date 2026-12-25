@@ -95,6 +95,19 @@ approval alone restores the original authorship identity without the recovery se
 `POST /recovery/handoff/ack` marks it delivered only after the device has imported the keys locally, so a
 lost response or a crash cannot destroy the only copy.
 
+### Withdrawing an approval
+
+`POST /device-session/revoke` with the id of a device of the caller's account ends every approval that device
+has not used: the grant, its request and the author keys sealed for it. This holds for a trusted device too,
+where it is part of the revocation. For a device that is not trusted it is the whole effect: 204, its trust
+state and the revocation barrier stay as they are. Without an unused approval the answer is 404, the same as
+for an unknown id or one of another account, so a repeated withdrawal answers 404 and changes nothing.
+
+The device's next registration attempt answers 401, and it can ask for a new approval, which works as the first
+one did. Registration locks the account before it uses the request and the grant, as approval and revocation
+do, so one of a concurrent register and revoke completes first: either the approval is gone, or the device is
+trusted and is then revoked with its session.
+
 ## Fresh start and the legacy boundary
 
 `StartNewAccountContextAsync` ends the current context and creates a new `AccountContextId`

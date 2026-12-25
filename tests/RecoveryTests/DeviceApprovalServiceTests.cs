@@ -49,7 +49,7 @@ public class DeviceApprovalServiceTests(DatabaseFixture fixture)
 			RecoveryTestContext.Sign("chat-device-approval-v1", scenario.Challenge, signingKey).Signature,
 			handoff);
 
-	private static AuthorKeyHandoff SomeHandoff() =>
+	internal static AuthorKeyHandoff SomeHandoff() =>
 		new(Base64Url.Encode(ECDsa.Create(ECCurve.NamedCurves.nistP256).ExportSubjectPublicKeyInfo()),
 			new EncryptedContent(
 				Base64Url.Encode(RandomNumberGenerator.GetBytes(12)),

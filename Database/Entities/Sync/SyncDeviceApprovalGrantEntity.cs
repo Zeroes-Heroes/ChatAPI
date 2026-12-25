@@ -70,7 +70,7 @@ public class SyncDeviceApprovalGrantEntity
 
 	public DateTime CreatedAtUtc { get; set; }
 
-	/// <summary>Null until the registration it authorizes commits; see this type's own doc comment for the atomic claim.</summary>
+	/// <summary>Null until the registration it authorizes commits or a revoke of that device withdraws it; see this type's own doc comment for the atomic claim.</summary>
 	public DateTime? ConsumedAtUtc { get; set; }
 
 	public virtual SyncAccountEntity Account { get; set; } = null!;

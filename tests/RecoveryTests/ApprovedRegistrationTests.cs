@@ -170,4 +170,222 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		await Assert.ThrowsAsync<ChallengeInvalidException>(() =>
 			coordinator.RegisterDeviceAsync(db, scenario.Account.LegacyUserId, scenario.LocalInstanceId, proof, approval: null));
 	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task RemovingAnApprovedDeviceBeforeItRegisters_EndsTheApproval_AndALaterOneWorks(bool wasRemovedBefore)
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario scenario = await SeedApprovedRequestAsync(db, ctx, approve: false);
+		if (wasRemovedBefore)
+		{
+			await RegisterAsync(ctx, scenario, await ApproveNewRequestAsync(ctx, scenario));
+			await RemoveAsync(ctx, scenario);
+		}
+
+		DeviceTrustState before = await TrustStateAsync(scenario);
+		WireContracts.DeviceChallenge withdrawn = await ApproveNewRequestAsync(ctx, scenario);
+
+		Assert.Empty(await RemoveAsync(ctx, scenario));
+
+		await Assert.ThrowsAsync<ChallengeInvalidException>(() => RegisterAsync(ctx, scenario, withdrawn));
+		Assert.NotEqual(withdrawn.ChallengeId, (await ctx.Approvals.GetPendingHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId))?.ChallengeId);
+		Assert.Equal(before, await TrustStateAsync(scenario));
+		await Assert.ThrowsAsync<SessionNotTrustedException>(() => RemoveAsync(ctx, scenario));
+
+		WireContracts.DeviceChallenge approvedAgain = await ApproveNewRequestAsync(ctx, scenario);
+		await RegisterAsync(ctx, scenario, approvedAgain);
+
+		Assert.Equal(DeviceTrustState.Trusted, await TrustStateAsync(scenario));
+		Assert.Equal(approvedAgain.ChallengeId, (await ctx.Approvals.GetPendingHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId))!.ChallengeId);
+	}
+
+	[Fact]
+	public async Task RemovingATrustedDevice_AlsoEndsAnotherApprovalItHasNotUsed()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario scenario = await SeedApprovedRequestAsync(db, ctx);
+		WireContracts.DeviceChallenge unused = await ApproveNewRequestAsync(ctx, scenario);
+		await RegisterAsync(ctx, scenario, scenario.Challenge);
+
+		Assert.Single(await RemoveAsync(ctx, scenario));
+
+		await Assert.ThrowsAsync<ChallengeInvalidException>(() => RegisterAsync(ctx, scenario, unused));
+		Assert.Equal(DeviceTrustState.Revoked, await TrustStateAsync(scenario));
+	}
+
+	[Fact]
+	public async Task Removing_AnswersAlike_ForAnUnknownAForeignAndANeverApprovedDevice_AndLeavesTheForeignApproval()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario own = await SeedApprovedRequestAsync(db, ctx, approve: false);
+		Scenario foreign = await SeedApprovedRequestAsync(db, ctx);
+
+		foreach (string target in new[] { TestData.NewId("dev-unknown"), foreign.PendingDeviceId, own.PendingDeviceId })
+		{
+			await Assert.ThrowsAsync<SessionNotTrustedException>(() => RemoveAsync(ctx, own, target));
+		}
+
+		await RegisterAsync(ctx, foreign, foreign.Challenge);
+		Assert.Equal(DeviceTrustState.Trusted, await TrustStateAsync(foreign));
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task RemovingRacedAgainstTheApprovedRegistration_NeverLeavesTheDeviceInside(bool removalFirst)
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario scenario = await SeedApprovedRequestAsync(db, ctx);
+		DateTime beforeTheRegistration = ctx.Clock.GetUtcNow().UtcDateTime.AddSeconds(-5);
+		Func<Task> remove = () => RemoveAsync(ctx, scenario, at: beforeTheRegistration);
+		Func<Task> register = () => RegisterAsync(ctx, scenario, scenario.Challenge);
+
+		(Task first, Task second) = await QueueOnTheAccountAsync(
+			scenario, removalFirst ? remove : register, removalFirst ? register : remove);
+
+		await first;
+		if (removalFirst)
+		{
+			await Assert.ThrowsAsync<ChallengeInvalidException>(() => second);
+		}
+		else
+		{
+			await second;
+		}
+
+		Assert.NotEqual(DeviceTrustState.Trusted, await TrustStateAsync(scenario));
+		Assert.False(await db.SyncDeviceSessions.AsNoTracking()
+			.AnyAsync(s => s.DeviceRegistrationId == scenario.PendingDeviceId && s.EndedAtUtc == null));
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task RemovingByOneTrustedDevice_RacedAgainstTheApprovalByAnother_EndsOnlyAnApprovalAlreadyGiven(bool approvalFirst)
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		Scenario scenario = await SeedApprovedRequestAsync(db, ctx, approve: false);
+		var (otherSpki, _) = TestData.NewDeviceKey();
+		SyncDeviceRegistrationEntity other = await TestData.CreateTrustedDeviceAsync(db, scenario.Account, otherSpki, "key-other", isFirstDevice: false);
+		SyncDeviceSessionEntity otherSession = await TestData.CreateSessionAsync(
+			db, scenario.Account, other, await TestData.CreateLocalInstanceAsync(db, other), "raw-token-other");
+		DateTime beforeTheApproval = ctx.Clock.GetUtcNow().UtcDateTime.AddSeconds(-5);
+		Func<Task> approve = () => ApproveAsync(ctx, scenario, scenario.Challenge);
+		Func<Task> remove = async () =>
+		{
+			await using AppDbContext removeDb = fixture.CreateContext();
+			await ctx.Trust.RevokeDeviceAsync(
+				removeDb, scenario.Account.Id, other.Id, other.TrustVersion, scenario.PendingDeviceId, beforeTheApproval, otherSession.Id);
+		};
+
+		(Task first, Task second) = await QueueOnTheAccountAsync(
+			scenario, approvalFirst ? approve : remove, approvalFirst ? remove : approve);
+
+		if (approvalFirst)
+		{
+			await first;
+			await second;
+			await Assert.ThrowsAsync<ChallengeInvalidException>(() => RegisterAsync(ctx, scenario, scenario.Challenge));
+			await Assert.ThrowsAsync<ApprovalRequestInvalidException>(() => ApproveAsync(ctx, scenario, scenario.Challenge));
+		}
+		else
+		{
+			await Assert.ThrowsAsync<SessionNotTrustedException>(() => first);
+			await second;
+			await RegisterAsync(ctx, scenario, scenario.Challenge);
+		}
+	}
+
+	private async Task<WireContracts.DeviceChallenge> ApproveNewRequestAsync(RecoveryTestContext ctx, Scenario scenario)
+	{
+		ctx.Clock.Advance(TimeSpan.FromSeconds(1));
+		await using AppDbContext db = fixture.CreateContext();
+		WireContracts.DeviceChallenge challenge = await ctx.Challenges.IssueEnrollmentChallengeAsync(
+			db, scenario.Account.Id, scenario.PendingDeviceId, "key-pending", scenario.PendingKey.ExportSubjectPublicKeyInfo(),
+			scenario.LocalInstanceId, Database.Enums.Sync.ChallengePurpose.DeviceApproval);
+		await ApproveAsync(ctx, scenario, challenge);
+		return challenge;
+	}
+
+	private async Task ApproveAsync(RecoveryTestContext ctx, Scenario scenario, WireContracts.DeviceChallenge challenge)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		await ctx.Approvals.ApproveAsync(
+			db, scenario.Account.Id, scenario.Approver.Id, scenario.ApproverSession.Id,
+			new ApproveDeviceRequest(
+				challenge.ChallengeId,
+				RecoveryTestContext.Sign("chat-device-approval-v1", challenge, scenario.ApproverKey).Signature,
+				DeviceApprovalServiceTests.SomeHandoff()),
+			ctx.Clock.GetUtcNow().UtcDateTime);
+	}
+
+	private async Task RegisterAsync(RecoveryTestContext ctx, Scenario scenario, WireContracts.DeviceChallenge challenge)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		await ctx.Enrollment().RegisterDeviceAsync(
+			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+			RecoveryTestContext.Sign("chat-device-proof-v1", challenge, scenario.PendingKey), approval: null);
+	}
+
+	private async Task<IReadOnlyList<string>> RemoveAsync(RecoveryTestContext ctx, Scenario scenario, string? target = null, DateTime? at = null)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		return await ctx.Trust.RevokeDeviceAsync(
+			db, scenario.Account.Id, scenario.Approver.Id, scenario.Approver.TrustVersion, target ?? scenario.PendingDeviceId,
+			at ?? ctx.Clock.GetUtcNow().UtcDateTime, scenario.ApproverSession.Id);
+	}
+
+	private async Task<DeviceTrustState> TrustStateAsync(Scenario scenario)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		return await db.SyncDeviceRegistrations.Where(d => d.Id == scenario.PendingDeviceId).Select(d => d.TrustState).SingleAsync();
+	}
+
+	/// <summary>Starts both while the account row is held, the second once the first waits, so they take it in this order.</summary>
+	private async Task<(Task First, Task Second)> QueueOnTheAccountAsync(Scenario scenario, Func<Task> first, Func<Task> second)
+	{
+		await using AppDbContext holder = fixture.CreateContext();
+		await using var held = await holder.Database.BeginTransactionAsync();
+		await holder.SyncAccounts
+			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {scenario.Account.Id} FOR UPDATE""")
+			.AsNoTracking()
+			.SingleAsync();
+
+		Task firstRunning = first();
+		await WaitForBlockedAsync(1);
+		Task secondRunning = second();
+		await WaitForBlockedAsync(2);
+		await held.CommitAsync();
+		await Task.WhenAny(Task.WhenAll(firstRunning, secondRunning), Task.Delay(TimeSpan.FromSeconds(30)));
+		Assert.True(firstRunning.IsCompleted && secondRunning.IsCompleted);
+		return (firstRunning, secondRunning);
+	}
+
+	private async Task WaitForBlockedAsync(int expected)
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		for (int attempt = 0; attempt < 200; attempt++)
+		{
+			int blocked = await db.Database.SqlQuery<int>(
+				$"""
+				SELECT count(*)::int AS "Value" FROM pg_stat_activity
+				WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
+				""").SingleAsync();
+			if (blocked >= expected)
+			{
+				return;
+			}
+
+			await Task.Delay(TimeSpan.FromMilliseconds(50));
+		}
+
+		Assert.Fail($"{expected} operation(s) never waited for the held account row.");
+	}
 }

@@ -245,9 +245,18 @@ public sealed class DeviceTrustService : IDeviceTrustService
 			}
 		}
 
+		// Also for a trusted target: an approval it has not used yet would let it straight back in.
+		bool approvalWithdrawn = await WithdrawUnusedApprovalsAsync(db, accountId, targetDeviceRegistrationId, now, ct);
+
 		if (!lockedDevices.TryGetValue(targetDeviceRegistrationId, out SyncDeviceRegistrationEntity? device) || device.TrustState != DeviceTrustState.Trusted)
 		{
-			throw new SessionNotTrustedException("Target device does not exist for this account or is already revoked.");
+			if (!approvalWithdrawn)
+			{
+				throw new SessionNotTrustedException("Target device does not exist for this account or is already revoked.");
+			}
+
+			await tx.CommitAsync(ct);
+			return [];
 		}
 
 		// TrustState=2 is Revoked, =1 is Trusted (Database.Enums.Sync.DeviceTrustState). The account
@@ -277,9 +286,10 @@ public sealed class DeviceTrustService : IDeviceTrustService
 
 		if (endedSessionIds.Count > 0)
 		{
+			// A registration this call waited for creates its session after `now`; the schema refuses an earlier end.
 			await db.Database.ExecuteSqlInterpolatedAsync(
 				$"""
-				UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = {now}, "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL
+				UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = GREATEST({now}, "CreatedAtUtc"), "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL
 				WHERE "AccountId" = {accountId} AND "DeviceRegistrationId" = {targetDeviceRegistrationId} AND "EndedAtUtc" IS NULL
 				""", ct);
 		}
@@ -287,6 +297,37 @@ public sealed class DeviceTrustService : IDeviceTrustService
 		await tx.CommitAsync(ct);
 
 		return endedSessionIds;
+	}
+
+	/// <summary>
+	/// Ends every approval the device has not used, with its request and the author keys sealed for it. The
+	/// request too: the device is then told to make a new one, which a trusted device can approve. The caller
+	/// holds the account lock, which approving and registering take before they touch these rows.
+	/// </summary>
+	private static async Task<bool> WithdrawUnusedApprovalsAsync(
+		AppDbContext db, string accountId, string deviceRegistrationId, DateTime now, CancellationToken ct)
+	{
+		List<string> challengeIds = await db.SyncDeviceApprovalGrants.AsNoTracking()
+			.Where(g => g.AccountId == accountId && g.PendingDeviceRegistrationId == deviceRegistrationId && g.ConsumedAtUtc == null)
+			.Select(g => g.ChallengeId)
+			.ToListAsync(ct);
+		if (challengeIds.Count == 0)
+		{
+			return false;
+		}
+
+		// Another replica's clock, or an approval this call waited for, can put the creation after `now`,
+		// and the schema refuses an end before it.
+		await db.SyncDeviceApprovalGrants
+			.Where(g => challengeIds.Contains(g.ChallengeId))
+			.ExecuteUpdateAsync(u => u.SetProperty(g => g.ConsumedAtUtc, g => (DateTime?)(g.CreatedAtUtc > now ? g.CreatedAtUtc : now)), ct);
+		await db.SyncDeviceChallenges
+			.Where(c => challengeIds.Contains(c.Id) && c.ConsumedAtUtc == null)
+			.ExecuteUpdateAsync(u => u.SetProperty(c => c.ConsumedAtUtc, c => (DateTime?)(c.CreatedAtUtc > now ? c.CreatedAtUtc : now)), ct);
+		await db.SyncAuthorKeyHandoffs
+			.Where(h => challengeIds.Contains(h.ChallengeId) && h.DeliveredAtUtc == null)
+			.ExecuteUpdateAsync(u => u.SetProperty(h => h.DeliveredAtUtc, h => (DateTime?)(h.CreatedAtUtc > now ? h.CreatedAtUtc : now)), ct);
+		return true;
 	}
 
 	public async Task<IReadOnlyList<WireContracts.TrustedDevice>> ListTrustedDevicesAsync(

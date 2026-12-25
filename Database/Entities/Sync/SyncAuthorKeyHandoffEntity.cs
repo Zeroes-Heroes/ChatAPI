@@ -43,7 +43,7 @@ public class SyncAuthorKeyHandoffEntity
 
 	public DateTime CreatedAtUtc { get; set; }
 
-	/// <summary>Set by a single conditional UPDATE on first delivery; a replayed fetch gets nothing.</summary>
+	/// <summary>Set by a single conditional UPDATE on first delivery, or when the approval is withdrawn unused; a fetch after that gets nothing.</summary>
 	public DateTime? DeliveredAtUtc { get; set; }
 
 	public virtual SyncAccountEntity Account { get; set; } = null!;

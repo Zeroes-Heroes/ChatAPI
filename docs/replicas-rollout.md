@@ -38,6 +38,18 @@ Anonymous. They return the status only.
 
 HTTPS redirection does not apply under `/health`, because many probes count a redirect as success.
 
+## Connection limits
+
+| Limit of `/chatHub` | Value | Client side |
+| --- | --- | --- |
+| from the WebSocket upgrade to the hub handshake request | 45 s (`HandshakeTimeout` in `AddServices`) | one start is given 45 s, 90 s after one that ran out of time; its library waits 30 s for the handshake answer |
+| silence of the client | 30 s (SignalR default) | it pings every 15 s |
+| silence of the server | it pings every 15 s (SignalR default) | the connection is given up after 30 s |
+
+The first limit is one network round trip, so a network with answers of 26 s still connects. The upgrade
+already needs a valid access token, so only signed-in callers can hold a connection open that long.
+Anything in front of the replicas must let the connection stay silent for at least 45 s.
+
 ## Draining
 
 A stop signal (SIGTERM, SIGINT, SIGQUIT) is handled by `ReplicaHostLifetime`, which replaces the

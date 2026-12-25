@@ -392,6 +392,8 @@ public static class ServiceCollectionExtension
 		ISignalRServerBuilder signalR = services
 			.AddSignalR(options =>
 				{
+					// docs/replicas-rollout.md "Connection limits": the default of 15 s cuts off slow networks.
+					options.HandshakeTimeout = TimeSpan.FromSeconds(45);
 					// First, so a drain waits for the whole invocation including the trust check below.
 					options.AddFilter<HubInvocationTracker>();
 					// Re-checks current trust on every hub invocation (including OnConnectedAsync) -
