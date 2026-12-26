@@ -15,8 +15,8 @@ internal class SyncLegacyMessageDeviceStateConfiguration : IEntityTypeConfigurat
 		// new instance that genuinely has to download the message again.
 		builder.HasKey(e => new { e.LocalInstanceId, e.LegacyMessageId });
 
-		builder.Property(e => e.LocalInstanceId).HasMaxLength(100);
-		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(100);
+		builder.Property(e => e.LocalInstanceId).HasMaxLength(128);
+		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(128);
 		builder.Property(e => e.AccountId).HasMaxLength(100);
 		builder.Property(e => e.MembershipId).HasMaxLength(100);
 		builder.Property(e => e.ChatId).HasMaxLength(100);

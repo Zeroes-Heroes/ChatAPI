@@ -18,8 +18,8 @@ internal class SyncDeviceSessionConfiguration : IEntityTypeConfiguration<SyncDev
 		builder.HasKey(e => e.Id);
 		builder.Property(e => e.Id).HasMaxLength(100);
 		builder.Property(e => e.AccountId).IsRequired().HasMaxLength(100);
-		builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(100);
-		builder.Property(e => e.LocalInstanceId).IsRequired().HasMaxLength(100);
+		builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(128);
+		builder.Property(e => e.LocalInstanceId).IsRequired().HasMaxLength(128);
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 		builder.Property(e => e.TrustVersionAtIssuance).IsRequired();
 		builder.Property(e => e.CurrentRefreshTokenHash);

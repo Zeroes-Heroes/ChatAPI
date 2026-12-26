@@ -83,6 +83,21 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task MaximumLengthAuthorKeyId_IsStoredWithTheAcceptedMessage()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		using TestAuthorKey key = new();
+		var reference = ReferenceFor(group.Founder, group.Chat.Id) with { AuthorKeyId = new string('k', 128) };
+		Assert.True((await context.AuthorKeys(db).RegisterAsync(group.Founder.Principal, reference, key.Spki)).IsSuccess);
+		var (package, messageKey) = key.Build(BindingFor(group.Founder, reference, "operation"), "test");
+		var request = Request(group.Chat.Id, await ScopeAsync(db, group.Founder, group.Chat.Id), package, messageKey);
+		var accepted = AcceptedOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, request));
+		Assert.Equal(reference.AuthorKeyId, (await db.SyncMessages.AsNoTracking().SingleAsync(m => m.Id == accepted.MessageId)).AuthorKeyId);
+	}
+
+	[Fact]
 	public async Task Accepted_CommitsMessageKeyResultJournalAndOutbox_Together()
 	{
 		MembershipTestContext context = new(fixture);

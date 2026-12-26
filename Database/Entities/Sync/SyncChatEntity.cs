@@ -4,6 +4,8 @@ namespace Database.Entities.Sync;
 
 public class SyncChatEntity
 {
+	public const int MaxNameLength = 200;
+
 	public SyncChatEntity(string id, SyncChatKind kind, string? name, DateTime createdAtUtc)
 	{
 		Id = id;

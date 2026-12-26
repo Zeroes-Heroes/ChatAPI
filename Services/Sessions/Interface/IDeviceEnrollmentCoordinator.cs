@@ -1,4 +1,5 @@
 using Database.Context;
+using Services.Sessions.Authorization;
 using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Sessions.Interface;
@@ -33,6 +34,6 @@ public interface IDeviceEnrollmentCoordinator
 	/// <exception cref="SessionNotTrustedException">The challenge belongs to a different bootstrap identity, or to an account context that has since ended (a fresh start); or the local instance id is already recorded under a different registration.</exception>
 	/// <exception cref="DeviceIdentitySupersededException">The local instance id is recorded under a registration of an ENDED context of this same identity (LocalInstanceRegistrar).</exception>
 	Task<WireContracts.SessionTokens> RegisterDeviceAsync(
-		AppDbContext db, int legacyUserId, string localInstanceId,
+		AppDbContext db, BootstrapCredential credential, string localInstanceId,
 		WireContracts.DeviceProof proof, WireContracts.DeviceApproval? approval, CancellationToken ct = default);
 }

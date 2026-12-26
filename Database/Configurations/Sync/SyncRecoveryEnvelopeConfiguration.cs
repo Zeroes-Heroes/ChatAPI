@@ -36,7 +36,7 @@ internal class SyncRecoveryEnvelopeConfiguration : IEntityTypeConfiguration<Sync
 		builder.Property(e => e.Nonce).IsRequired();
 		builder.Property(e => e.ProtectedEnvelope).IsRequired();
 		builder.Property(e => e.Tag).IsRequired();
-		builder.Property(e => e.CreatedByDeviceRegistrationId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.CreatedByDeviceRegistrationId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 
 		// Supports "the newest confirmed version for this account".

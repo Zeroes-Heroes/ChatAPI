@@ -11,8 +11,8 @@ internal class SyncLocalInstanceConfiguration : IEntityTypeConfiguration<SyncLoc
 		builder.ToTable("SyncLocalInstances");
 
 		builder.HasKey(e => e.Id);
-		builder.Property(e => e.Id).HasMaxLength(100);
-		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(100);
+		builder.Property(e => e.Id).HasMaxLength(128);
+		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(128);
 
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 

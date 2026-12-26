@@ -12,7 +12,7 @@ internal class SyncPushRegistrationConfiguration : IEntityTypeConfiguration<Sync
 			tb.HasCheckConstraint("CK_SyncPushRegistrations_EndedNotBeforeCreated", "\"EndedAtUtc\" IS NULL OR \"EndedAtUtc\" >= \"CreatedAtUtc\""));
 
 		builder.HasKey(e => e.DeviceRegistrationId);
-		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(100);
+		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(128);
 		builder.Property(e => e.Platform).IsRequired().HasConversion<int>();
 		builder.Property(e => e.Token).IsRequired().HasMaxLength(512);
 		builder.Property(e => e.NotificationsEnabled).IsRequired();

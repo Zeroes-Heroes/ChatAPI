@@ -170,6 +170,31 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task SavedRotation_ResumesOnlyWithItsCurrentToken_WithoutExtendingExpiry()
+	{
+		using var dir = new TestMasterSecretDirectory();
+		var (service, clock, _) = MakeService(dir);
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var device = await TestData.CreateTrustedDeviceAsync(db, account, TestData.NewDeviceKey().Spki, "key");
+		var instance = await TestData.CreateLocalInstanceAsync(db, device);
+		var session = await TestData.CreateSessionAsync(db, account, device, instance, "original");
+
+		string op = TestData.NewId("op");
+		var saved = (await service.RotateAsync(db, account.Id, session.Id, op, "original")).Tokens!;
+		Assert.Equal(RefreshOutcome.ReauthenticationRequired, (await service.RotateAsync(db, account.Id, session.Id, op, "wrong")).Outcome);
+		clock.Advance(TimeSpan.FromMinutes(6));
+		var retry = await service.RotateAsync(db, account.Id, session.Id, op, saved.RefreshToken);
+		Assert.Equal(RefreshOutcome.Rotated, retry.Outcome);
+		Assert.Equal(saved.RefreshToken, retry.Tokens!.RefreshToken);
+		Assert.Equal(saved.RefreshTokenExpiresAtUtc, retry.Tokens.RefreshTokenExpiresAtUtc);
+		Assert.NotEqual(saved.AccessToken, retry.Tokens.AccessToken);
+		Assert.Single(await db.SyncRefreshTokenRotations.Where(r => r.SessionId == session.Id).ToListAsync());
+		Assert.Equal(RefreshOutcome.Rotated, (await service.RotateAsync(db, account.Id, session.Id, "next", saved.RefreshToken)).Outcome);
+		Assert.Equal(RefreshOutcome.ReplayDetected, (await service.RotateAsync(db, account.Id, session.Id, op, saved.RefreshToken)).Outcome);
+	}
+
+	[Fact]
 	public async Task Rotate_ReuseOfASupersededTokenUnderADifferentOperation_RevokesTheSession()
 	{
 		using var dir = new TestMasterSecretDirectory();
@@ -354,12 +379,6 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task Rotate_RacedAgainstAConcurrentRevokeOfTheSameDevice_NeverRotatesAfterTheRevokeCommits()
 	{
-		// Independent review finding: a refresh racing a revoke of its own device must resolve to
-		// EXACTLY one consistent outcome, never "rotated successfully AND the device ends up revoked"
-		// (which would mean a revoked device kept a live, usable refresh token). Both code paths lock
-		// real rows (RotateAsync locks the session; RevokeDeviceAsync locks the account, then the
-		// device - see that method's own doc comment) under real transactions, so whichever commits
-		// first is what the other must observe.
 		using var dir = new TestMasterSecretDirectory();
 		var (service, _, _) = MakeService(dir);
 		DeviceTrustService trustService = new();
@@ -385,20 +404,19 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 		Assert.Equal(DeviceTrustState.Revoked, reloadedDevice.TrustState); // the revoke always eventually wins/commits.
 
 		var reloadedSession = await verifyDb.SyncDeviceSessions.SingleAsync(s => s.Id == session.Id);
+		Assert.NotNull(reloadedSession.EndedAtUtc);
+		Assert.Null(reloadedSession.CurrentRefreshTokenHash);
+		int rotations = await verifyDb.SyncRefreshTokenRotations.CountAsync(r => r.SessionId == session.Id);
 		if (refreshResult.Outcome == RefreshOutcome.Rotated)
 		{
-			// The refresh's transaction committed (locked the session) strictly BEFORE the revoke's own
-			// transaction reached (and locked) this device/session - a legitimate, race-free ordering.
-			// The revoke still eventually ends the session regardless of this prior rotation.
-			Assert.NotNull(reloadedSession.EndedAtUtc);
+			Assert.NotNull(refreshResult.Tokens);
+			Assert.Equal(1, rotations);
 		}
 		else
 		{
-			// The revoke committed first (or the refresh's session lock was acquired after the revoke's
-			// session-ending UPDATE already ran) - the refresh must fail closed, never silently succeed
-			// against an already-revoked device.
-			Assert.Equal(RefreshOutcome.DeviceRevoked, refreshResult.Outcome);
+			Assert.Equal(RefreshOutcome.ReauthenticationRequired, refreshResult.Outcome);
 			Assert.Null(refreshResult.Tokens);
+			Assert.Equal(0, rotations);
 		}
 	}
 
@@ -515,18 +533,8 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 		await using AppDbContext revokeDb = fixture.CreateContext();
 		await using AppDbContext reuseDb = fixture.CreateContext();
 
-		Task<IReadOnlyList<string>> revokeTask = Task.Run(async () =>
-		{
-			try
-			{
-				return await trustService.RevokeDeviceAsync(
-					revokeDb, account.Id, actor.Id, actor.TrustVersion, target.Id, DateTime.UtcNow, actingSession.Id);
-			}
-			catch (SessionNotTrustedException)
-			{
-				return (IReadOnlyList<string>)[];
-			}
-		});
+		Task<Exception?> revokeTask = Record.ExceptionAsync(() => trustService.RevokeDeviceAsync(
+			revokeDb, account.Id, actor.Id, actor.TrustVersion, target.Id, DateTime.UtcNow, actingSession.Id));
 		Task<RefreshSessionResult> reuseTask = refreshService.RotateAsync(reuseDb, account.Id, actingSession.Id, TestData.NewId("opB"), "raw-token-1");
 		await Task.WhenAll(revokeTask, reuseTask);
 
@@ -540,7 +548,7 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 		Assert.NotNull(reloadedSession.EndedAtUtc);
 
 		var reloadedTarget = await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == target.Id);
-		if ((await revokeTask).Count > 0)
+		if (await revokeTask is null)
 		{
 			// RevokeDeviceAsync's session-row lock was acquired (and the whole revoke committed) strictly
 			// BEFORE the reuse-detection transaction could acquire the SAME row's lock - a legitimate,
@@ -553,7 +561,8 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 			// first, then correctly re-read the now-ended session and failed closed - the plain-read version
 			// of this check could instead have observed "still live" using a stale snapshot taken WHILE the
 			// (unserialized) reuse-detection commit was landing concurrently, wrongly revoking the target.
-			Assert.Equal(DeviceTrustState.Trusted, reloadedTarget.TrustState); // untouched.
+			Assert.IsType<SessionNotTrustedException>(await revokeTask);
+			Assert.Equal(DeviceTrustState.Trusted, reloadedTarget.TrustState);
 		}
 	}
 }

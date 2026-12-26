@@ -74,12 +74,6 @@ public sealed class RefreshTokenService(
 		SyncRefreshTokenRotationEntity? existingRotation = await db.SyncRefreshTokenRotations.AsNoTracking()
 			.FirstOrDefaultAsync(r => r.SessionId == sessionId && r.RefreshOperationId == refreshOperationId, ct);
 
-		if (existingRotation is not null)
-		{
-			await tx.CommitAsync(ct);
-			return ReplayExistingRotation(accountId, sessionId, refreshOperationId, now, existingRotation);
-		}
-
 		SyncDeviceRegistrationEntity device = await db.SyncDeviceRegistrations.AsNoTracking()
 			.SingleAsync(d => d.AccountId == accountId && d.Id == session.DeviceRegistrationId, ct);
 		SyncAccountEntity account = await db.SyncAccounts.AsNoTracking().SingleAsync(a => a.Id == accountId, ct);
@@ -98,6 +92,33 @@ public sealed class RefreshTokenService(
 		// check, never a SQL/`==` equality alone for this specific comparison.
 		bool isCurrentToken = session.CurrentRefreshTokenHash is not null
 			&& CryptographicOperations.FixedTimeEquals(suppliedHash, session.CurrentRefreshTokenHash);
+
+		if (existingRotation is not null)
+		{
+			if (CryptographicOperations.FixedTimeEquals(suppliedHash, existingRotation.OldRefreshTokenHash))
+			{
+				await tx.CommitAsync(ct);
+				return ReplayExistingRotation(accountId, sessionId, refreshOperationId, now, existingRotation);
+			}
+
+			// A crash can leave the operation pending after its result was saved. The client
+			// already holds the latest secret. Never recover an old one or extend its lifetime.
+			if (isCurrentToken && session.LastRotationOperationId == refreshOperationId
+				&& CryptographicOperations.FixedTimeEquals(suppliedHash, existingRotation.NewRefreshTokenHash)
+				&& session.RefreshTokenExpiresAtUtc is DateTime expires && expires > now)
+			{
+				SessionIdentity current = new(account.LegacyUserId, accountId, sessionId,
+					session.DeviceRegistrationId, session.LocalInstanceId, device.TrustVersion);
+				var resumed = tokenIssuer.IssueTokens(current, suppliedRawRefreshToken, expires, now);
+				await tx.CommitAsync(ct);
+				return new WireContracts.RefreshSessionResult(WireContracts.RefreshOutcome.Rotated, resumed, null);
+			}
+			if (isCurrentToken)
+			{
+				await tx.CommitAsync(ct);
+				return new WireContracts.RefreshSessionResult(WireContracts.RefreshOutcome.ReauthenticationRequired, null, null);
+			}
+		}
 
 		if (!isCurrentToken)
 		{

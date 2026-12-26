@@ -397,7 +397,14 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 				return WriteSync(new SyncFailure(SyncErrorCode.SessionExpired, null));
 			}
 
-			return WriteSync(new SyncFailure(SyncErrorCode.InvalidRequest, null));
+			SyncErrorCode code = (System.Net.HttpStatusCode)result.StatusCode switch
+			{
+				System.Net.HttpStatusCode.NotFound => SyncErrorCode.RightsChanged,
+				System.Net.HttpStatusCode.TooManyRequests or System.Net.HttpStatusCode.ServiceUnavailable
+					=> SyncErrorCode.Unavailable,
+				_ => SyncErrorCode.InvalidRequest,
+			};
+			return WriteSync(new SyncFailure(code, null));
 		}
 
 		return WriteSync(new AuthorKeyRegistrationResult(result.Data.Reference, result.Data.AlreadyRegistered));

@@ -14,7 +14,7 @@ internal class SyncArchiveDeviceDeliveryConfiguration : IEntityTypeConfiguration
 		builder.HasKey(e => new { e.MembershipId, e.LocalInstanceId, e.LegacyMessageId });
 
 		builder.Property(e => e.MembershipId).HasMaxLength(100);
-		builder.Property(e => e.LocalInstanceId).HasMaxLength(100);
+		builder.Property(e => e.LocalInstanceId).HasMaxLength(128);
 		builder.Property(e => e.StoredAtUtc).IsRequired();
 
 		builder

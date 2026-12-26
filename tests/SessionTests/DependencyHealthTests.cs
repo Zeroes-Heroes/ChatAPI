@@ -89,6 +89,17 @@ public class DependencyHealthTests(DatabaseFixture fixture)
 		return ConnectionMultiplexer.ConnectAsync(options);
 	}
 
+	[Theory]
+	[InlineData(6379)]
+	[InlineData(5672)]
+	[InlineData(15672)]
+	public void Compose_PublishesInfrastructureOnlyOnLoopback(int port)
+	{
+		string path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../..", "docker-compose.yml"));
+		string mapping = Assert.Single(File.ReadLines(path), line => line.EndsWith($":{port}\""));
+		Assert.Equal($"- \"127.0.0.1:{port}:{port}\"", mapping.Trim());
+	}
+
 	[Fact]
 	public void State_IsNeitherReadyNorLive_BeforeTheFirstProbe_AndDrainingTurnsBothOff()
 	{

@@ -179,7 +179,7 @@ public sealed class DeviceTrustService : IDeviceTrustService
 		// code paths against each other, not merely "every statement commits together."
 		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
 
-		await db.SyncAccounts
+		SyncAccountEntity account = await db.SyncAccounts
 			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {accountId} FOR UPDATE""")
 			.AsNoTracking()
 			.SingleAsync(ct);
@@ -272,6 +272,13 @@ public sealed class DeviceTrustService : IDeviceTrustService
 		{
 			throw new SessionNotTrustedException("Target device was concurrently revoked.");
 		}
+
+		// A pre-migration registration cannot identify which legacy credential to invalidate.
+		// In that case require SMS for all future bootstraps, leaving other app sessions intact.
+		await db.UserDevices.Where(d => d.UserId == account.LegacyUserId
+				&& (device.UserDeviceId == null || d.Id == device.UserDeviceId))
+			.ExecuteUpdateAsync(u => u.SetProperty(d => d.IsVerified, false)
+				.SetProperty(d => d.VerificationId, (Guid?)null), ct);
 
 		// Sticky, never reset - see SyncAccountEntity.RevocationBarrierActive's own doc comment. Safe to
 		// set unconditionally under the account lock already held (no separate CAS needed - nothing

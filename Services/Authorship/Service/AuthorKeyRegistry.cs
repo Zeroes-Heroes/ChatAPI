@@ -49,15 +49,15 @@ public sealed class AuthorKeyRegistry(
 			return Result<AuthorKeyRegistration>.Failure("An author key may only be registered for the caller's own account context.", HttpStatusCode.Forbidden);
 		}
 
-		if (!int.TryParse(reference.ChatId, out int legacyChatId))
+		if (!int.TryParse(reference.ChatId, out int legacyChatId) || SyncChatIdentity.IdOf(legacyChatId) != reference.ChatId)
 		{
-			return Result<AuthorKeyRegistration>.Failure("Chat not found.", HttpStatusCode.NotFound);
+			return Result<AuthorKeyRegistration>.Failure("Malformed chat id.", HttpStatusCode.BadRequest);
 		}
 
 		// Stored only after it really is an importable P-256 public key; otherwise the failure would
 		// simply move to the first message verified against it, with the registry claiming a binding it
 		// cannot honour.
-		if (!IsP256Spki(spki))
+		if (!Crypto.P256PublicKey.IsValid(spki))
 		{
 			return Result<AuthorKeyRegistration>.Failure("Author key must be a DER SubjectPublicKeyInfo for P-256.", HttpStatusCode.BadRequest);
 		}
@@ -145,27 +145,4 @@ public sealed class AuthorKeyRegistry(
 				&& k.AuthorKeyVersion == reference.AuthorKeyVersion)
 			.Select(k => k.Spki)
 			.FirstOrDefaultAsync(ct);
-
-	/// <summary>
-	/// Imports the bytes as an ECDSA public key and applies exactly the curve rule
-	/// <see cref="Services.Crypto.Service.MessagePackageVerifier"/> applies at verification time (OID
-	/// value, not FriendlyName), so only a key the verifier can actually use is ever bound.
-	/// </summary>
-	private static bool IsP256Spki(byte[] spki)
-	{
-		const string NistP256Oid = "1.2.840.10045.3.1.7";
-
-		try
-		{
-			using ECDsa ecdsa = ECDsa.Create();
-			ecdsa.ImportSubjectPublicKeyInfo(spki, out int read);
-			return read == spki.Length
-				&& ecdsa.KeySize == 256
-				&& string.Equals(ecdsa.ExportParameters(false).Curve.Oid.Value, NistP256Oid, StringComparison.Ordinal);
-		}
-		catch (Exception ex) when (ex is CryptographicException or ArgumentException)
-		{
-			return false;
-		}
-	}
 }

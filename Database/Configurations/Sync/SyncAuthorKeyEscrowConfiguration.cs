@@ -20,7 +20,7 @@ internal class SyncAuthorKeyEscrowConfiguration : IEntityTypeConfiguration<SyncA
 		builder.HasKey(e => new { e.AccountId, e.RecoveryVersion, e.AuthorKeyId });
 
 		builder.Property(e => e.AccountId).HasMaxLength(100);
-		builder.Property(e => e.AuthorKeyId).HasMaxLength(100);
+		builder.Property(e => e.AuthorKeyId).HasMaxLength(128);
 		builder.Property(e => e.ChatId).HasMaxLength(100).IsRequired();
 		builder.Property(e => e.AuthorKeyVersion).HasMaxLength(20).IsRequired();
 		builder.Property(e => e.FormatVersion).HasMaxLength(20).IsRequired();
@@ -29,7 +29,7 @@ internal class SyncAuthorKeyEscrowConfiguration : IEntityTypeConfiguration<SyncA
 		builder.Property(e => e.Nonce).IsRequired();
 		builder.Property(e => e.ProtectedPayload).IsRequired();
 		builder.Property(e => e.Tag).IsRequired();
-		builder.Property(e => e.CreatedByDeviceRegistrationId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.CreatedByDeviceRegistrationId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 
 		builder

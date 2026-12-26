@@ -58,18 +58,19 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		int legacyUserId = await CreateLegacyUserAsync(db);
 		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
 		// that same one.
-		string localInstanceId = TestData.NewId("inst");
+		string localInstanceId = new string('i', 96) + Guid.NewGuid().ToString("N");
 
 		var (spki, key) = TestData.NewDeviceKey();
-		string deviceId = TestData.NewId("dev");
+		string deviceId = new string('d', 96) + Guid.NewGuid().ToString("N");
 		WireContracts.DeviceChallenge challenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceId, "key-1", spki, localInstanceId);
 		Assert.Equal(WireContracts.ChallengePurpose.Enrollment, challenge.Purpose);
 
 		WireContracts.DeviceProof proof = SignProof(challenge, key);
-		WireContracts.SessionTokens tokens = await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, proof, approval: null);
+		WireContracts.SessionTokens tokens = await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, proof, approval: null);
 
 		Assert.NotNull(tokens.AccessToken);
 		Assert.Equal(deviceId, tokens.Session.Device.DeviceRegistrationId);
+		Assert.Equal(localInstanceId, tokens.Session.Device.LocalInstanceId);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		var device = await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == deviceId);
@@ -92,12 +93,12 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		var (spkiA, keyA) = TestData.NewDeviceKey();
 		WireContracts.DeviceChallenge challengeA = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev"), "key-a", spkiA, localInstanceId);
-		await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challengeA, keyA), null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challengeA, keyA), null);
 
 		var (spkiB, keyB) = TestData.NewDeviceKey();
 		WireContracts.DeviceChallenge challengeB = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev"), "key-b", spkiB, localInstanceId);
-		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() =>
-			coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challengeB, keyB), null));
+		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(async () =>
+			await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challengeB, keyB), null));
 	}
 
 	[Fact]
@@ -117,7 +118,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		var (spkiA, keyA) = TestData.NewDeviceKey();
 		string deviceAId = TestData.NewId("dev-a");
 		WireContracts.DeviceChallenge challengeA = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceAId, "key-a", spkiA, localInstanceId);
-		WireContracts.SessionTokens tokensA = await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challengeA, keyA), null);
+		WireContracts.SessionTokens tokensA = await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challengeA, keyA), null);
 		string accountId = tokensA.Session.Device.AccountContextId;
 
 		var (spkiB, keyB) = TestData.NewDeviceKey();
@@ -146,7 +147,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 				"irrelevant-claimed-trust-version"),
 			Base64Url.Encode(approvalSignature));
 
-		WireContracts.SessionTokens tokensB = await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceIdB, SignProof(challengeB, keyB), approval);
+		WireContracts.SessionTokens tokensB = await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceIdB, SignProof(challengeB, keyB), approval);
 		Assert.Equal(deviceBId, tokensB.Session.Device.DeviceRegistrationId);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
@@ -174,7 +175,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		var (spkiA, keyA) = TestData.NewDeviceKey();
 		WireContracts.DeviceChallenge challengeA = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev-a"), "key-a", spkiA, localInstanceId);
-		WireContracts.SessionTokens tokensA = await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challengeA, keyA), null);
+		WireContracts.SessionTokens tokensA = await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challengeA, keyA), null);
 		string accountId = tokensA.Session.Device.AccountContextId;
 
 		var (spkiAttacker, keyAttacker) = TestData.NewDeviceKey(); // never registered/trusted at all
@@ -194,8 +195,8 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 			new WireContracts.SessionContext(new WireContracts.DeviceContext(accountId, TestData.NewId("fake-approver"), "x"), "x", "1"),
 			Base64Url.Encode(forgedApprovalSignature));
 
-		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() =>
-			coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceIdB, SignProof(challengeB, keyB), forgedApproval));
+		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(async () =>
+			await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceIdB, SignProof(challengeB, keyB), forgedApproval));
 	}
 
 	[Fact]
@@ -218,7 +219,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		var (spki, key) = TestData.NewDeviceKey();
 		string deviceId = TestData.NewId("dev");
 		WireContracts.DeviceChallenge firstChallenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceId, "key-1", spki, localInstanceId);
-		await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(firstChallenge, key), approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(firstChallenge, key), approval: null);
 
 		// Simulate "its refresh session expires/requires login" - the device's own key/registration
 		// stays Trusted; only its session/local tokens are gone (same observable state as a user who
@@ -227,7 +228,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		Assert.Equal(WireContracts.ChallengePurpose.Enrollment, secondChallenge.Purpose); // NOT DeviceApproval.
 
 		WireContracts.SessionTokens reauthTokens = await coordinator.RegisterDeviceAsync(
-			db, legacyUserId, localInstanceId, SignProof(secondChallenge, key), approval: null);
+			db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(secondChallenge, key), approval: null);
 		Assert.Equal(deviceId, reauthTokens.Session.Device.DeviceRegistrationId);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
@@ -256,7 +257,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		var (spki, key) = TestData.NewDeviceKey();
 		string deviceId = TestData.NewId("dev");
 		WireContracts.DeviceChallenge challenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceId, "key-1", spki, localInstanceId);
-		WireContracts.SessionTokens tokens = await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challenge, key), approval: null);
+		WireContracts.SessionTokens tokens = await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challenge, key), approval: null);
 		string accountId = tokens.Session.Device.AccountContextId;
 
 		var deviceBefore = await db.SyncDeviceRegistrations.AsNoTracking().SingleAsync(d => d.Id == deviceId);
@@ -289,21 +290,21 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		var (spkiA, keyA) = TestData.NewDeviceKey();
 		WireContracts.DeviceChallenge challengeA = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev-a"), "key-a", spkiA, localInstanceIdA);
-		await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceIdA, SignProof(challengeA, keyA), approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceIdA, SignProof(challengeA, keyA), approval: null);
 
 		var (spkiB, keyB) = TestData.NewDeviceKey();
 		string deviceBId = TestData.NewId("dev-b");
 		WireContracts.DeviceChallenge staleChallenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceBId, "key-b", spkiB, localInstanceIdB);
 		Assert.Equal(WireContracts.ChallengePurpose.DeviceApproval, staleChallenge.Purpose);
 
-		await provisioning.StartNewAccountContextAsync(db, legacyUserId, "fresh-start-op-1", clock.GetUtcNow().UtcDateTime);
+		await provisioning.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(legacyUserId), "fresh-start-op-1", clock.GetUtcNow().UtcDateTime);
 
 		// From here on a fresh DbContext, as every request has its own (the pattern FreshStartBoundaryTests
 		// uses for the same reason - the ended row must be re-read, not served from the change tracker).
 		await using AppDbContext afterDb = fixture.CreateContext();
 
-		await Assert.ThrowsAsync<SessionNotTrustedException>(() =>
-			coordinator.RegisterDeviceAsync(afterDb, legacyUserId, localInstanceIdB, SignProof(staleChallenge, keyB), approval: null));
+		await Assert.ThrowsAsync<SessionNotTrustedException>(async () =>
+			await coordinator.RegisterDeviceAsync(afterDb, await fixture.BootstrapAsync(legacyUserId), localInstanceIdB, SignProof(staleChallenge, keyB), approval: null));
 
 		// And the same phone enrolls into the successor as what it now is: a NEW registration of a NEW
 		// local copy (Crypto/DeviceKeyContext.startNewDeviceRegistration / LocalInstanceIdentity.
@@ -316,7 +317,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		Assert.Equal(WireContracts.ChallengePurpose.Enrollment, freshChallenge.Purpose);
 		Assert.NotEqual(staleChallenge.AccountContextId, freshChallenge.AccountContextId);
 
-		WireContracts.SessionTokens tokensB2 = await coordinator.RegisterDeviceAsync(afterDb, legacyUserId, localInstanceIdB2, SignProof(freshChallenge, keyB2), approval: null);
+		WireContracts.SessionTokens tokensB2 = await coordinator.RegisterDeviceAsync(afterDb, await fixture.BootstrapAsync(legacyUserId), localInstanceIdB2, SignProof(freshChallenge, keyB2), approval: null);
 		Assert.Equal(freshChallenge.AccountContextId, tokensB2.Session.Device.AccountContextId);
 
 		// The registration it left behind is retained, untouched, in the context that ended - nothing is
@@ -345,9 +346,9 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		var (spki, key) = TestData.NewDeviceKey();
 		string deviceId = TestData.NewId("dev");
 		WireContracts.DeviceChallenge challenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceId, "key-1", spki, localInstanceId);
-		await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challenge, key), approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challenge, key), approval: null);
 
-		await provisioning.StartNewAccountContextAsync(db, legacyUserId, "fresh-start-op-2", clock.GetUtcNow().UtcDateTime);
+		await provisioning.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(legacyUserId), "fresh-start-op-2", clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext afterDb = fixture.CreateContext();
 		await Assert.ThrowsAsync<DeviceIdentitySupersededException>(() =>
@@ -371,9 +372,9 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		string otherDeviceId = TestData.NewId("dev-other");
 		string otherInstanceId = TestData.NewId("inst-other");
 		WireContracts.DeviceChallenge otherChallenge = await coordinator.RequestEnrollmentChallengeAsync(db, otherUserId, otherDeviceId, "key-other", otherSpki, otherInstanceId);
-		await coordinator.RegisterDeviceAsync(db, otherUserId, otherInstanceId, SignProof(otherChallenge, otherKey), approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(otherUserId), otherInstanceId, SignProof(otherChallenge, otherKey), approval: null);
 		// Even ended, that context is not this caller's.
-		await provisioning.StartNewAccountContextAsync(db, otherUserId, "fresh-start-op-other", clock.GetUtcNow().UtcDateTime);
+		await provisioning.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(otherUserId), "fresh-start-op-other", clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext afterDb = fixture.CreateContext();
 		int myUserId = await CreateLegacyUserAsync(afterDb);
@@ -401,7 +402,7 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		var (spkiA, keyA) = TestData.NewDeviceKey();
 		string instanceA = TestData.NewId("inst-a");
 		WireContracts.DeviceChallenge challengeA = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev-a"), "key-a", spkiA, instanceA);
-		await coordinator.RegisterDeviceAsync(db, legacyUserId, instanceA, SignProof(challengeA, keyA), approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), instanceA, SignProof(challengeA, keyA), approval: null);
 
 		// Install B is known to the old context too (a registration waiting for approval - the very
 		// state the fresh start exists for).
@@ -412,12 +413,12 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		Assert.Equal(WireContracts.ChallengePurpose.DeviceApproval, challengeB.Purpose);
 
 		// Install A starts over and enrolls into the successor as its first device.
-		Database.Entities.Sync.SyncAccountEntity successor = await provisioning.StartNewAccountContextAsync(db, legacyUserId, "fresh-start-op-sibling", clock.GetUtcNow().UtcDateTime);
+		Database.Entities.Sync.SyncAccountEntity successor = await provisioning.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(legacyUserId), "fresh-start-op-sibling", clock.GetUtcNow().UtcDateTime);
 		await using AppDbContext afterDb = fixture.CreateContext();
 		var (spkiA2, keyA2) = TestData.NewDeviceKey();
 		string instanceA2 = TestData.NewId("inst-a2");
 		WireContracts.DeviceChallenge challengeA2 = await coordinator.RequestEnrollmentChallengeAsync(afterDb, legacyUserId, TestData.NewId("dev-a2"), "key-a2", spkiA2, instanceA2);
-		await coordinator.RegisterDeviceAsync(afterDb, legacyUserId, instanceA2, SignProof(challengeA2, keyA2), approval: null);
+		await coordinator.RegisterDeviceAsync(afterDb, await fixture.BootstrapAsync(legacyUserId), instanceA2, SignProof(challengeA2, keyA2), approval: null);
 
 		// Install B presents what it still holds and is told the exact reason.
 		await using AppDbContext siblingDb = fixture.CreateContext();
@@ -451,15 +452,15 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		var (spki, key) = TestData.NewDeviceKey();
 		WireContracts.DeviceChallenge challenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, TestData.NewId("dev"), "key-1", spki, localInstanceId);
-		await coordinator.RegisterDeviceAsync(db, legacyUserId, localInstanceId, SignProof(challenge, key), approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challenge, key), approval: null);
 
-		await provisioning.StartNewAccountContextAsync(db, legacyUserId, "fresh-start-op-3", clock.GetUtcNow().UtcDateTime);
+		await provisioning.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(legacyUserId), "fresh-start-op-3", clock.GetUtcNow().UtcDateTime);
 
 		// New registration (as a fresh start mints), but the copy id of the context just left.
 		await using AppDbContext afterDb = fixture.CreateContext();
 		var (spki2, key2) = TestData.NewDeviceKey();
 		WireContracts.DeviceChallenge challenge2 = await coordinator.RequestEnrollmentChallengeAsync(afterDb, legacyUserId, TestData.NewId("dev-2"), "key-2", spki2, localInstanceId);
-		await Assert.ThrowsAsync<DeviceIdentitySupersededException>(() =>
-			coordinator.RegisterDeviceAsync(afterDb, legacyUserId, localInstanceId, SignProof(challenge2, key2), approval: null));
+		await Assert.ThrowsAsync<DeviceIdentitySupersededException>(async () =>
+			await coordinator.RegisterDeviceAsync(afterDb, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(challenge2, key2), approval: null));
 	}
 }

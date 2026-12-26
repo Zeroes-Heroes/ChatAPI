@@ -14,7 +14,11 @@ internal class SyncDeviceRegistrationConfiguration : IEntityTypeConfiguration<Sy
 				"(\"TrustState\" = 2 AND \"RevokedAtUtc\" IS NOT NULL) OR (\"TrustState\" != 2 AND \"RevokedAtUtc\" IS NULL)"));
 
 		builder.HasKey(e => e.Id);
-		builder.Property(e => e.Id).HasMaxLength(100);
+		builder.HasOne<Database.Entities.UserDeviceEntity>()
+			.WithMany()
+			.HasForeignKey(e => e.UserDeviceId)
+			.OnDelete(DeleteBehavior.Restrict);
+		builder.Property(e => e.Id).HasMaxLength(128);
 		builder.Property(e => e.AccountId).HasMaxLength(100);
 
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
@@ -24,7 +28,7 @@ internal class SyncDeviceRegistrationConfiguration : IEntityTypeConfiguration<Sy
 		builder.Property(e => e.TrustState).IsRequired().HasConversion<int>();
 		builder.Property(e => e.TrustVersion).IsRequired();
 		builder.Property(e => e.IsFirstDevice).IsRequired();
-		builder.Property(e => e.ApprovedByDeviceRegistrationId).HasMaxLength(100);
+		builder.Property(e => e.ApprovedByDeviceRegistrationId).HasMaxLength(128);
 
 		// Covering unique index so children can tie (AccountId, DeviceRegistrationId) with a composite FK.
 		builder.HasAlternateKey(e => new { e.AccountId, e.Id }).HasName("AK_SyncDeviceRegistrations_AccountId_Id");

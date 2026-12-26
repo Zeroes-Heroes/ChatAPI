@@ -13,11 +13,11 @@ namespace Services.Recovery.Interface;
 /// </summary>
 public interface IRecoveryEnvelopeService
 {
-	/// <summary>Every stored version (newest first), plus the version a new upload must use.</summary>
+	/// <summary>Every readable version (newest first), plus the version a new upload must use.</summary>
 	Task<WireContracts.RecoveryEnvelopeView> GetCurrentAsync(AppDbContext db, string accountId, CancellationToken ct = default);
 
 	/// <summary>
-	/// The accepted versions for the bootstrap recovery route: every version ever stored for this account
+	/// The accepted versions for the bootstrap recovery route: every readable version stored for this account
 	/// context, newest first. The server cannot tell which attempt the system password manager actually
 	/// kept, so none is ever retired and no interrupted setup can drop the secret the user holds.
 	/// </summary>
@@ -28,7 +28,7 @@ public interface IRecoveryEnvelopeService
 	/// -> session locks and re-runs the shared current-trust policy under them, so authority granted at
 	/// HTTP entry cannot be used after a concurrent revocation/fresh start commits.
 	/// </summary>
-	/// <exception cref="RecoveryEnvelopeInvalidException">Malformed envelope, out-of-bounds KDF metadata, a stale version, or too many unconfirmed attempts.</exception>
+	/// <exception cref="RecoveryEnvelopeInvalidException">Malformed envelope, out-of-bounds KDF metadata, a stale version, or too many unconfirmed attempts within 24 hours.</exception>
 	/// <exception cref="RecoveryAlreadySetUpException">This account context already has a confirmed recovery password.</exception>
 	/// <exception cref="Services.Sessions.SessionNotTrustedException">The caller is no longer trusted at commit time.</exception>
 	Task<WireContracts.RecoveryEnvelopeView> StoreAsync(
@@ -46,7 +46,7 @@ public interface IRecoveryEnvelopeService
 		AppDbContext db, ClaimsPrincipal caller, string version, DateTime now, CancellationToken ct = default);
 
 	/// <summary>
-	/// Every escrowed author key for this account context's stored versions. Sealed to the version's
+	/// Every readable escrowed author key for this account context's stored versions. Sealed to the version's
 	/// verification key, so only a device that opened the envelope can read them.
 	/// </summary>
 	Task<IReadOnlyList<WireContracts.AuthorKeyEscrowEntry>> GetAuthorKeyEscrowsAsync(

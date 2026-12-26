@@ -8,6 +8,7 @@ using Services.Extensions;
 using Services.Recovery;
 using Services.Recovery.Interface;
 using Services.Sessions;
+using Services.Sessions.Authorization;
 using Services.Sessions.Interface;
 using WireContracts = Services.Sync.Contracts;
 
@@ -29,6 +30,7 @@ public class RecoveryController(
 	IRecoveryEnvelopeService envelopeService,
 	IRecoveryEnrollmentCoordinator recoveryEnrollment,
 	IDeviceApprovalService approvalService,
+	ISessionTrustChecker trustChecker,
 	ISyncAccountProvisioningService accountProvisioning,
 	TimeProvider timeProvider) : ControllerBase
 {
@@ -119,7 +121,7 @@ public class RecoveryController(
 		[FromBody] WireContracts.DeviceChallengeRequest request, CancellationToken ct)
 	{
 		if (!Services.Crypto.Base64Url.TryDecode(request.PublicKey.Spki, out byte[] spki)
-			|| !RestrictedAsciiId.IsValid(request.DeviceRegistrationId)
+			|| !Services.Crypto.P256PublicKey.IsValid(spki) || !RestrictedAsciiId.IsValid(request.DeviceRegistrationId)
 			|| !RestrictedAsciiId.IsValid(request.PublicKey.KeyId)
 			|| !RestrictedAsciiId.IsValid(request.LocalInstanceId))
 		{
@@ -169,7 +171,12 @@ public class RecoveryController(
 
 		try
 		{
-			return await recoveryEnrollment.RegisterWithRecoveryAsync(db, User.Id(), request, ct);
+			return await recoveryEnrollment.RegisterWithRecoveryAsync(db, BootstrapCredential.From(User), request, ct);
+		}
+		catch (SmsVerificationRequiredException)
+		{
+			Response.Headers[BootstrapCredential.RejectionHeader] = "true";
+			return StatusCode(StatusCodes.Status403Forbidden);
 		}
 		catch (ChallengeInvalidException)
 		{
@@ -252,9 +259,17 @@ public class RecoveryController(
 			return BadRequest();
 		}
 
-		await approvalService.AcknowledgeHandoffAsync(
-			db, AccountContextId(), DeviceRegistrationId(), request.ChallengeId, timeProvider.GetUtcNow().UtcDateTime, ct);
-		return NoContent();
+		try
+		{
+			var trust = await Services.Sessions.Service.TrustedMutation.RunAsync(db, trustChecker, User,
+				() => approvalService.AcknowledgeHandoffAsync(
+					db, AccountContextId(), DeviceRegistrationId(), request.ChallengeId, timeProvider.GetUtcNow().UtcDateTime, ct), ct);
+			return trust.IsTrusted ? NoContent() : Unauthorized();
+		}
+		catch (SessionNotTrustedException)
+		{
+			return Unauthorized();
+		}
 	}
 
 	/// <summary>
@@ -286,9 +301,14 @@ public class RecoveryController(
 		try
 		{
 			SyncAccountEntity fresh = await accountProvisioning.StartNewAccountContextAsync(
-				db, legacyUserId, request.OperationId, timeProvider.GetUtcNow().UtcDateTime, ct);
+				db, BootstrapCredential.From(User), request.OperationId, timeProvider.GetUtcNow().UtcDateTime, ct);
 			// Set in the same insert that created it, for both the new and the resumed outcome.
 			return new WireContracts.NewAccountContextResult(fresh.Id, fresh.PreviousAccountId!);
+		}
+		catch (SmsVerificationRequiredException)
+		{
+			Response.Headers[BootstrapCredential.RejectionHeader] = "true";
+			return StatusCode(StatusCodes.Status403Forbidden);
 		}
 		catch (SessionNotTrustedException)
 		{

@@ -177,7 +177,7 @@ public class DeviceLogoutTests(DatabaseFixture fixture)
 		string localInstanceId = TestData.NewId("inst");
 		DeviceChallenge first = await enrollment.RequestEnrollmentChallengeAsync(db, account.LegacyUserId, deviceId, "key-1", spki, localInstanceId);
 		SessionTokens tokens = await enrollment.RegisterDeviceAsync(
-			db, account.LegacyUserId, localInstanceId, DeviceEnrollmentCoordinatorTests.SignProof(first, key), approval: null);
+			db, await fixture.BootstrapAsync(account.LegacyUserId), localInstanceId, DeviceEnrollmentCoordinatorTests.SignProof(first, key), approval: null);
 		DeviceChallenge again = await enrollment.RequestEnrollmentChallengeAsync(db, account.LegacyUserId, deviceId, "key-1", spki, localInstanceId);
 		DateTime logoutStarted = clock.GetUtcNow().UtcDateTime;
 		clock.Advance(TimeSpan.FromSeconds(1));
@@ -191,7 +191,7 @@ public class DeviceLogoutTests(DatabaseFixture fixture)
 		{
 			await holder.Database.ExecuteSqlInterpolatedAsync($"""SELECT 1 FROM "SyncAccounts" WHERE "Id" = {account.Id} FOR UPDATE""");
 			signIn = enrollment.RegisterDeviceAsync(
-				signInDb, account.LegacyUserId, localInstanceId, DeviceEnrollmentCoordinatorTests.SignProof(again, key), approval: null);
+				signInDb, await fixture.BootstrapAsync(account.LegacyUserId), localInstanceId, DeviceEnrollmentCoordinatorTests.SignProof(again, key), approval: null);
 			await WaitForBlockedAsync(1);
 			logout = _service.LogOutDeviceAsync(logoutDb, account.Id, deviceId, tokens.Session.SessionId, logoutStarted);
 			await WaitForBlockedAsync(2);

@@ -318,6 +318,12 @@ public sealed class ChatMembershipService(
 		SyncMembershipEntity? actorStint = await db.SyncMemberships
 			.FirstOrDefaultAsync(m => m.ChatId == chatId && m.AccountId == actorAccount.Id && m.State == SyncMembershipState.Active, ct);
 
+		if (actorStint is null && !await db.SyncMemberships.AnyAsync(
+			m => m.ChatId == chatId && m.AccountId == actorAccount.Id, ct))
+		{
+			throw new ChatMembershipRefusedException("Chat not found.", HttpStatusCode.NotFound);
+		}
+
 		return new MutationContext(legacyChat, chat, actorLegacyUserId, actorAccount, actorStint, now);
 	}
 
@@ -611,15 +617,8 @@ public sealed class ChatMembershipService(
 
 		if (context.ActorStint is null)
 		{
-			// Already left/removed - same answer as the first attempt, nothing written.
-			bool everMember = await db.SyncMemberships.AsNoTracking()
-				.AnyAsync(m => m.ChatId == context.Chat.Id && m.AccountId == context.ActorAccount.Id, ct);
-			if (!everMember)
-			{
-				throw new ChatMembershipForbiddenException("You are not a participant of this chat.");
-			}
-
-			return await CompleteAsync(context, [], [], [], context.ActorLegacyUserId, ct, changed: false);
+			return new MutationOutcome(new ChatMembershipChange(context.LegacyChat.Id, true, true,
+				[], [], [], [], null), [], changed: false);
 		}
 
 		await FreezeAsync(context, context.ActorStint, SyncMembershipEndReason.Left, endedByAccountId: null, ct);
@@ -1037,7 +1036,7 @@ public sealed class ChatMembershipService(
 		// row says - its current participants, with full history of the chat - so every later decision
 		// comes from the membership model instead of the legacy user list.
 		chat = await ProjectAsync(
-			legacyChat.Id, legacyChat.Name, [.. legacyChat.Users.Select(u => u.Id)], timeProvider.GetUtcNow().UtcDateTime, ct);
+			legacyChat.Id, SyncChatIdentity.ProjectName(legacyChat.Name), [.. legacyChat.Users.Select(u => u.Id)], timeProvider.GetUtcNow().UtcDateTime, ct);
 		await db.SaveChangesAsync(ct);
 		return chat;
 	}

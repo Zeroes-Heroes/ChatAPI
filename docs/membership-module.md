@@ -130,12 +130,16 @@ broadcast only ever runs after a successful commit.
   (`ChatMembershipRefusedException`), so a refused attempt cannot leave half a projection or a journal
   entry behind.
 
+New chat names are limited to 200 Unicode characters. Projection takes the first 200 characters
+of a longer legacy name and leaves the original intact. Add, remove and leave return the same
+404 for a caller who has never held a membership as for a missing chat.
+
 ## Idempotence and recovery
 
 - Adding an already-active participant is a conflict (never a second stint). Removing someone who is
-  already frozen, or leaving a chat already left, answers with the current state and writes nothing -
-  so a lost response followed by a retry converges instead of producing a second, differently-labelled
-  outcome. Nothing is broadcast twice.
+  already frozen returns the current state to the active caller. A leave request from a former
+  member returns an archived view with empty `ActiveUserIds` and no actor. Neither retry writes
+  another change or broadcasts again.
 - A crash between commit and broadcast loses only the live event; the next `get-chats` re-derives
   membership from the committed rows.
 - `MembershipId` is a fresh lowercase UUID per stint: a rejoin never reopens the old one, so its frozen

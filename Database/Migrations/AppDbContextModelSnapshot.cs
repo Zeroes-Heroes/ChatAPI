@@ -17,7 +17,7 @@ namespace Database.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.6")
+                .HasAnnotation("ProductVersion", "8.0.7")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -272,8 +272,8 @@ namespace Database.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<int>("LegacyMessageId")
                         .HasColumnType("integer");
@@ -313,8 +313,8 @@ namespace Database.Migrations
 
                     b.Property<string>("RegisteredByDeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<byte[]>("Spki")
                         .IsRequired()
@@ -342,8 +342,8 @@ namespace Database.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<string>("AuthorKeyId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("AuthorKeyVersion")
                         .IsRequired()
@@ -360,8 +360,8 @@ namespace Database.Migrations
 
                     b.Property<string>("CreatedByDeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<byte[]>("EphemeralSpki")
                         .IsRequired()
@@ -435,8 +435,8 @@ namespace Database.Migrations
 
                     b.Property<string>("PendingDeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<byte[]>("Tag")
                         .IsRequired()
@@ -595,13 +595,13 @@ namespace Database.Migrations
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("LocalInstanceId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime>("ServerReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -641,8 +641,8 @@ namespace Database.Migrations
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -661,8 +661,8 @@ namespace Database.Migrations
 
                     b.Property<string>("LocalInstanceId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("MembershipId")
                         .HasMaxLength(100)
@@ -730,8 +730,8 @@ namespace Database.Migrations
 
                     b.Property<string>("ApprovingDeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("ApprovingSessionId")
                         .IsRequired()
@@ -749,8 +749,8 @@ namespace Database.Migrations
 
                     b.Property<string>("PendingDeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("PendingKeyId")
                         .IsRequired()
@@ -759,8 +759,8 @@ namespace Database.Migrations
 
                     b.Property<string>("PendingLocalInstanceId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<byte[]>("PendingPublicKeySpki")
                         .IsRequired()
@@ -812,8 +812,8 @@ namespace Database.Migrations
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -824,8 +824,8 @@ namespace Database.Migrations
                         .HasColumnType("character varying(128)");
 
                     b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<byte[]>("Nonce")
                         .IsRequired()
@@ -872,8 +872,8 @@ namespace Database.Migrations
             modelBuilder.Entity("Database.Entities.Sync.SyncDeviceRegistrationEntity", b =>
                 {
                     b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("AccountId")
                         .IsRequired()
@@ -881,8 +881,8 @@ namespace Database.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<string>("ApprovedByDeviceRegistrationId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -908,6 +908,9 @@ namespace Database.Migrations
                     b.Property<long>("TrustVersion")
                         .HasColumnType("bigint");
 
+                    b.Property<int?>("UserDeviceId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasAlternateKey("AccountId", "Id")
@@ -917,6 +920,8 @@ namespace Database.Migrations
                         .IsUnique()
                         .HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_FirstDevice")
                         .HasFilter("\"IsFirstDevice\" = TRUE");
+
+                    b.HasIndex("UserDeviceId");
 
                     b.HasIndex("AccountId", "ApprovedByDeviceRegistrationId")
                         .HasDatabaseName("IX_SyncDeviceRegistrations_AccountId_ApprovedByDeviceRegistrationId");
@@ -946,8 +951,8 @@ namespace Database.Migrations
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime?>("EndedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -961,8 +966,8 @@ namespace Database.Migrations
 
                     b.Property<string>("LocalInstanceId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime?>("RefreshTokenExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -1009,8 +1014,8 @@ namespace Database.Migrations
             modelBuilder.Entity("Database.Entities.Sync.SyncLegacyMessageDeviceStateEntity", b =>
                 {
                     b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<int>("LegacyMessageId")
                         .HasColumnType("integer");
@@ -1030,8 +1035,8 @@ namespace Database.Migrations
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("MembershipId")
                         .IsRequired()
@@ -1116,16 +1121,16 @@ namespace Database.Migrations
             modelBuilder.Entity("Database.Entities.Sync.SyncLocalInstanceEntity", b =>
                 {
                     b.Property<string>("Id")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime?>("InitialRestoreCompletedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -1449,12 +1454,12 @@ namespace Database.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<string>("DeviceRegistrationId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("AccountId")
                         .IsRequired()
@@ -1509,8 +1514,8 @@ namespace Database.Migrations
 
                     b.Property<string>("AuthorKeyId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("AuthorKeyVersion")
                         .IsRequired()
@@ -1694,12 +1699,12 @@ namespace Database.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<string>("DeviceRegistrationId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("LocalInstanceId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("ClientOperationId")
                         .HasMaxLength(150)
@@ -1874,8 +1879,8 @@ namespace Database.Migrations
             modelBuilder.Entity("Database.Entities.Sync.SyncPushRegistrationEntity", b =>
                 {
                     b.Property<string>("DeviceRegistrationId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -2020,8 +2025,8 @@ namespace Database.Migrations
 
                     b.Property<string>("CreatedByDeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("FormatVersion")
                         .IsRequired()
@@ -2247,8 +2252,8 @@ namespace Database.Migrations
 
                     b.Property<string>("DeviceRegistrationId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<string>("DeviceSessionId")
                         .IsRequired()
@@ -2263,8 +2268,8 @@ namespace Database.Migrations
 
                     b.Property<string>("LocalInstanceId")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<int>("Mode")
                         .HasColumnType("integer");
@@ -2388,11 +2393,16 @@ namespace Database.Migrations
                     b.Property<int>("UserId")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("VerificationId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DeviceNotificationsConfigId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "DeviceId")
+                        .IsUnique()
+                        .HasFilter("\"VerificationId\" IS NOT NULL");
 
                     b.ToTable("UserDevices", (string)null);
                 });
@@ -2828,6 +2838,11 @@ namespace Database.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_SyncDeviceRegistrations_AccountId_SyncAccounts_Id");
+
+                    b.HasOne("Database.Entities.UserDeviceEntity", null)
+                        .WithMany()
+                        .HasForeignKey("UserDeviceId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Database.Entities.Sync.SyncDeviceRegistrationEntity", "ApprovedByDevice")
                         .WithMany()

@@ -219,7 +219,7 @@ public static class ServiceCollectionExtension
 			};
 		});
 
-		services.AddSingleton<IAuthorizationHandler, BootstrapAuthorizationHandler>();
+		services.AddScoped<IAuthorizationHandler, BootstrapAuthorizationHandler>();
 		services.AddScoped<IAuthorizationHandler, AppSessionAuthorizationHandler>();
 
 		return services.AddAuthorization(options =>
@@ -230,7 +230,7 @@ public static class ServiceCollectionExtension
 			// not merely a validly-signed, unexpired JWT. This is what stops the legacy bootstrap
 			// token (phone+SMS+PIN only, no device proof) from remaining an unrestricted-access bypass:
 			// it never carries an "app" token_purpose claim, so it fails this requirement's very first
-			// check. The two device-enrollment endpoints use the separate, narrower "Bootstrap" policy
+			// check. The enrollment and recovery endpoints use the separate, narrower "Bootstrap" policy
 			// instead (AuthorizationController's SMS endpoints stay [AllowAnonymous], unaffected).
 			options.DefaultPolicy = new AuthorizationPolicyBuilder()
 				.RequireAuthenticatedUser()

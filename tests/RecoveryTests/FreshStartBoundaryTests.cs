@@ -45,7 +45,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		var (spki, _) = TestData.NewDeviceKey();
 		SyncDeviceRegistrationEntity oldDevice = await TestData.CreateTrustedDeviceAsync(db, old, spki, "key-1");
 
-		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "fresh-start-op-1", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "fresh-start-op-1", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		Assert.NotEqual(old.Id, fresh.Id);
 		Assert.Equal(old.Id, fresh.PreviousAccountId);
@@ -69,7 +69,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		UserEntity user = await db.Users.SingleAsync(u => u.Id == old.LegacyUserId);
 		ChatEntity oldChat = await CreateLegacyChatAsync(db, user);
 
-		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "fresh-start-op-2", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "fresh-start-op-2", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext readDb = fixture.CreateContext();
 		IAccountContextBoundary boundary = new AccountContextBoundary(readDb, new StubConnections());
@@ -87,7 +87,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		await using AppDbContext db = fixture.CreateContext();
 		SyncAccountEntity old = await TestData.CreateAccountAsync(db);
 		UserEntity user = await db.Users.SingleAsync(u => u.Id == old.LegacyUserId);
-		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "fresh-start-op-3", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "fresh-start-op-3", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		ChatEntity newChat = await CreateLegacyChatAsync(db, user);
 
@@ -120,7 +120,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		SyncAccountEntity old = await TestData.CreateAccountAsync(db);
 		UserEntity user = await db.Users.SingleAsync(u => u.Id == old.LegacyUserId);
 		ChatEntity oldChat = await CreateLegacyChatAsync(db, user);
-		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "fresh-start-op-4", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "fresh-start-op-4", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		// Both contexts of the SAME phone have a live connection; SignalR's user-id fan-out cannot tell
 		// them apart, which is exactly what this boundary exists for.
@@ -150,7 +150,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		UserEntity user = await db.Users.SingleAsync(u => u.Id == old.LegacyUserId);
 		UserEntity peer = await db.Users.SingleAsync(u => u.Id == other.LegacyUserId);
 		ChatEntity oldChat = await CreateLegacyChatAsync(db, user, peer);
-		await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "fresh-start-op-5", ctx.Clock.GetUtcNow().UtcDateTime);
+		await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "fresh-start-op-5", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext readDb = fixture.CreateContext();
 		IAccountContextBoundary boundary = new AccountContextBoundary(readDb, new StubConnections());
@@ -191,7 +191,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		Task<SyncAccountEntity> freshStart = Task.Run(async () =>
 		{
 			await using AppDbContext freshDb = fixture.CreateContext();
-			return await ctx.Accounts.StartNewAccountContextAsync(freshDb, old.LegacyUserId, "fresh-start-op-6", ctx.Clock.GetUtcNow().UtcDateTime);
+			return await ctx.Accounts.StartNewAccountContextAsync(freshDb, await fixture.BootstrapAsync(old.LegacyUserId), "fresh-start-op-6", ctx.Clock.GetUtcNow().UtcDateTime);
 		});
 
 		// The writer commits its chat first; the fresh start is still blocked on the device/session locks.
@@ -219,7 +219,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		await using AppDbContext db = fixture.CreateContext();
 		SyncAccountEntity old = await TestData.CreateAccountAsync(db);
 
-		SyncAccountEntity first = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "op-retry", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity first = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "op-retry", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		// The successor is in use by the time the retry arrives: a device and a session of its own.
 		var (spki, _) = TestData.NewDeviceKey();
@@ -228,7 +228,7 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		await TestData.CreateSessionAsync(db, first, successorDevice, successorInstance, "raw-token-successor");
 
 		await using AppDbContext retryDb = fixture.CreateContext();
-		SyncAccountEntity resumed = await ctx.Accounts.StartNewAccountContextAsync(retryDb, old.LegacyUserId, "op-retry", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity resumed = await ctx.Accounts.StartNewAccountContextAsync(retryDb, await fixture.BootstrapAsync(old.LegacyUserId), "op-retry", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		Assert.Equal(first.Id, resumed.Id);
 		Assert.Equal(old.Id, resumed.PreviousAccountId);
@@ -248,10 +248,10 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		SyncAccountEntity old = await TestData.CreateAccountAsync(db);
 		DateTime began = ctx.Clock.GetUtcNow().UtcDateTime;
 		ctx.Clock.Advance(TimeSpan.FromSeconds(1));
-		SyncAccountEntity other = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "op-other", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity other = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "op-other", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext slowDb = fixture.CreateContext();
-		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(slowDb, old.LegacyUserId, "op-slow", began);
+		SyncAccountEntity fresh = await ctx.Accounts.StartNewAccountContextAsync(slowDb, await fixture.BootstrapAsync(old.LegacyUserId), "op-slow", began);
 
 		Assert.Equal(other.Id, fresh.PreviousAccountId);
 		await using AppDbContext verifyDb = fixture.CreateContext();
@@ -266,17 +266,17 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		await using AppDbContext db = fixture.CreateContext();
 		SyncAccountEntity old = await TestData.CreateAccountAsync(db);
 
-		SyncAccountEntity first = await ctx.Accounts.StartNewAccountContextAsync(db, old.LegacyUserId, "op-1", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity first = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(old.LegacyUserId), "op-1", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext secondDb = fixture.CreateContext();
-		SyncAccountEntity second = await ctx.Accounts.StartNewAccountContextAsync(secondDb, old.LegacyUserId, "op-2", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity second = await ctx.Accounts.StartNewAccountContextAsync(secondDb, await fixture.BootstrapAsync(old.LegacyUserId), "op-2", ctx.Clock.GetUtcNow().UtcDateTime);
 		Assert.NotEqual(first.Id, second.Id);
 		Assert.Equal(first.Id, second.PreviousAccountId);
 
 		// "op-1" now names an ENDED context: retrying it must not resurrect it, and must not end "op-2"'s.
 		await using AppDbContext staleDb = fixture.CreateContext();
-		await Assert.ThrowsAsync<Services.Sessions.SessionNotTrustedException>(() =>
-			ctx.Accounts.StartNewAccountContextAsync(staleDb, old.LegacyUserId, "op-1", ctx.Clock.GetUtcNow().UtcDateTime));
+		await Assert.ThrowsAsync<Services.Sessions.SessionNotTrustedException>(async () =>
+			await ctx.Accounts.StartNewAccountContextAsync(staleDb, await fixture.BootstrapAsync(old.LegacyUserId), "op-1", ctx.Clock.GetUtcNow().UtcDateTime));
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		Assert.Null((await verifyDb.SyncAccounts.SingleAsync(a => a.Id == second.Id)).EndedAtUtc);
@@ -292,10 +292,10 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		SyncAccountEntity mine = await TestData.CreateAccountAsync(db);
 		SyncAccountEntity theirs = await TestData.CreateAccountAsync(db);
 
-		SyncAccountEntity theirSuccessor = await ctx.Accounts.StartNewAccountContextAsync(db, theirs.LegacyUserId, "shared-op", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity theirSuccessor = await ctx.Accounts.StartNewAccountContextAsync(db, await fixture.BootstrapAsync(theirs.LegacyUserId), "shared-op", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		await using AppDbContext mineDb = fixture.CreateContext();
-		SyncAccountEntity mySuccessor = await ctx.Accounts.StartNewAccountContextAsync(mineDb, mine.LegacyUserId, "shared-op", ctx.Clock.GetUtcNow().UtcDateTime);
+		SyncAccountEntity mySuccessor = await ctx.Accounts.StartNewAccountContextAsync(mineDb, await fixture.BootstrapAsync(mine.LegacyUserId), "shared-op", ctx.Clock.GetUtcNow().UtcDateTime);
 
 		Assert.NotEqual(theirSuccessor.Id, mySuccessor.Id);
 		Assert.Equal(mine.Id, mySuccessor.PreviousAccountId);

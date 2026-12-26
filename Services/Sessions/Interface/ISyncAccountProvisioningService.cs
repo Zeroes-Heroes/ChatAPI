@@ -1,5 +1,6 @@
 using Database.Context;
 using Database.Entities.Sync;
+using Services.Sessions.Authorization;
 
 namespace Services.Sessions.Interface;
 
@@ -31,5 +32,5 @@ public interface ISyncAccountProvisioningService
 	/// user-requested fresh start carries a new operation id and so really does start over.
 	/// </summary>
 	/// <exception cref="SessionNotTrustedException">The legacy user has no active context to supersede (nothing to start over from), or this operation's own context has since been superseded - which is never resurrected, so the caller must start a new operation.</exception>
-	Task<SyncAccountEntity> StartNewAccountContextAsync(AppDbContext db, int legacyUserId, string freshStartOperationId, DateTime now, CancellationToken ct = default);
+	Task<SyncAccountEntity> StartNewAccountContextAsync(AppDbContext db, BootstrapCredential credential, string freshStartOperationId, DateTime now, CancellationToken ct = default);
 }

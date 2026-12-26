@@ -26,11 +26,11 @@ internal class SyncDeviceApprovalGrantConfiguration : IEntityTypeConfiguration<S
 		builder.Property(e => e.ChallengeId).HasMaxLength(128);
 
 		builder.Property(e => e.AccountId).HasMaxLength(100).IsRequired();
-		builder.Property(e => e.PendingDeviceRegistrationId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.PendingDeviceRegistrationId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.PendingKeyId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.PendingPublicKeySpki).IsRequired();
-		builder.Property(e => e.PendingLocalInstanceId).HasMaxLength(100).IsRequired();
-		builder.Property(e => e.ApprovingDeviceRegistrationId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.PendingLocalInstanceId).HasMaxLength(128).IsRequired();
+		builder.Property(e => e.ApprovingDeviceRegistrationId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.ApprovingSessionId).HasMaxLength(100).IsRequired();
 		builder.Property(e => e.Signature).IsRequired();
 		builder.Property(e => e.ExpiresAtUtc).IsRequired();

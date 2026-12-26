@@ -39,6 +39,70 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task RecoveryRegistration_RechecksTheContextEvenWhenTheOldAccountIsTracked()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, _, _, recoveryKey) = await SeedAccountWithEnvelopeAsync(db, ctx);
+		var credential = await fixture.BootstrapAsync(account.LegacyUserId);
+		var (spki, key) = TestData.NewDeviceKey();
+		string instance = TestData.NewId("inst");
+		var coordinator = ctx.RecoveryEnrollment(db);
+		var bootstrap = await coordinator.RequestRecoveryChallengeAsync(db, account.LegacyUserId, TestData.NewId("dev"), "key", spki, instance);
+		await using var other = fixture.CreateContext();
+		await ctx.Accounts.StartNewAccountContextAsync(other, credential, "start", ctx.Clock.GetUtcNow().UtcDateTime);
+		await Assert.ThrowsAsync<SessionNotTrustedException>(() => coordinator.RegisterWithRecoveryAsync(db, credential,
+			new(instance, RecoveryTestContext.Sign("chat-device-proof-v1", bootstrap.Challenge, key), "1",
+				RecoveryTestContext.Sign("chat-recovery-proof-v1", bootstrap.Challenge, recoveryKey))));
+		Assert.False(await db.SyncDeviceSessions.AnyAsync(s => s.DeviceRegistrationId == bootstrap.Challenge.DeviceRegistrationId));
+	}
+
+	[Fact]
+	public async Task HandoffAcknowledgement_RefusesALostSession()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, device, session, _) = await SeedAccountWithEnvelopeAsync(db, ctx);
+		var caller = ctx.AppSessionPrincipal(account.LegacyUserId, account.Id, session.Id, device.Id, session.LocalInstanceId, device.TrustVersion);
+		var controller = new Turbo.Controllers.Recovery.Controller.RecoveryController(db, ctx.Envelopes(db),
+			ctx.RecoveryEnrollment(db), ctx.Approvals, new Services.Sessions.Service.SessionTrustChecker(db, ctx.Clock), ctx.Accounts, ctx.Clock)
+		{
+			ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = caller } }
+		};
+		Assert.IsType<Microsoft.AspNetCore.Mvc.NoContentResult>(await controller.AcknowledgeHandoff(new("request"), default));
+		await ctx.Trust.LogOutDeviceAsync(db, account.Id, device.Id, session.Id, ctx.Clock.GetUtcNow().UtcDateTime);
+		Assert.IsType<Microsoft.AspNetCore.Mvc.UnauthorizedResult>(await controller.AcknowledgeHandoff(new("request"), default));
+	}
+
+	[Fact]
+	public async Task Challenges_RejectInvalidPublicKeysAndLimitBindingRequestsPerSession()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, device, session, _) = await SeedAccountWithEnvelopeAsync(db, ctx);
+		var controller = new Turbo.Controllers.DeviceSession.Controller.DeviceSessionController(db, ctx.Enrollment(),
+			new Services.Sessions.Service.SessionRefreshCoordinator(ctx.Challenges, ctx.Proofs, null!), ctx.Trust,
+			new FakeSessionRevocationNotifier(), ctx.Clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<Turbo.Controllers.DeviceSession.Controller.DeviceSessionController>.Instance)
+		{
+			ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+			{
+				User = ctx.AppSessionPrincipal(account.LegacyUserId, account.Id, session.Id, device.Id, session.LocalInstanceId, device.TrustVersion)
+			} }
+		};
+		foreach (byte[] bytes in new byte[][] { [1, 2, 3], [.. device.PublicKeySpki, 0] })
+		{
+			var result = await controller.RequestChallenge(new(TestData.NewId("device"), new("key", Base64Url.Encode(bytes)), "instance"), default);
+			Assert.IsType<Microsoft.AspNetCore.Mvc.BadRequestResult>(result.Result);
+		}
+		for (int i = 0; i < 10; i++)
+			Assert.NotNull((await controller.RequestSessionBindingChallenge(new(session.Id, TestData.NewId("op")), default)).Value);
+		var limited = await controller.RequestSessionBindingChallenge(new(session.Id, "another"), default);
+		Assert.Equal(429, Assert.IsType<Microsoft.AspNetCore.Mvc.StatusCodeResult>(limited.Result).StatusCode);
+		var unrelated = await controller.RequestSessionBindingChallenge(new(TestData.NewId("other"), "another"), default);
+		Assert.IsType<Microsoft.AspNetCore.Mvc.UnauthorizedResult>(unrelated.Result);
+	}
+
+	[Fact]
 	public async Task ValidSecret_OnANewDevice_RecoversTheOldContext_WhenNoRevocationHasHappened()
 	{
 		using RecoveryTestContext ctx = new();
@@ -56,7 +120,7 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		Assert.Equal(WireContracts.ChallengePurpose.Recovery, bootstrap.Challenge.Purpose);
 		Assert.Single(bootstrap.Candidates);
 
-		SessionTokens tokens = await coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, new RecoveryRegisterRequest(
+		SessionTokens tokens = await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), new RecoveryRegisterRequest(
 			localInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", bootstrap.Challenge, newKey),
 			bootstrap.Candidates[0].Version,
@@ -68,6 +132,7 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		SyncDeviceRegistrationEntity recovered = await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == newDeviceId);
 		Assert.Equal(Database.Enums.Sync.DeviceTrustState.Trusted, recovered.TrustState);
+		Assert.NotNull(recovered.UserDeviceId);
 		Assert.False(recovered.IsFirstDevice);
 		Assert.Null(recovered.ApprovedByDeviceRegistrationId);
 	}
@@ -98,8 +163,8 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 			coordinator.RequestRecoveryChallengeAsync(db, account.LegacyUserId, TestData.NewId("dev"), "key-other", newSpki, TestData.NewId("inst")));
 
 		// 2. Even the correct secret on an already-issued challenge cannot buy a session.
-		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() =>
-			coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, new RecoveryRegisterRequest(
+		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(async () =>
+			await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), new RecoveryRegisterRequest(
 				localInstanceId,
 				RecoveryTestContext.Sign("chat-device-proof-v1", beforeBarrier.Challenge, newKey),
 				beforeBarrier.Candidates[0].Version,
@@ -142,8 +207,8 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 			db, account.LegacyUserId, TestData.NewId("dev"), "key-new", newSpki, localInstanceId);
 		using ECDsa attackerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
-		await Assert.ThrowsAsync<DeviceProofInvalidException>(() =>
-			coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, new RecoveryRegisterRequest(
+		await Assert.ThrowsAsync<DeviceProofInvalidException>(async () =>
+			await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), new RecoveryRegisterRequest(
 				localInstanceId,
 				RecoveryTestContext.Sign("chat-device-proof-v1", bootstrap.Challenge, newKey),
 				bootstrap.Candidates[0].Version,
@@ -164,8 +229,8 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		RecoveryBootstrapChallenge first = await coordinator.RequestRecoveryChallengeAsync(db, account.LegacyUserId, deviceId, "key-new", newSpki, localInstanceId);
 		RecoveryBootstrapChallenge second = await coordinator.RequestRecoveryChallengeAsync(db, account.LegacyUserId, deviceId, "key-new", newSpki, localInstanceId);
 
-		await Assert.ThrowsAsync<DeviceProofInvalidException>(() =>
-			coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, new RecoveryRegisterRequest(
+		await Assert.ThrowsAsync<DeviceProofInvalidException>(async () =>
+			await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), new RecoveryRegisterRequest(
 				localInstanceId,
 				RecoveryTestContext.Sign("chat-device-proof-v1", second.Challenge, newKey),
 				second.Candidates[0].Version,
@@ -184,8 +249,8 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		RecoveryBootstrapChallenge bootstrap = await coordinator.RequestRecoveryChallengeAsync(
 			db, account.LegacyUserId, TestData.NewId("dev"), "key-new", newSpki, TestData.NewId("inst"));
 
-		await Assert.ThrowsAsync<ChallengeInvalidException>(() =>
-			coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, new RecoveryRegisterRequest(
+		await Assert.ThrowsAsync<ChallengeInvalidException>(async () =>
+			await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), new RecoveryRegisterRequest(
 				TestData.NewId("other-inst"),
 				RecoveryTestContext.Sign("chat-device-proof-v1", bootstrap.Challenge, newKey),
 				bootstrap.Candidates[0].Version,
@@ -223,9 +288,9 @@ public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 			bootstrap.Candidates[0].Version,
 			RecoveryTestContext.Sign("chat-recovery-proof-v1", bootstrap.Challenge, recoveryKey));
 
-		await coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, request);
+		await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), request);
 
-		await Assert.ThrowsAsync<ChallengeInvalidException>(() =>
-			coordinator.RegisterWithRecoveryAsync(db, account.LegacyUserId, request));
+		await Assert.ThrowsAsync<ChallengeInvalidException>(async () =>
+			await coordinator.RegisterWithRecoveryAsync(db, await fixture.BootstrapAsync(account.LegacyUserId), request));
 	}
 }

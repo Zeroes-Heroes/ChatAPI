@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Services.Crypto;
 using Services.Extensions;
 using Services.Sessions;
+using Services.Sessions.Authorization;
 using Services.Sessions.Interface;
 using WireContracts = Services.Sync.Contracts;
 
@@ -42,7 +43,8 @@ public class DeviceSessionController(
 	[HttpPost("challenge")]
 	public async Task<ActionResult<WireContracts.DeviceChallenge>> RequestChallenge([FromBody] WireContracts.DeviceChallengeRequest request, CancellationToken ct)
 	{
-		if (!Base64Url.TryDecode(request.PublicKey.Spki, out byte[] spki) || !RestrictedAsciiId.IsValid(request.DeviceRegistrationId)
+		if (!Base64Url.TryDecode(request.PublicKey.Spki, out byte[] spki)
+			|| !P256PublicKey.IsValid(spki) || !RestrictedAsciiId.IsValid(request.DeviceRegistrationId)
 			|| !RestrictedAsciiId.IsValid(request.PublicKey.KeyId) || !RestrictedAsciiId.IsValid(request.LocalInstanceId))
 		{
 			return BadRequest();
@@ -86,8 +88,13 @@ public class DeviceSessionController(
 		try
 		{
 			WireContracts.SessionTokens tokens = await enrollmentCoordinator.RegisterDeviceAsync(
-				db, User.Id(), request.LocalInstanceId, request.Proof, request.Approval, ct);
+				db, BootstrapCredential.From(User), request.LocalInstanceId, request.Proof, request.Approval, ct);
 			return tokens;
+		}
+		catch (SmsVerificationRequiredException)
+		{
+			Response.Headers[BootstrapCredential.RejectionHeader] = "true";
+			return StatusCode(StatusCodes.Status403Forbidden);
 		}
 		catch (ChallengeInvalidException)
 		{
@@ -123,6 +130,9 @@ public class DeviceSessionController(
 		{
 			return BadRequest();
 		}
+
+		if (!AnonymousRequestLimits.AllowChallenge(request.SessionId))
+			return StatusCode(StatusCodes.Status429TooManyRequests);
 
 		try
 		{

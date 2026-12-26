@@ -42,7 +42,8 @@ public sealed class PersonalRelationService(
 	public Task<Result<PersonalRelationChange>> BlockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default) =>
 		MutateAsync(actingUser, subjectLegacyUserId, async (actorId, now, token) =>
 		{
-			await PlaceBlockAsync(actorId, subjectLegacyUserId, now, token);
+			if (await PlaceBlockAsync(actorId, subjectLegacyUserId, now, token) == 0)
+				return;
 
 			// Kept from the legacy block path so the existing notification does not silently disappear; it
 			// carries no profile data.
@@ -108,7 +109,7 @@ public sealed class PersonalRelationService(
 			// Nothing to remove: answer with the current state, write nothing (idempotent retry).
 		}, ct);
 
-	private Task PlaceBlockAsync(int blockerId, int subjectId, DateTime now, CancellationToken ct) =>
+	private Task<int> PlaceBlockAsync(int blockerId, int subjectId, DateTime now, CancellationToken ct) =>
 		// ONE conflict-tolerant statement rather than read-then-insert. TrustedMutation locks the
 		// caller's DEVICE row, which serializes two attempts from the same device but NOT two devices
 		// of the same account blocking the same person at the same moment - and a retry after a lost
@@ -125,9 +126,8 @@ public sealed class PersonalRelationService(
 			VALUES ({blockerId}, {subjectId}, {now}, NULL)
 			ON CONFLICT ("BlockerUserId", "SubjectUserId") DO UPDATE
 			SET "LiftedAtUtc" = NULL,
-			    "CreatedAtUtc" = CASE WHEN "SyncPersonalBlocks"."LiftedAtUtc" IS NULL
-			                          THEN "SyncPersonalBlocks"."CreatedAtUtc"
-			                          ELSE EXCLUDED."CreatedAtUtc" END
+			    "CreatedAtUtc" = EXCLUDED."CreatedAtUtc"
+			WHERE "SyncPersonalBlocks"."LiftedAtUtc" IS NOT NULL
 			""", ct);
 
 	/// <summary>

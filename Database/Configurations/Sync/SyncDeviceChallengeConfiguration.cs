@@ -28,7 +28,7 @@ internal class SyncDeviceChallengeConfiguration : IEntityTypeConfiguration<SyncD
 
 		builder.Property(e => e.Purpose).IsRequired().HasConversion<int>();
 		builder.Property(e => e.AccountId).IsRequired().HasMaxLength(100);
-		builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(100);
+		builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(128);
 		builder.Property(e => e.KeyId).IsRequired().HasMaxLength(128);
 		builder.Property(e => e.PublicKeySpki).IsRequired();
 		builder.Property(e => e.Nonce).IsRequired();
@@ -36,7 +36,7 @@ internal class SyncDeviceChallengeConfiguration : IEntityTypeConfiguration<SyncD
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 		builder.Property(e => e.SessionId).HasMaxLength(100);
 		builder.Property(e => e.RefreshOperationId).HasMaxLength(150);
-		builder.Property(e => e.LocalInstanceId).HasMaxLength(100);
+		builder.Property(e => e.LocalInstanceId).HasMaxLength(128);
 
 		// One-use: the exact 256-bit value can never be issued twice, independent of the ChallengeId
 		// the client sees - belt-and-braces alongside the ConsumedAtUtc atomic-claim column.

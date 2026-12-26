@@ -47,7 +47,8 @@ internal sealed class RecoveryTestContext : IDisposable
 	}
 
 	public IRecoveryEnvelopeService Envelopes(AppDbContext db) =>
-		new RecoveryEnvelopeService(Protector, new SessionTrustChecker(db, Clock));
+		new RecoveryEnvelopeService(Protector, new SessionTrustChecker(db, Clock),
+			Microsoft.Extensions.Logging.Abstractions.NullLogger<RecoveryEnvelopeService>.Instance);
 
 	public IRecoveryEnrollmentCoordinator RecoveryEnrollment(AppDbContext db)
 	{

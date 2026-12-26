@@ -19,7 +19,7 @@ internal class SyncAuthorKeyHandoffConfiguration : IEntityTypeConfiguration<Sync
 		builder.HasKey(e => e.ChallengeId);
 		builder.Property(e => e.ChallengeId).HasMaxLength(128);
 		builder.Property(e => e.AccountId).HasMaxLength(100).IsRequired();
-		builder.Property(e => e.PendingDeviceRegistrationId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.PendingDeviceRegistrationId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.EphemeralPublicKeySpki).IsRequired();
 		builder.Property(e => e.Nonce).IsRequired();
 		builder.Property(e => e.Ciphertext).IsRequired();

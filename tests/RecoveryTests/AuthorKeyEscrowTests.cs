@@ -55,6 +55,20 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task DamagedEscrow_DoesNotHideAValidMaximumLengthAuthorKey()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, caller, service, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var good = Entry("1", new string('a', 128));
+		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [Entry("1", "damaged"), good]),
+			ctx.Clock.GetUtcNow().UtcDateTime);
+		await db.SyncAuthorKeyEscrows.Where(e => e.AccountId == account.Id && e.AuthorKeyId == "damaged")
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.Tag, new byte[16]));
+		Assert.Equal(good, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+	}
+
+	[Fact]
 	public async Task StoredEntries_RoundTripByteForByte_AndAreNotReadableFromTheDatabaseAlone()
 	{
 		using RecoveryTestContext ctx = new();

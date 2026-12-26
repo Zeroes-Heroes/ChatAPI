@@ -244,3 +244,15 @@ retention of an older replica does not store it. Before the upgrade every replic
 secret folder mounted (`docs/replicas-rollout.md`), because a new one does not start without it.
 
 Rolling back drops both; nothing else refers to them. Stop the new replicas first, since they read the column.
+
+## Verified devices and sync identifiers
+
+`20261226101134_BindVerifiedDevicesAndAlignSyncIds` adds a nullable verification ID to
+`UserDevices` and a nullable foreign key from `SyncDeviceRegistrations` to that device.
+A filtered unique index permits one verified row per user and device ID. Existing rows start
+without a verification ID. Their next bootstrap requires SMS verification. Existing app sessions
+continue to use their own trust checks. The revocation guarantee applies once all replicas run
+the new checks.
+
+Author key, device registration and local instance IDs fit 128 characters throughout the sync
+tables. Downgrade requires all stored values to fit the former 100-character columns.

@@ -436,8 +436,10 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 		{
 			try
 			{
+				await using var tx = await enrollDb.Database.BeginTransactionAsync();
 				await enrollService.TryTrustPendingDeviceAsync(enrollDb, account.Id, pending.Id, approval: null, recoveryProofVerified: false, DateTime.UtcNow);
 				await enrollDb.SaveChangesAsync();
+				await tx.CommitAsync();
 				return true;
 			}
 			catch (DeviceApprovalRequiredException)
@@ -446,7 +448,9 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 			}
 		}
 
-		await Task.WhenAll(RevokeTask(), EnrollTask());
+		Task<bool> enrollment = EnrollTask();
+		await Task.WhenAll(RevokeTask(), enrollment);
+		Assert.False(await enrollment);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		var reloadedPending = await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == pending.Id);

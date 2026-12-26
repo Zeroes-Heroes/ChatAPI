@@ -34,6 +34,25 @@ public class RecoveryEnvelopeServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task UnopenableEnvelope_DoesNotHideOtherCandidatesOrReuseTheVersion()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, _, _, caller) = await SeedTrustedCallerAsync(db, ctx);
+		var service = ctx.Envelopes(db);
+		foreach (string version in new[] { "1", "2", "3" })
+			await service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, version).Request, ctx.Clock.GetUtcNow().UtcDateTime);
+
+		await db.SyncRecoveryEnvelopes.Where(e => e.AccountId == account.Id && e.RecoveryVersion == 2)
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.Tag, new byte[16]));
+		await db.SyncRecoveryEnvelopes.Where(e => e.AccountId == account.Id && e.RecoveryVersion == 3)
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, "unmounted"));
+		var view = await service.GetCurrentAsync(db, account.Id);
+		Assert.Equal("1", Assert.Single(view.Candidates).Version);
+		Assert.Equal("4", view.NextVersion);
+	}
+
+	[Fact]
 	public async Task StoredEnvelope_IsReturnedByteForByte_AndIsNotReadableFromTheDatabaseAlone()
 	{
 		using RecoveryTestContext ctx = new();
@@ -140,7 +159,7 @@ public class RecoveryEnvelopeServiceTests(DatabaseFixture fixture)
 
 		await using (AppDbContext freshDb = fixture.CreateContext())
 		{
-			await ctx.Accounts.StartNewAccountContextAsync(freshDb, account.LegacyUserId, "fresh-start-op-1", ctx.Clock.GetUtcNow().UtcDateTime);
+			await ctx.Accounts.StartNewAccountContextAsync(freshDb, await fixture.BootstrapAsync(account.LegacyUserId), "fresh-start-op-1", ctx.Clock.GetUtcNow().UtcDateTime);
 		}
 
 		await Assert.ThrowsAsync<SessionNotTrustedException>(() =>
@@ -246,6 +265,13 @@ public class RecoveryEnvelopeServiceTests(DatabaseFixture fixture)
 		await using AppDbContext readDb = fixture.CreateContext();
 		IReadOnlyList<RecoveryCandidate> candidates = await ctx.Envelopes(readDb).GetRecoveryCandidatesAsync(readDb, account.Id);
 		Assert.Equal([5L, 4L, 3L, 2L, 1L], candidates.Select(c => c.Version).ToArray());
+		var resumed = await service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, "6").Request, now.AddDays(1));
+		Assert.Equal(6, resumed.Candidates.Count);
+		var confirmed = await service.ConfirmAsync(db, caller, "1", now.AddDays(2));
+		Assert.Equal("1", confirmed.ConfirmedVersion);
+		Assert.Equal(6, confirmed.Candidates.Count);
+		await Assert.ThrowsAsync<RecoveryAlreadySetUpException>(() =>
+			service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, "7").Request, now.AddDays(3)));
 	}
 
 	[Fact]

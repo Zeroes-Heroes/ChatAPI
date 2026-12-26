@@ -41,6 +41,8 @@ public class SyncDeviceRegistrationEntity
 
 	public DateTime CreatedAtUtc { get; set; }
 
+	public int? UserDeviceId { get; set; }
+
 	/// <summary>Opaque id for <see cref="PublicKeySpki"/>, chosen by the client (the chat-device-proof-v1 array's own "keyId" field) - not a hardware identifier, per docs/sync-contract-v1.md: "DeviceRegistrationId denotes a registration with a verified possession key, not a hardware ID."</summary>
 	public string KeyId { get; set; } = null!;
 

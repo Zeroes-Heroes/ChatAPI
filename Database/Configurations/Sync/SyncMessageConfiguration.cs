@@ -21,7 +21,7 @@ internal class SyncMessageConfiguration : IEntityTypeConfiguration<SyncMessageEn
 		builder.Property(e => e.ChatId).HasMaxLength(100);
 		builder.Property(e => e.SenderAccountId).HasMaxLength(100);
 		builder.Property(e => e.SenderMembershipId).HasMaxLength(100);
-		builder.Property(e => e.AuthorKeyId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.AuthorKeyId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.AuthorKeyVersion).HasMaxLength(50).IsRequired();
 		builder.Property(e => e.PackageDigest).HasMaxLength(100).IsRequired();
 		builder.Property(e => e.SignedPackage).IsRequired();

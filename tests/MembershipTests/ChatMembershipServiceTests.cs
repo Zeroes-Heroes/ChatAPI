@@ -21,6 +21,45 @@ namespace MembershipTests;
 public class ChatMembershipServiceTests(DatabaseFixture fixture)
 {
 	[Fact]
+	public async Task Outsider_GetsTheSameRefusalForMissingDirectAndGroupChats()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		var direct = await MembershipTestContext.CreateLegacyChatAsync(db, null, group.Founder.LegacyUserId, group.Second.LegacyUserId);
+		var caller = group.Outsider.Principal;
+		foreach (int chat in new[] { int.MaxValue, direct.Id, group.Chat.Id })
+		{
+			foreach (var action in new Func<Task<Result<ChatMembershipChange>>>[]
+			{
+				() => context.Membership(db).AddMembersAsync(caller, chat, [group.Second.LegacyUserId]),
+				() => context.Membership(db).RemoveMemberAsync(caller, chat, group.Second.LegacyUserId),
+				() => context.Membership(db).LeaveAsync(caller, chat)
+			})
+			{
+				Result<ChatMembershipChange> result = await action();
+				Assert.Equal(404, result.StatusCode);
+				Assert.Equal("Chat not found.", result.Error);
+				db.ChangeTracker.Clear();
+			}
+		}
+	}
+
+	[Fact]
+	public async Task LeavingAfterRemoval_DoesNotDiscloseTheCurrentMembers()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Assert.True((await context.Membership(db).RemoveMemberAsync(group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+		var result = await context.Membership(db).LeaveAsync(group.Second.Principal, group.Chat.Id);
+		Assert.True(result.IsSuccess);
+		Assert.True(result.Data.IsArchived);
+		Assert.Empty(result.Data.ActiveUserIds);
+		Assert.Null(result.Data.ActorUserId);
+	}
+
+	[Fact]
 	public async Task CreatedGroup_ProjectsOneActiveStintPerParticipant_WithFullHistoryAndChangeJournal()
 	{
 		MembershipTestContext context = new(fixture);

@@ -53,7 +53,7 @@ public class AccountLockOrderTests(DatabaseFixture fixture)
 
 			await RaceAsync(context, first, second, async raceDb =>
 				await new SyncAccountProvisioningService().StartNewAccountContextAsync(
-					raceDb, first.LegacyUserId, operationId, context.Clock.GetUtcNow().UtcDateTime));
+					raceDb, await fixture.BootstrapAsync(first.LegacyUserId), operationId, context.Clock.GetUtcNow().UtcDateTime));
 
 			SyncAccountEntity[] contexts = await db.SyncAccounts.AsNoTracking()
 				.Where(a => a.LegacyUserId == first.LegacyUserId).ToArrayAsync();

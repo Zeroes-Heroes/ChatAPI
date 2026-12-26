@@ -22,7 +22,7 @@ internal class SyncAuthorKeyConfiguration : IEntityTypeConfiguration<SyncAuthorK
 		builder.Property(e => e.AuthorKeyId).HasMaxLength(128);
 		builder.Property(e => e.AuthorKeyVersion).HasMaxLength(20);
 		builder.Property(e => e.Spki).IsRequired();
-		builder.Property(e => e.RegisteredByDeviceRegistrationId).HasMaxLength(100).IsRequired();
+		builder.Property(e => e.RegisteredByDeviceRegistrationId).HasMaxLength(128).IsRequired();
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 
 		// The lookup every acceptance performs, and the only one: by the full reference (the primary key

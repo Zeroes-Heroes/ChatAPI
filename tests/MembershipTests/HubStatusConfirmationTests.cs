@@ -25,6 +25,31 @@ namespace MembershipTests;
 public class HubStatusConfirmationTests(DatabaseFixture fixture)
 {
 	[Fact]
+	public async Task AuthorKeyRegistration_DistinguishesUnavailableRightsFromInvalidBindings()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		using TestAuthorKey key = new();
+		var json = SyncProtocol.CreateJsonOptions();
+		string id = group.Chat.Id.ToString();
+		AuthorKeyReference reference = new(group.Founder.Account.Id, id, "key", "1");
+		async Task<SyncErrorCode> Refusal(AuthorKeyReference requested)
+		{
+			string? answer = null;
+			var payload = new AuthorKeyRegistrationRequest(SyncProtocol.Version, requested, Services.Crypto.Base64Url.Encode(key.Spki));
+			await OnHubAsync(context, group.Founder, async hub => answer = await hub.RegisterAuthorKey(JsonSerializer.Serialize(payload, json)));
+			return JsonSerializer.Deserialize<SyncFailure>(answer!, json)!.Code;
+		}
+
+		Assert.Equal(SyncErrorCode.InvalidRequest, await Refusal(reference with { ChatId = "00" + id }));
+		Assert.Equal(SyncErrorCode.RightsChanged, await Refusal(reference with { ChatId = int.MaxValue.ToString() }));
+		Assert.True((await context.Membership(db).LeaveAsync(group.Founder.Principal, group.Chat.Id)).IsSuccess);
+		Assert.Equal(SyncErrorCode.RightsChanged, await Refusal(reference));
+		Assert.False(await db.SyncAuthorKeys.AnyAsync(k => k.AccountId == group.Founder.Account.Id));
+	}
+
+	[Fact]
 	public async Task OnlyTheAuthor_ConfirmsTheStatusUpdatesOfItsOwnMessages()
 	{
 		MembershipTestContext context = new(fixture);

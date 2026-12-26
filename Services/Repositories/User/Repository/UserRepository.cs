@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Services.Membership;
 using Services.Repositories.User.Interface;
 using Services.User.Models;
+using Services.Utilities;
+using System.Net;
 
 namespace Services.Repositories.User.Repository;
 
@@ -14,35 +16,46 @@ public class UserRepository(AppDbContext dbContext) : IUserRepository
 	/// Adds a new user with a user device, unless the phone already has one. Registrations of the same
 	/// phone wait for each other across API replicas: no database constraint keeps a phone to one user.
 	/// </summary>
-	/// <param name="dto">A model containing information about the user and device</param>
-	/// <returns>True if the user was added or false if the phone is already in use.</returns>
-	public async Task<bool> TryRegister(UserRegisterDTO dto)
+	public async Task<Result> TryRegister(UserRegisterDTO dto, Func<Task<Result>> sendSms)
 	{
 		await using IDbContextTransaction tx = await dbContext.Database.BeginTransactionAsync();
 		await SyncChatIdentity.LockKeyAsync(dbContext, $"user-phone:{dto.Phone}", CancellationToken.None);
 
 		if (await dbContext.Users.AnyAsync(u => u.Phone == dto.Phone))
-			return false;
+			return Result.Failure("This number is already in use.");
 
-		UserDeviceEntity userDevice = new(
-			new UserEntity(dto.Name, dto.Phone),
-			dto.DeviceId);
+		Result sent = await sendSms();
+		if (!sent.IsSuccess)
+			return sent;
 
-		dbContext.UserDevices.Add(userDevice);
+		dbContext.UserDevices.Add(new UserDeviceEntity(new UserEntity(dto.Name, dto.Phone), dto.DeviceId));
 		await dbContext.SaveChangesAsync();
 		await tx.CommitAsync();
-		return true;
+		return Result.Success(HttpStatusCode.Created);
 	}
 
-	/// <summary>
-	/// Gets the User entity by phone and includes the UserDevices entities of the same user with tracking
-	/// </summary>
-	public Task<UserEntity?> GetUserIncludingDevicesAndLoginCode(string phone) =>
-		dbContext.Users
-			.Include(u => u.UserDevices)
-			.ThenInclude(u => u.UserLoginCode)
-			.Where(u => u.Phone == phone)
-			.FirstOrDefaultAsync();
+	public async Task<Guid> VerifyDeviceAsync(int userId, string deviceId)
+	{
+		await using IDbContextTransaction tx = await dbContext.Database.BeginTransactionAsync();
+		await SyncChatIdentity.LockKeyAsync(dbContext, $"user-device:{userId}:{deviceId}", CancellationToken.None);
+		UserDeviceEntity? device = await dbContext.UserDevices.Include(d => d.UserLoginCode)
+			.Where(d => d.UserId == userId && d.DeviceId == deviceId)
+			.OrderBy(d => d.Id).FirstOrDefaultAsync();
+		if (device is null)
+		{
+			device = new UserDeviceEntity(deviceId) { UserId = userId };
+			dbContext.UserDevices.Add(device);
+		}
+
+		Guid code = Guid.NewGuid();
+		device.IsVerified = true;
+		device.VerificationId = Guid.NewGuid();
+		device.UserLoginCode ??= new(device.Id, code);
+		device.UserLoginCode.SecretLoginCode = code;
+		await dbContext.SaveChangesAsync();
+		await tx.CommitAsync();
+		return code;
+	}
 
 	public Task SaveChangesAsync() => dbContext.SaveChangesAsync();
 
@@ -59,19 +72,11 @@ public class UserRepository(AppDbContext dbContext) : IUserRepository
 	public Task<UserEntity?> GetUserNoTracking(string phone) =>
 		dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Phone == phone);
 
-	/// <summary>
-	/// Gets the user by the given credentials.
-	/// If one of the properties does not match, no entity is returned.
-	/// </summary>
-	/// <param name="dto">The credentials that will be used to check if the user exists.</param>
-	/// <returns>The entity corresponding to the given credentials or null if there isn't one.</returns>
-	public Task<UserEntity?> GetUserNoTracking(UserLoginDTO dto) =>
-		dbContext.UserDevices
-			.Where(ud => ud.DeviceId == dto.DeviceId
-				&& ud.User!.Phone == dto.Phone
-				&& ud.UserLoginCode!.SecretLoginCode == dto.SecretLoginCode)
-			.Select(ud => ud.User)
-			.FirstOrDefaultAsync();
+	public Task<UserDeviceEntity?> GetVerifiedDeviceAsync(UserLoginDTO dto) =>
+		dbContext.UserDevices.AsNoTracking().Include(d => d.User)
+			.FirstOrDefaultAsync(d => d.IsVerified && d.VerificationId != null
+				&& d.DeviceId == dto.DeviceId && d.User!.Phone == dto.Phone
+				&& d.UserLoginCode!.SecretLoginCode == dto.SecretLoginCode);
 
 	public Task<UserEntity?> GetUserNoTracking(int userId) =>
 		dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);

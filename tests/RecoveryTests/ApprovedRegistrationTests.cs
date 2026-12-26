@@ -63,7 +63,7 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		DeviceEnrollmentCoordinator coordinator = ctx.Enrollment();
 
 		SessionTokens tokens = await coordinator.RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, scenario.PendingKey), approval: null);
 
 		Assert.Equal(scenario.PendingDeviceId, tokens.Session.Device.DeviceRegistrationId);
@@ -86,8 +86,8 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		// The requester tries to register the approved challenge with a key the approver never saw. The
 		// challenge row holds the approved key, so the device proof itself fails first.
 		using ECDsa replacementKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-		await Assert.ThrowsAsync<DeviceProofInvalidException>(() => ctx.Enrollment().RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+		await Assert.ThrowsAsync<DeviceProofInvalidException>(async () => await ctx.Enrollment().RegisterDeviceAsync(
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, replacementKey), approval: null));
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
@@ -101,8 +101,8 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		await using AppDbContext db = fixture.CreateContext();
 		Scenario scenario = await SeedApprovedRequestAsync(db, ctx);
 
-		await Assert.ThrowsAsync<ChallengeInvalidException>(() => ctx.Enrollment().RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, TestData.NewId("other-inst"),
+		await Assert.ThrowsAsync<ChallengeInvalidException>(async () => await ctx.Enrollment().RegisterDeviceAsync(
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), TestData.NewId("other-inst"),
 			RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, scenario.PendingKey), approval: null));
 	}
 
@@ -120,8 +120,8 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 				ctx.Clock.GetUtcNow().UtcDateTime, scenario.ApproverSession.Id);
 		}
 
-		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() => ctx.Enrollment().RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(async () => await ctx.Enrollment().RegisterDeviceAsync(
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, scenario.PendingKey), approval: null));
 	}
 
@@ -135,8 +135,8 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""UPDATE "SyncDeviceSessions" SET "EndedAtUtc" = {ctx.Clock.GetUtcNow().UtcDateTime}, "CurrentRefreshTokenHash" = NULL, "RefreshTokenExpiresAtUtc" = NULL WHERE "Id" = {scenario.ApproverSession.Id}""");
 
-		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() => ctx.Enrollment().RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(async () => await ctx.Enrollment().RegisterDeviceAsync(
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, scenario.PendingKey), approval: null));
 	}
 
@@ -147,8 +147,8 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		await using AppDbContext db = fixture.CreateContext();
 		Scenario scenario = await SeedApprovedRequestAsync(db, ctx, approve: false);
 
-		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(() => ctx.Enrollment().RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+		await Assert.ThrowsAsync<DeviceApprovalRequiredException>(async () => await ctx.Enrollment().RegisterDeviceAsync(
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, scenario.PendingKey), approval: null));
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
@@ -165,10 +165,10 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		DeviceEnrollmentCoordinator coordinator = ctx.Enrollment();
 		WireContracts.DeviceProof proof = RecoveryTestContext.Sign("chat-device-proof-v1", scenario.Challenge, scenario.PendingKey);
 
-		await coordinator.RegisterDeviceAsync(db, scenario.Account.LegacyUserId, scenario.LocalInstanceId, proof, approval: null);
+		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId, proof, approval: null);
 
-		await Assert.ThrowsAsync<ChallengeInvalidException>(() =>
-			coordinator.RegisterDeviceAsync(db, scenario.Account.LegacyUserId, scenario.LocalInstanceId, proof, approval: null));
+		await Assert.ThrowsAsync<ChallengeInvalidException>(async () =>
+			await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId, proof, approval: null));
 	}
 
 	[Theory]
@@ -181,8 +181,10 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		Scenario scenario = await SeedApprovedRequestAsync(db, ctx, approve: false);
 		if (wasRemovedBefore)
 		{
+			var previous = await fixture.BootstrapAsync(scenario.Account.LegacyUserId);
 			await RegisterAsync(ctx, scenario, await ApproveNewRequestAsync(ctx, scenario));
 			await RemoveAsync(ctx, scenario);
+			await new Services.Repositories.User.Repository.UserRepository(db).VerifyDeviceAsync(previous.UserId, previous.DeviceId);
 		}
 
 		DeviceTrustState before = await TrustStateAsync(scenario);
@@ -208,10 +210,12 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 		using RecoveryTestContext ctx = new();
 		await using AppDbContext db = fixture.CreateContext();
 		Scenario scenario = await SeedApprovedRequestAsync(db, ctx);
+		var previous = await fixture.BootstrapAsync(scenario.Account.LegacyUserId);
 		WireContracts.DeviceChallenge unused = await ApproveNewRequestAsync(ctx, scenario);
 		await RegisterAsync(ctx, scenario, scenario.Challenge);
 
 		Assert.Single(await RemoveAsync(ctx, scenario));
+		await new Services.Repositories.User.Repository.UserRepository(db).VerifyDeviceAsync(previous.UserId, previous.DeviceId);
 
 		await Assert.ThrowsAsync<ChallengeInvalidException>(() => RegisterAsync(ctx, scenario, unused));
 		Assert.Equal(DeviceTrustState.Revoked, await TrustStateAsync(scenario));
@@ -349,7 +353,7 @@ public class ApprovedRegistrationTests(DatabaseFixture fixture)
 	{
 		await using AppDbContext db = fixture.CreateContext();
 		await ctx.Enrollment().RegisterDeviceAsync(
-			db, scenario.Account.LegacyUserId, scenario.LocalInstanceId,
+			db, await fixture.BootstrapAsync(scenario.Account.LegacyUserId), scenario.LocalInstanceId,
 			RecoveryTestContext.Sign("chat-device-proof-v1", challenge, scenario.PendingKey), approval: null);
 	}
 

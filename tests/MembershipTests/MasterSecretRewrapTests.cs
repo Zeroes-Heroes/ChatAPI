@@ -63,7 +63,8 @@ public class MasterSecretRewrapTests(RewrapDatabaseFixture fixture)
 		Assert.Equal(escrow, newOnly.Unprotect(
 			new ProtectedKeyMaterial(escrowRow.MasterKeyVersion, escrowRow.Nonce, escrowRow.ProtectedPayload, escrowRow.Tag), EscrowContext(accountId)));
 
-		IRecoveryEnvelopeService recovery = new RecoveryEnvelopeService(newOnly, new SessionTrustChecker(db, context.Clock));
+		IRecoveryEnvelopeService recovery = new RecoveryEnvelopeService(newOnly, new SessionTrustChecker(db, context.Clock),
+			Microsoft.Extensions.Logging.Abstractions.NullLogger<RecoveryEnvelopeService>.Instance);
 		Assert.Single((await recovery.GetCurrentAsync(db, accountId)).Candidates);
 		Assert.Single(await recovery.GetAuthorKeyEscrowsAsync(db, accountId));
 

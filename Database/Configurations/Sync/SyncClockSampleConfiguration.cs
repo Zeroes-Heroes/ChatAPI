@@ -20,8 +20,8 @@ internal class SyncClockSampleConfiguration : IEntityTypeConfiguration<SyncClock
 
         builder.Property(e => e.Id).HasMaxLength(100);
         builder.Property(e => e.AccountId).IsRequired().HasMaxLength(100);
-        builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(100);
-        builder.Property(e => e.LocalInstanceId).IsRequired().HasMaxLength(100);
+        builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(128);
+        builder.Property(e => e.LocalInstanceId).IsRequired().HasMaxLength(128);
         // The PHYSICAL SignalR connection the probe was answered on, taken from the hub's own
         // Context.ConnectionId and never from the request body. The offline rule is "two probes from two
         // different transports", so this column is an authorization-grade fact, not diagnostics.

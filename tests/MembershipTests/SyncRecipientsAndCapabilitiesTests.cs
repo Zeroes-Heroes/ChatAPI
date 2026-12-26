@@ -148,7 +148,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 		// its stint and its reported row.
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		await new SyncAccountProvisioningService().StartNewAccountContextAsync(
-			db, group.Third.LegacyUserId, $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
+			db, await fixture.BootstrapAsync(group.Third.LegacyUserId), $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		Accepted later = await SendAsync(context, db, group.Founder, group.Chat.Id, "after the fresh start");
 
@@ -197,7 +197,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		SyncAccountEntity fresh = await new SyncAccountProvisioningService().StartNewAccountContextAsync(
-			db, group.Third.LegacyUserId, $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
+			db, await fixture.BootstrapAsync(group.Third.LegacyUserId), $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
 
 		// No writer re-admits a fresh context to a chat its earlier context was in yet (ChatMembershipService
 		// refuses it), so its stint and its report about the old message are seeded directly.

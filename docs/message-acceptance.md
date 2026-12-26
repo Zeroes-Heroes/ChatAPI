@@ -43,6 +43,11 @@ for a bound reference is confirmed (`alreadyRegistered`), a **different** key is
 rotation must use a new version - which the primary key makes a different row. Old versions are never
 removed, so a message stays verifiable forever.
 
+Chat ids use the canonical decimal spelling of the legacy id. The hub reports a malformed reference
+or a conflicting binding as `InvalidRequest`, missing chat access (including an unknown chat) as
+`RightsChanged`, and lost session trust as `SessionExpired`. A temporary service refusal is
+`Unavailable`.
+
 A package is verified **only** against this registry. There is no path by which a key travelling with
 its own package becomes what that package is checked against.
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Database.Context;
+using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
 
 namespace Services.Membership;
@@ -17,6 +18,18 @@ internal static class SyncChatIdentity
 	/// keeps one ChatId through every composition change without a mapping table.
 	/// </summary>
 	public static string IdOf(int legacyChatId) => legacyChatId.ToString(CultureInfo.InvariantCulture);
+
+	// PostgreSQL counts Unicode characters, including a surrogate pair as one.
+	public static string? ProjectName(string? name)
+	{
+		if (name is null || name.Length <= SyncChatEntity.MaxNameLength)
+			return name;
+
+		int end = 0;
+		foreach (Rune rune in name.EnumerateRunes().Take(SyncChatEntity.MaxNameLength))
+			end += rune.Utf16SequenceLength;
+		return name[..end];
+	}
 
 	/// <summary>
 	/// Takes the chat's counter row - the row <see cref="Database.Sequencing.SyncSequenceAllocator"/>

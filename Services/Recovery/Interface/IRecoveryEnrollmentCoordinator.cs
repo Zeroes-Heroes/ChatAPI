@@ -1,4 +1,5 @@
 using Database.Context;
+using Services.Sessions.Authorization;
 using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Recovery.Interface;
@@ -24,5 +25,5 @@ public interface IRecoveryEnrollmentCoordinator
 	/// <exception cref="Services.Sessions.DeviceProofInvalidException">Either proof fails, or they are not bound to the same challenge.</exception>
 	/// <exception cref="Services.Sessions.DeviceApprovalRequiredException">The account's revocation barrier makes another trusted device's approval mandatory, even with a valid recovery proof.</exception>
 	Task<WireContracts.SessionTokens> RegisterWithRecoveryAsync(
-		AppDbContext db, int legacyUserId, WireContracts.RecoveryRegisterRequest request, CancellationToken ct = default);
+		AppDbContext db, BootstrapCredential credential, WireContracts.RecoveryRegisterRequest request, CancellationToken ct = default);
 }

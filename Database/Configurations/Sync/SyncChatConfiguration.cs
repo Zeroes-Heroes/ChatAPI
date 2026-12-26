@@ -14,7 +14,7 @@ internal class SyncChatConfiguration : IEntityTypeConfiguration<SyncChatEntity>
 		builder.Property(e => e.Id).HasMaxLength(100);
 
 		builder.Property(e => e.Kind).IsRequired();
-		builder.Property(e => e.Name).HasMaxLength(200);
+		builder.Property(e => e.Name).HasMaxLength(SyncChatEntity.MaxNameLength);
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 	}
 }

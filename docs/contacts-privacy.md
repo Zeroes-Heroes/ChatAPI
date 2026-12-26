@@ -111,6 +111,7 @@ number, and its recipient needs the identity to answer it at all.
 | Surface | What changed |
 | --- | --- |
 | `GET /friends` | names/phones resolved; the block projected over status and `isInitiator`; a block with **no** friendship behind it is listed too (otherwise it could never be lifted); the caller's status/role filters applied **after** all of that |
+| `friend-request-answer` event | each party receives the other party’s id and the effective status. An active block in either direction takes precedence over the answer. |
 | `friend-request` event | the sender's identity resolved from the RECIPIENT's point of view |
 | `personal-relation-changed` (new) | both parties, each with its own copy — the same projection `GET /friends` returns |
 | push (messages) | the sender's name in the title is resolved per recipient when the task is dispatched, so one group message is titled with the name for some recipients and `unknown` for the strangers in it; the body is always `Private` (docs/push.md) |
@@ -157,7 +158,7 @@ mutation here: a read-time answer is not a write-time authorization.
   shape really does fail with `duplicate key value violates constraint "PK_SyncPersonalBlocks"`, while
   `INSERT … ON CONFLICT … DO UPDATE` leaves exactly one active row. `CreatedAtUtc` is preserved while a
   block is already in force, so a retry cannot move the moment it started; only re-blocking a lifted row
-  re-dates it.
+  re-dates it. Only a new or reactivated block queues a push.
 - **Unblocking is a conditional `UPDATE`** (`… AND "LiftedAtUtc" IS NULL`), so two concurrent lifts
   converge on one committed time and neither can fail.
 - **Broadcast strictly after commit**, like every other mutation here. A crash between commit and

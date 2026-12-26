@@ -34,6 +34,26 @@ namespace MembershipTests;
 public class ChatCreationRulesTests(DatabaseFixture fixture)
 {
 	[Fact]
+	public async Task LongNames_AreRefusedOnCreationAndProjectedAtAUnicodeBoundaryForOldChats()
+	{
+		using Harness harness = CreateHarness();
+		TestMember owner = await harness.Context.CreateMemberAsync(harness.Db);
+		TestMember friend = await harness.Context.CreateMemberAsync(harness.Db);
+		await MembershipTestContext.BefriendAsync(harness.Db, owner.LegacyUserId, friend.LegacyUserId);
+		string prefix = new string('a', 199) + "🌿";
+		CreateChatRequest request = new() { UserIds = [owner.LegacyUserId, friend.LegacyUserId], ChatName = prefix + "x" };
+		Result result = await harness.Chats.CreateChat(request, owner.LegacyUserId, owner.Principal);
+		Assert.Equal(400, result.StatusCode);
+		Assert.Contains("200", result.Error);
+		var legacy = await MembershipTestContext.CreateLegacyChatAsync(harness.Db, request.ChatName, owner.LegacyUserId, friend.LegacyUserId);
+		await using var tx = await harness.Db.Database.BeginTransactionAsync();
+		await harness.Context.Membership(harness.Db).EnsureProjectedAsync(legacy.Id);
+		await tx.CommitAsync();
+		Assert.Equal(prefix, (await harness.Db.SyncChats.FindAsync(legacy.Id.ToString()))!.Name);
+		Assert.Equal(request.ChatName, (await harness.Db.Chats.FindAsync(legacy.Id))!.Name);
+	}
+
+	[Fact]
 	public async Task CreateChat_WithARepeatedParticipantId_IsStillHeldToTheTwoFriendsRule()
 	{
 		using Harness harness = CreateHarness();

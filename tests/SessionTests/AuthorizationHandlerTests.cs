@@ -18,7 +18,8 @@ namespace SessionTests;
 /// end-to-end "a request with this JWT actually gets a 401/403" behavior is a native/integration gap
 /// noted in the stage report (no dotnet run available in this environment).
 /// </summary>
-public class AuthorizationHandlerTests
+[Collection(DatabaseCollection.Name)]
+public class AuthorizationHandlerTests(DatabaseFixture fixture)
 {
 	private sealed class FakeTrustChecker(bool trusted) : ISessionTrustChecker
 	{
@@ -107,13 +108,14 @@ public class AuthorizationHandlerTests
 	private static bool StringValuesIsEmpty(Microsoft.Extensions.Primitives.StringValues values) => values.Count == 0;
 
 	[Fact]
-	public async Task BootstrapAuthorizationHandler_SucceedsOnlyForBootstrapPurposeClaim()
+	public async Task BootstrapAuthorizationHandler_RejectsPurposeAloneAndNonBootstrapTokens()
 	{
-		BootstrapAuthorizationHandler handler = new();
+		await using var db = fixture.CreateContext();
+		BootstrapAuthorizationHandler handler = new(db);
 
 		AuthorizationHandlerContext bootstrapContext = new([BootstrapRequirement.Instance], AnyPrincipal("bootstrap"), null);
 		await handler.HandleAsync(bootstrapContext);
-		Assert.True(bootstrapContext.HasSucceeded);
+		Assert.False(bootstrapContext.HasSucceeded);
 
 		AuthorizationHandlerContext appContext = new([BootstrapRequirement.Instance], AnyPrincipal("app"), null);
 		await handler.HandleAsync(appContext);

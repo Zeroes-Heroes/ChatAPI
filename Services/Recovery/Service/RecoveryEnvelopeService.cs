@@ -4,6 +4,7 @@ using Database.Context;
 using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
 using Services.Crypto;
 using Services.Keys;
 using Services.Keys.Interface;
@@ -22,18 +23,16 @@ namespace Services.Recovery.Service;
 /// at-rest protection (purpose <see cref="KeyProtectionPurposes.RecoveryEnvelope"/>) and the stage-05
 /// trust checker for commit-time authority.
 /// </summary>
-public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISessionTrustChecker trustChecker) : IRecoveryEnvelopeService
+public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISessionTrustChecker trustChecker,
+	ILogger<RecoveryEnvelopeService> logger) : IRecoveryEnvelopeService
 {
 	/// <summary>Canonical layout inside <see cref="SyncRecoveryEnvelopeEntity.ProtectedEnvelope"/>: nonce(12) || ciphertext || tag(16).</summary>
 	private const int ClientNonceLength = 12;
 	private const int ClientTagLength = 16;
 
-	/// <summary>
-	/// Hard cap on stored versions per account context. NOTHING is ever deleted - any uploaded version
-	/// may be the secret the password manager actually holds (a save can succeed and the confirmation
-	/// still be lost) - so the cap is what keeps that set bounded instead of pruning.
-	/// </summary>
-	private const int MaxStoredVersions = 5;
+	// A lost confirmation may still correspond to the password the client saved.
+	// Limit upload frequency without retiring any recovery candidate.
+	private const int MaxSetupsPerDay = 5;
 
 	/// <summary>Bounds one escrow upload; the client pages larger sets.</summary>
 	private const int MaxEscrowEntriesPerRequest = 100;
@@ -67,7 +66,7 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			.OrderByDescending(e => e.RecoveryVersion)
 			.ToListAsync(ct);
 
-		return rows.ConvertAll(row => new RecoveryCandidate(row.RecoveryVersion, ToPackage(accountId, row), row.VerificationSpki));
+		return ReadAvailable(rows, row => new RecoveryCandidate(row.RecoveryVersion, ToPackage(accountId, row), row.VerificationSpki));
 	}
 
 	public async Task<WireContracts.RecoveryEnvelopeView> StoreAsync(
@@ -105,7 +104,7 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 		{
 			throw new RecoveryEnvelopeInvalidException("Envelope ciphertext must be non-empty canonical base64url.");
 		}
-		if (!Base64Url.TryDecode(request.VerificationKeySpki, out byte[] verificationSpki) || !IsP256Spki(verificationSpki))
+		if (!Base64Url.TryDecode(request.VerificationKeySpki, out byte[] verificationSpki) || !P256PublicKey.IsValid(verificationSpki))
 		{
 			throw new RecoveryEnvelopeInvalidException("Verification key must be canonical base64url DER SubjectPublicKeyInfo for P-256.");
 		}
@@ -126,8 +125,10 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			throw new RecoveryAlreadySetUpException("This account context already has a confirmed recovery password.");
 		}
 
-		int stored = await db.SyncRecoveryEnvelopes.CountAsync(e => e.AccountId == accountId, ct);
-		if (stored >= MaxStoredVersions)
+		DateTime cutoff = now.AddDays(-1);
+		int recent = await db.SyncRecoveryEnvelopes.CountAsync(e => e.AccountId == accountId
+			&& e.ConfirmedAtUtc == null && e.CreatedAtUtc > cutoff, ct);
+		if (recent >= MaxSetupsPerDay)
 		{
 			// Every earlier attempt is still accepted for recovery, so refusing here is the only safe
 			// way to stay bounded: finish one of them instead of adding another unresolved secret.
@@ -207,7 +208,26 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			.OrderByDescending(e => e.RecoveryVersion)
 			.ToListAsync(ct);
 
-		return rows.ConvertAll(row => ToEntry(accountId, row));
+		return ReadAvailable(rows, row => ToEntry(accountId, row));
+	}
+
+	private List<TResult> ReadAvailable<TRow, TResult>(List<TRow> rows, Func<TRow, TResult> open)
+	{
+		List<TResult> available = [];
+		foreach (TRow row in rows)
+		{
+			try
+			{
+				available.Add(open(row));
+			}
+			catch (Exception ex) when (ex is KeyProtectionIntegrityException or KeyContextMismatchException
+				or MasterSecretUnavailableException or RecoveryEnvelopeInvalidException)
+			{
+				logger.LogWarning("Skipped an unreadable {RecordType} during recovery ({Reason}).",
+					typeof(TRow).Name, ex.GetType().Name);
+			}
+		}
+		return available;
 	}
 
 	public async Task<int> StoreAuthorKeyEscrowsAsync(
@@ -286,7 +306,7 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 		{
 			throw new RecoveryEnvelopeInvalidException("Escrow entry author key version is not a canonical decimal.");
 		}
-		if (!Base64Url.TryDecode(entry.EphemeralPublicKeySpki, out byte[] ephemeral) || !IsP256Spki(ephemeral))
+		if (!Base64Url.TryDecode(entry.EphemeralPublicKeySpki, out byte[] ephemeral) || !P256PublicKey.IsValid(ephemeral))
 		{
 			throw new RecoveryEnvelopeInvalidException("Escrow entry ephemeral key must be canonical base64url DER SubjectPublicKeyInfo for P-256.");
 		}
@@ -302,6 +322,8 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 
 	private WireContracts.AuthorKeyEscrowEntry ToEntry(string accountId, SyncAuthorKeyEscrowEntity row)
 	{
+		if (row.FormatVersion != KeyProtectionFormatVersions.V1 || !P256PublicKey.IsValid(row.EphemeralSpki))
+			throw new RecoveryEnvelopeInvalidException("Stored escrow key is invalid.");
 		byte[] sealedPayload = protector.Unprotect(
 			new ProtectedKeyMaterial(row.MasterKeyVersion, row.Nonce, row.ProtectedPayload, row.Tag),
 			EscrowContextFor(accountId, row.RecoveryVersion, row.AuthorKeyId));
@@ -351,6 +373,10 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 	private WireContracts.RecoveryPackage ToPackage(string accountId, SyncRecoveryEnvelopeEntity row)
 	{
 		RecoveryKdfMetadata kdf = new(row.KdfAlgorithm, row.KdfVersion, row.Salt, row.MemoryKiB, row.Iterations, row.Parallelism);
+		if (row.FormatVersion != KeyProtectionFormatVersions.V1 || !P256PublicKey.IsValid(row.VerificationSpki)
+			|| row.KdfVersion != WireContracts.SyncProtocol.RecoveryKdfVersion)
+			throw new RecoveryEnvelopeInvalidException("Stored recovery metadata is invalid.");
+		RecoveryKdfMetadata.FromWire(kdf.ToWire());
 		byte[] clientEnvelope = protector.Unprotect(
 			new ProtectedKeyMaterial(row.MasterKeyVersion, row.Nonce, row.ProtectedEnvelope, row.Tag),
 			ContextFor(accountId, row.RecoveryVersion));
@@ -375,20 +401,4 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 	internal static KeyProtectionContext ContextFor(string accountId, long recoveryVersion) =>
 		new(KeyProtectionFormatVersions.V1, KeyProtectionPurposes.RecoveryEnvelope, accountId,
 			recoveryVersion.ToString(CultureInfo.InvariantCulture));
-
-	/// <summary>Rejected at upload, not at recovery time: a malformed verification key would otherwise only surface when someone actually needs to recover.</summary>
-	private static bool IsP256Spki(byte[] spki)
-	{
-		try
-		{
-			using System.Security.Cryptography.ECDsa ecdsa = System.Security.Cryptography.ECDsa.Create();
-			ecdsa.ImportSubjectPublicKeyInfo(spki, out _);
-			return ecdsa.KeySize == 256
-				&& string.Equals(ecdsa.ExportParameters(false).Curve.Oid.Value, "1.2.840.10045.3.1.7", StringComparison.Ordinal);
-		}
-		catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ArgumentException)
-		{
-			return false;
-		}
-	}
 }

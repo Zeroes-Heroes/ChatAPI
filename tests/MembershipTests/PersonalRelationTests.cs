@@ -293,6 +293,8 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		// same state rather than a second record of the same fact.
 		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
 		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
+		Assert.Equal(1, await db.SyncPushTasks.CountAsync(t =>
+			t.SubjectUserId == a.LegacyUserId && t.Kind == Database.Enums.Sync.SyncPushKind.Blocked));
 		Assert.Equal(1, await db.SyncPersonalBlocks.CountAsync(x => x.BlockerUserId == a.LegacyUserId && x.SubjectUserId == b.LegacyUserId));
 
 		await context.PersonalRelations(db).UnblockAsync(a.Principal, b.LegacyUserId);
@@ -303,6 +305,8 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		// Re-blocking reuses the same row.
 		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
 		Assert.Equal(1, await db.SyncPersonalBlocks.CountAsync(x => x.BlockerUserId == a.LegacyUserId && x.SubjectUserId == b.LegacyUserId));
+		Assert.Equal(2, await db.SyncPushTasks.CountAsync(t =>
+			t.SubjectUserId == a.LegacyUserId && t.Kind == Database.Enums.Sync.SyncPushKind.Blocked));
 		Assert.True((await MembershipTestContext.Relations(db).BlocksBetweenAsync(a.LegacyUserId, b.LegacyUserId)).AnyBlock);
 	}
 
@@ -411,6 +415,28 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 
 		Assert.Equal(new FriendRequestModelAnswerModel(responder.LegacyUserId, (int)answer), toSender);
 		Assert.Equal(new FriendRequestModelAnswerModel(sender.LegacyUserId, (int)answer), toResponder);
+	}
+
+	[Fact]
+	public async Task AcceptingAnInvitationAfterTheSenderBlockedTheRecipient_ShowsTheBlockToBoth()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember sender = await context.CreateMemberAsync(db);
+		TestMember target = await context.CreateMemberAsync(db);
+		db.Friendships.Add(new FriendshipEntity(sender.LegacyUserId, target.LegacyUserId));
+		await db.SaveChangesAsync();
+		Assert.True((await context.PersonalRelations(db).BlockAsync(sender.Principal, target.LegacyUserId)).IsSuccess);
+		context.Hub.Sent.Clear();
+		Assert.True((await context.Friendships(db).RespondToFriendRequest(
+			sender.LegacyUserId, target.LegacyUserId, FriendshipStatus.Accepted, target.Principal)).IsSuccess);
+
+		foreach (var (viewer, other) in new[] { (sender, target), (target, sender) })
+		{
+			var sent = Assert.Single(context.Hub.Sent, e => e.Event == LiveEvents.FriendRequestAnswer
+				&& e.Audience.SequenceEqual([viewer.LegacyUserId.ToString()]));
+			Assert.Equal(new FriendRequestModelAnswerModel(other.LegacyUserId, (int)FriendshipStatus.Blocked), sent.Payload);
+		}
 	}
 
 	[Fact]

@@ -33,6 +33,19 @@ public sealed class DatabaseFixture : IDisposable
 		return new AppDbContext(optionsBuilder.Options);
 	}
 
+	public async Task<Services.Sessions.Authorization.BootstrapCredential> BootstrapAsync(int userId)
+	{
+		await using AppDbContext db = CreateContext();
+		Database.Entities.UserDeviceEntity? device = await db.UserDevices.FirstOrDefaultAsync(d => d.UserId == userId && d.VerificationId != null);
+		if (device is null)
+		{
+			device = new($"device-{Guid.NewGuid():N}") { UserId = userId, VerificationId = Guid.NewGuid(), IsVerified = true };
+			db.UserDevices.Add(device);
+			await db.SaveChangesAsync();
+		}
+		return new(userId, device.DeviceId, device.VerificationId!.Value);
+	}
+
 	public void Dispose()
 	{
 	}

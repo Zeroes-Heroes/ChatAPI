@@ -33,6 +33,9 @@ internal class ChatService(
 {
 	public async Task<Result> CreateChat(CreateChatRequest createChatRequest, int chatCreatorId, ClaimsPrincipal actingUser)
 	{
+		if (SyncChatIdentity.ProjectName(createChatRequest.ChatName) != createChatRequest.ChatName)
+			return Result.Failure($"Chat names may contain at most {Database.Entities.Sync.SyncChatEntity.MaxNameLength} characters.", HttpStatusCode.BadRequest);
+
 		// One canonical participant set for the whole creation: the contacts rule, the duplicate and
 		// blocking guard, the chat's persisted kind and the notification audience are all decided over
 		// THIS set. Keying any of them on the raw request instead lets a repeated id ("me, you, you")

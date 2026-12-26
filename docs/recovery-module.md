@@ -50,8 +50,11 @@ Versions are monotonic and never renumbered server-side (the version is inside t
   for a different one); it retires nothing;
 - once a version is confirmed, `StoreAsync` refuses further setups with `RecoveryAlreadySetUpException`
   (HTTP 409) and the client hides the setup entry point;
-- unconfirmed attempts are capped (`MaxStoredVersions = 5`): the cap refuses the *next* upload rather than
-  dropping an older row that might still be the saved secret.
+- at most five unconfirmed uploads per account count in a rolling 24-hour window. An older version
+  can still be recovered or confirmed. Versions keep their original numbers.
+
+Envelope and escrow reads omit individual records that fail validation or cannot be opened, including
+records whose master key is unavailable. The stored rows and the version counter are preserved.
 
 ### Author-key escrow (the update path a frozen envelope cannot have)
 
@@ -66,8 +69,8 @@ recover none of the authorship created since. `SyncAuthorKeyEscrows` closes that
 - every candidate publishes its own key (`RecoveryPackage.VerificationKeySpki`), because a device must
   escrow to **every accepted version**, not only the confirmed one: an upload whose confirmation was
   lost may be the password the system manager actually kept, and the recovery routes accept it. Sealing
-  only to the confirmed version would silently lose post-setup authorship for exactly that user; the
-  fan-out stays bounded by `MaxStoredVersions`;
+  only to the confirmed version would silently lose post-setup authorship for exactly that user.
+  The number of recipients can grow across upload windows;
 - sealing needs no secret, so any trusted device keeps the set complete; opening needs the recovery
   key from inside the envelope, so the server still cannot read a single author key;
 - `StoreAuthorKeyEscrowsAsync` takes the same account -> device -> session locks and the same
@@ -188,7 +191,24 @@ every bootstrap endpoint unreachable. This also fixed the inherited `DeviceSessi
 | endpoint | policy |
 | --- | --- |
 | `GET/POST /recovery/envelope`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack`, `GET /device-session/devices`, `POST /device-session/revoke`, `POST /device-session/logout` | default (currently trusted app session) |
-| `POST /recovery/bootstrap-challenge`, `POST /recovery/bootstrap-register`, `POST /recovery/new-context` | `Bootstrap` (legacy SMS/PIN credential) |
+| `POST /device-session/challenge`, `POST /device-session/register`, `POST /recovery/bootstrap-challenge`, `POST /recovery/bootstrap-register`, `POST /recovery/new-context` | `Bootstrap` (current SMS verification for this device) |
+
+Registration commits only after the SMS send succeeds. Outside development, only Twilio's
+`approved` check issues a login code. Each verification replaces the code and verification ID
+for that phone and device. Login signs bootstrap tokens without Redis. Both enrollment routes
+require a complete P-256 public key and link the proven registration to the verified user device.
+Registration and fresh start check the verification again under the account lock. A handoff
+acknowledgement rechecks the app session in its write transaction and returns 401 on loss of trust.
+
+Revocation invalidates the linked verification. A registration without a link invalidates all
+bootstrap credentials for that user because the legacy codes could be shared. Other app sessions
+remain live. A failed login returns HTTP 401 with `SmsVerificationRequired`. An authenticated
+bootstrap token with missing or stale verification returns HTTP 403 with
+`X-SMS-Verification-Required: true`. A new SMS verification permits login and fresh start again.
+
+Each API process allows three SMS sends per minute per phone across registration and resend, ten
+checks per minute per phone across verification and login, and ten binding challenges per minute
+per session. Excess requests return HTTP 429.
 
 ## Tests and what is not proven here
 

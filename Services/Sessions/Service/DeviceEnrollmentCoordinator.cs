@@ -3,6 +3,7 @@ using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Services.Crypto;
+using Services.Sessions.Authorization;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
 using WireContracts = Services.Sync.Contracts;
@@ -35,9 +36,10 @@ public sealed class DeviceEnrollmentCoordinator(
 	}
 
 	public async Task<WireContracts.SessionTokens> RegisterDeviceAsync(
-		AppDbContext db, int legacyUserId, string localInstanceId,
+		AppDbContext db, BootstrapCredential credential, string localInstanceId,
 		WireContracts.DeviceProof proof, WireContracts.DeviceApproval? approval, CancellationToken ct = default)
 	{
+		int legacyUserId = credential.UserId;
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 		await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -65,11 +67,13 @@ public sealed class DeviceEnrollmentCoordinator(
 		// processed and answer "approval required", leaving a device retrying an ended context instead of
 		// enrolling into the new one - and any session it won there is one SessionTrustChecker rejects on
 		// its next request anyway.
-		SyncAccountEntity account = await db.SyncAccounts.SingleAsync(a => a.Id == challenge.AccountId, ct);
+		SyncAccountEntity account = await db.SyncAccounts.AsNoTracking().SingleAsync(a => a.Id == challenge.AccountId, ct);
 		if (account.LegacyUserId != legacyUserId || account.EndedAtUtc is not null)
 		{
 			throw new SessionNotTrustedException("Challenge does not belong to the authenticated bootstrap identity's current context.");
 		}
+
+		await credential.RequireCurrentAsync(db, challenge.DeviceRegistrationId, ct);
 
 		DeviceProofBinding binding = new(
 			challenge.Id, challenge.Purpose.ToString(), challenge.AccountId, challenge.DeviceRegistrationId,

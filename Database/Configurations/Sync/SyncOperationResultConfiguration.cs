@@ -13,8 +13,8 @@ internal class SyncOperationResultConfiguration : IEntityTypeConfiguration<SyncO
 		builder.HasKey(e => new { e.AccountId, e.DeviceRegistrationId, e.LocalInstanceId, e.ClientOperationId });
 
 		builder.Property(e => e.AccountId).HasMaxLength(100);
-		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(100);
-		builder.Property(e => e.LocalInstanceId).HasMaxLength(100);
+		builder.Property(e => e.DeviceRegistrationId).HasMaxLength(128);
+		builder.Property(e => e.LocalInstanceId).HasMaxLength(128);
 		builder.Property(e => e.ClientOperationId).HasMaxLength(150);
 		builder.Property(e => e.PackageDigest).HasMaxLength(100).IsRequired();
 		builder.Property(e => e.ChatId).HasMaxLength(100);

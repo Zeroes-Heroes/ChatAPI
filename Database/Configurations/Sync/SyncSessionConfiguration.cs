@@ -22,8 +22,8 @@ internal class SyncSessionConfiguration : IEntityTypeConfiguration<SyncSessionEn
 		builder.HasKey(e => e.Id);
 		builder.Property(e => e.Id).HasMaxLength(100);
 		builder.Property(e => e.AccountId).IsRequired().HasMaxLength(100);
-		builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(100);
-		builder.Property(e => e.LocalInstanceId).IsRequired().HasMaxLength(100);
+		builder.Property(e => e.DeviceRegistrationId).IsRequired().HasMaxLength(128);
+		builder.Property(e => e.LocalInstanceId).IsRequired().HasMaxLength(128);
 		builder.Property(e => e.DeviceSessionId).IsRequired().HasMaxLength(100);
 		builder.Property(e => e.ConnectionId).IsRequired().HasMaxLength(200);
 		builder.Property(e => e.SnapshotId).IsRequired().HasMaxLength(100);

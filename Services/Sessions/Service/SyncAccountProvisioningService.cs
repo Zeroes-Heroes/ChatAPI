@@ -3,6 +3,7 @@ using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Crypto;
+using Services.Sessions.Authorization;
 using Services.Sessions.Interface;
 using System.Security.Cryptography;
 
@@ -63,8 +64,9 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 	}
 
 	public async Task<SyncAccountEntity> StartNewAccountContextAsync(
-		AppDbContext db, int legacyUserId, string freshStartOperationId, DateTime now, CancellationToken ct = default)
+		AppDbContext db, BootstrapCredential credential, string freshStartOperationId, DateTime now, CancellationToken ct = default)
 	{
+		int legacyUserId = credential.UserId;
 		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
 
 		string? currentId = await db.SyncAccounts.AsNoTracking()
@@ -85,6 +87,7 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {currentId} FOR UPDATE""")
 			.AsNoTracking()
 			.SingleAsync(ct);
+		await credential.RequireCurrentAsync(db, null, ct);
 
 		// Idempotency, scoped to the identity that authenticated this request: a retry after a lost
 		// response or a process death resumes the context its own operation already created, and never

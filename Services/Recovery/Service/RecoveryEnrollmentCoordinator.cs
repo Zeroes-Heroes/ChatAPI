@@ -7,6 +7,7 @@ using Services.Crypto;
 using Services.Recovery.Interface;
 using Services.Recovery.Models;
 using Services.Sessions;
+using Services.Sessions.Authorization;
 using Services.Sessions.Interface;
 using Services.Sessions.Models;
 using Services.Sessions.Service;
@@ -58,12 +59,16 @@ public sealed class RecoveryEnrollmentCoordinator(
 	}
 
 	public async Task<WireContracts.SessionTokens> RegisterWithRecoveryAsync(
-		AppDbContext db, int legacyUserId, WireContracts.RecoveryRegisterRequest request, CancellationToken ct = default)
+		AppDbContext db, BootstrapCredential credential, WireContracts.RecoveryRegisterRequest request, CancellationToken ct = default)
 	{
+		int legacyUserId = credential.UserId;
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 		await using var tx = await db.Database.BeginTransactionAsync(ct);
 
+		await db.SyncAccounts
+			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = (SELECT "AccountId" FROM "SyncDeviceChallenges" WHERE "Id" = {request.Proof.ChallengeId}) FOR UPDATE""")
+			.AsNoTracking().ToListAsync(ct);
 		SyncDeviceChallengeEntity challenge = await challengeService.ConsumeAsync(db, request.Proof.ChallengeId, ct);
 		if (challenge.Purpose != ChallengePurpose.Recovery)
 		{
@@ -80,11 +85,13 @@ public sealed class RecoveryEnrollmentCoordinator(
 			throw new ChallengeInvalidException("Challenge was not issued for this local instance.");
 		}
 
-		SyncAccountEntity account = await db.SyncAccounts.SingleAsync(a => a.Id == challenge.AccountId, ct);
+		SyncAccountEntity account = await db.SyncAccounts.AsNoTracking().SingleAsync(a => a.Id == challenge.AccountId, ct);
 		if (account.LegacyUserId != legacyUserId || account.EndedAtUtc is not null)
 		{
 			throw new SessionNotTrustedException("Challenge does not belong to the authenticated bootstrap identity's current context.");
 		}
+
+		await credential.RequireCurrentAsync(db, challenge.DeviceRegistrationId, ct);
 
 		DeviceProofBinding binding = new(
 			challenge.Id, challenge.Purpose.ToString(), challenge.AccountId, challenge.DeviceRegistrationId,

@@ -17,7 +17,8 @@ namespace RecoveryTests;
 /// policies, while this project's app-session and bootstrap requirements demand mutually exclusive
 /// token purposes - so a class-level [Authorize] would make every bootstrap endpoint unreachable.
 /// </summary>
-public class ControllerAuthorizationMetadataTests
+[Collection(DatabaseCollection.Name)]
+public class ControllerAuthorizationMetadataTests(DatabaseFixture fixture)
 {
 	private static IAuthorizationPolicyProvider PolicyProvider()
 	{
@@ -52,11 +53,13 @@ public class ControllerAuthorizationMetadataTests
 		await AuthorizationPolicy.CombineAsync(PolicyProvider(), AuthorizeDataFor(controller, actionName))
 		?? throw new InvalidOperationException("No policy applies to this action.");
 
-	private static ClaimsPrincipal TokenWithPurpose(string purpose) =>
+	private static ClaimsPrincipal TokenFor(Services.Sessions.Authorization.BootstrapCredential credential) =>
 		new(new ClaimsIdentity(
 		[
-			new Claim(ClaimTypes.NameIdentifier, "42"),
-			new Claim(SessionClaimTypes.TokenPurpose, purpose),
+			new Claim(ClaimTypes.NameIdentifier, credential.UserId.ToString()),
+			new Claim(CustomClaimTypes.DeviceId, credential.DeviceId),
+			new Claim(SessionClaimTypes.VerificationId, credential.VerificationId.ToString()),
+			new Claim(SessionClaimTypes.TokenPurpose, SessionClaimTypes.BootstrapPurpose),
 		], "test"));
 
 	public static TheoryData<Type, string> BootstrapActions() => new()
@@ -111,9 +114,11 @@ public class ControllerAuthorizationMetadataTests
 	public async Task ABootstrapTokenSatisfiesTheBootstrapRequirement(Type controller, string actionName)
 	{
 		AuthorizationPolicy policy = await EffectivePolicyAsync(controller, actionName);
-		Services.Sessions.Authorization.BootstrapAuthorizationHandler handler = new();
+		await using var db = fixture.CreateContext();
+		var credential = await fixture.BootstrapAsync(await RecoveryTestContext.CreateLegacyUserAsync(db));
+		Services.Sessions.Authorization.BootstrapAuthorizationHandler handler = new(db);
 
-		AuthorizationHandlerContext context = new(policy.Requirements, TokenWithPurpose(SessionClaimTypes.BootstrapPurpose), resource: null);
+		AuthorizationHandlerContext context = new(policy.Requirements, TokenFor(credential), resource: null);
 		await handler.HandleAsync(context);
 		await new Microsoft.AspNetCore.Authorization.Infrastructure.PassThroughAuthorizationHandler().HandleAsync(context);
 
