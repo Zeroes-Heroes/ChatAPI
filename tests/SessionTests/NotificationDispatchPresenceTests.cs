@@ -47,7 +47,7 @@ public class NotificationDispatchPresenceTests(DatabaseFixture fixture)
 		PersonalRelationDirectory relations = new(db);
 		AccountContextBoundary boundary = new(db, new SessionConnectionRegistry());
 		return new PushDispatchService(
-			db, new ChatAccessAuthority(db, boundary, relations), boundary, _presence,
+			db, new ChatAccessAuthority(db, boundary, relations), boundary, _presence, Options.Create(new Services.Presence.PresenceOptions()),
 			new ProfileVisibilityService(db, relations), _sender, new PushTaskStore(db, _options, _clock), _clock,
 			NullLogger<PushDispatchService>.Instance);
 	}
@@ -86,7 +86,7 @@ public class NotificationDispatchPresenceTests(DatabaseFixture fixture)
 	}
 
 	[Theory]
-	[InlineData(PresenceState.Online, false, SyncPushTaskStatus.Completed)]
+	[InlineData(PresenceState.Online, false, SyncPushTaskStatus.Pending)]
 	[InlineData(PresenceState.Offline, true, SyncPushTaskStatus.Completed)]
 	[InlineData(PresenceState.Unavailable, false, SyncPushTaskStatus.Pending)]
 	public async Task ADueFriendRequestPush_IsSentOnlyWhenTheRecipientIsOffline_AndWaitsWhenPresenceIsUnreadable(
@@ -117,13 +117,12 @@ public class NotificationDispatchPresenceTests(DatabaseFixture fixture)
 		Assert.Equal(status, after.Status);
 		SyncPushOutcome? expected = state switch
 		{
-			PresenceState.Online => SyncPushOutcome.Online,
 			PresenceState.Offline => SyncPushOutcome.Sent,
 			_ => null,
 		};
 		Assert.Equal(expected, Assert.Single(after.Recipients).Outcome);
 
-		if (state == PresenceState.Unavailable)
+		if (state is PresenceState.Unavailable or PresenceState.Online)
 		{
 			_presence.States[recipient.LegacyUserId] = PresenceState.Offline;
 			_clock.Advance(TimeSpan.FromSeconds(10));

@@ -21,6 +21,29 @@ public class AccountLockOrderTests(DatabaseFixture fixture)
 	private const int HandshakesPerDevice = 2;
 
 	[Fact]
+	public async Task FirstAddToALegacyChat_LocksTheLowerNumberedAdditionBeforeTheFounders()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var target = await context.CreateMemberAsync(db);
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await MembershipTestContext.BefriendAsync(db, group.Founder.LegacyUserId, target.LegacyUserId);
+		var chat = await MembershipTestContext.CreateLegacyChatAsync(db, "legacy",
+			group.Founder.LegacyUserId, group.Second.LegacyUserId, group.Third.LegacyUserId);
+
+		await using var tx = await db.Database.BeginTransactionAsync();
+		await db.Database.ExecuteSqlInterpolatedAsync(
+			$"""SELECT 1 FROM "SyncAccountCatalogCounters" WHERE "AccountId" = {target.Account.Id} FOR UPDATE""");
+		await using var writer = context.CreateContext();
+		var add = context.Membership(writer).AddMembersAsync(group.Founder.Principal, chat.Id, [target.LegacyUserId]);
+		await WaitUntilBlockedByAsync(db);
+		await db.Database.ExecuteSqlInterpolatedAsync(
+			$"""SELECT 1 FROM "SyncAccountCatalogCounters" WHERE "AccountId" = {group.Founder.Account.Id} FOR UPDATE NOWAIT""");
+		await tx.CommitAsync();
+		Assert.True((await add).IsSuccess);
+	}
+
+	[Fact]
 	public async Task AHandshakeWaitingForTheAccountRow_HoldsNoDeviceRowTheOwnerOfThatRowNeedsNext()
 	{
 		MembershipTestContext context = new(fixture);
@@ -130,7 +153,7 @@ public class AccountLockOrderTests(DatabaseFixture fixture)
 			member.Principal, connectionId, new SyncHandshakeRequest(SyncProtocol.Version, SessionOf(member)));
 	}
 
-	private static async Task WaitUntilBlockedByAsync(AppDbContext holder)
+	internal static async Task WaitUntilBlockedByAsync(AppDbContext holder)
 	{
 		for (int attempt = 0; attempt < 100; attempt++)
 		{
@@ -144,6 +167,6 @@ public class AccountLockOrderTests(DatabaseFixture fixture)
 			await Task.Delay(TimeSpan.FromMilliseconds(50));
 		}
 
-		Assert.Fail("The handshake never waited for the held account row.");
+		Assert.Fail("The operation never waited for the held lock.");
 	}
 }

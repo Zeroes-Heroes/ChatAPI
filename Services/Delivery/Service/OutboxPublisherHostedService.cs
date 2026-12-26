@@ -31,9 +31,6 @@ public sealed class OutboxPublisherHostedService(
 	/// <summary>How long to wait after a broker failure before touching it again, so an outage is not hammered once per claimed row.</summary>
 	private static readonly TimeSpan BrokerBackoff = TimeSpan.FromSeconds(5);
 
-	/// <summary>Identifies this replica's claims. Diagnostics only - correctness comes from the row lock and the lease, never from this string.</summary>
-	private readonly string _owner = Owner();
-
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
 		DeliveryOptions config = options.Value;
@@ -119,7 +116,7 @@ public sealed class OutboxPublisherHostedService(
 		await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
 		IOutboxStore outbox = scope.ServiceProvider.GetRequiredService<IOutboxStore>();
 
-		IReadOnlyList<OutboxClaim> claims = await outbox.ClaimAsync(_owner, config.ClaimBatchSize, ct);
+		IReadOnlyList<OutboxClaim> claims = await outbox.ClaimAsync(Owner(), config.ClaimBatchSize, ct);
 		if (claims.Count == 0)
 		{
 			return PortionOutcome.Idle;
@@ -134,7 +131,6 @@ public sealed class OutboxPublisherHostedService(
 				// Returns only after the broker confirmed the publish AND the message routed; anything else
 				// throws and the row goes back for another attempt.
 				await broker.PublishAsync(task, ct);
-				await outbox.MarkPublishedAsync(claim.Id, ct);
 			}
 			catch (OperationCanceledException) when (ct.IsCancellationRequested)
 			{
@@ -152,16 +148,21 @@ public sealed class OutboxPublisherHostedService(
 				// back with their own backoff rather than left leased until the lease expires.
 				for (int unpublished = i; unpublished < claims.Count; unpublished++)
 				{
-					await outbox.ReleaseForRetryAsync(claims[unpublished].Id, $"publish failed: {ex.Message}", CancellationToken.None);
+					await outbox.ReleaseForRetryAsync(claims[unpublished].ToTask(SyncProtocol.Version), $"publish failed: {ex.Message}", CancellationToken.None);
 				}
 
 				return PortionOutcome.BrokerUnavailable;
 			}
+
+			// A failed database acknowledgement can have committed. Only a broker failure
+			// may return this claim for retry. An unrecorded confirmation recovers by expiry.
+			await outbox.MarkPublishedAsync(claim, ct);
 		}
 
 		return claims.Count >= config.ClaimBatchSize ? PortionOutcome.Full : PortionOutcome.Drained;
 	}
 
+	// A manual re-release resets AttemptCount, so a new batch must never reuse the previous owner.
 	private static string Owner()
 	{
 		string owner = $"{Environment.MachineName}:{Guid.NewGuid():N}";

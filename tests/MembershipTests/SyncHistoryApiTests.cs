@@ -1108,9 +1108,16 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 			group.Second.Principal, "conn-exchange", first with { BatchIndex = 2 });
 		Assert.Equal(SyncErrorCode.InvalidRequest, gap.Failure!.Code);
 
+		SyncResult<SyncPositionBatchResult> duplicate = await sessions.ExchangePositionsAsync(
+			group.Second.Principal, "conn-exchange", first with { ExchangeId = "same-batch", Positions = [catalogZero, catalogZero] });
+		Assert.Equal(SyncErrorCode.InvalidRequest, duplicate.Failure!.Code);
+		SyncResult<SyncPositionBatchResult> repeated = await sessions.ExchangePositionsAsync(
+			group.Second.Principal, "conn-exchange", first with { BatchIndex = 1, Final = true });
+		Assert.Equal(SyncErrorCode.InvalidRequest, repeated.Failure!.Code);
+
 		// The final batch, then anything after it.
 		SyncResult<SyncPositionBatchResult> final = await sessions.ExchangePositionsAsync(
-			group.Second.Principal, "conn-exchange", first with { BatchIndex = 1, Final = true });
+			group.Second.Principal, "conn-exchange", first with { BatchIndex = 1, Positions = [], Final = true });
 		Assert.Null(final.Failure);
 		Assert.True(final.Value!.Complete);
 

@@ -187,8 +187,10 @@ public sealed partial class MessageStatusService
 			return SyncResult<ReceiptAcceptance>.Fail(SyncErrorCode.RightsChanged);
 		}
 
-		SyncMessageEntity? message = await db.SyncMessages.AsNoTracking().SingleOrDefaultAsync(
-			m => m.Id == request.MessageId && m.ChatId == scope.ChatId, ct);
+		var message = await db.SyncMessages.AsNoTracking()
+			.Where(m => m.Id == request.MessageId && m.ChatId == scope.ChatId)
+			.Select(m => new { m.Id, m.ChatId, m.MessageSequence, m.CreatedAtUtc, m.SenderAccountId })
+			.SingleOrDefaultAsync(ct);
 		if (message is null)
 		{
 			return Answer(ReceiptDisposition.NotApplicable, null);
@@ -259,7 +261,7 @@ public sealed partial class MessageStatusService
 			// The reference is this SQLite copy alone - one id, which is what a pointer at the row that
 			// changed needs, and never the registration and the instance concatenated (a pair is what the
 			// column could not hold). Delivery derives the registration from the row itself.
-			queued |= await AppendStatusChangeAsync(message, SyncChangeKind.DeviceState, identity.LocalInstanceId, now, ct);
+			queued |= await AppendStatusChangeAsync(message.ChatId, message.Id, SyncChangeKind.DeviceState, identity.LocalInstanceId, now, ct);
 		}
 
 		// ---- the person's public mark. The rows are per STINT - a rejoined person has more than one, and
@@ -298,7 +300,7 @@ public sealed partial class MessageStatusService
 				}
 				recipient.Version++;
 				publicChanged = true;
-				queued |= await AppendStatusChangeAsync(message, SyncChangeKind.RecipientState,
+				queued |= await AppendStatusChangeAsync(message.ChatId, message.Id, SyncChangeKind.RecipientState,
 					identity.AccountContextId, now, ct, sequence);
 
 				if (needsSeen)
@@ -358,12 +360,12 @@ public sealed partial class MessageStatusService
 	/// </summary>
 	/// <returns>Whether an outbox row was queued, so the caller can wake this replica's publisher.</returns>
 	private async Task<bool> AppendStatusChangeAsync(
-		SyncMessageEntity message, SyncChangeKind kind, string secondaryId, DateTime now, CancellationToken ct, long? allocatedSequence = null,
+		string chatId, string messageId, SyncChangeKind kind, string secondaryId, DateTime now, CancellationToken ct, long? allocatedSequence = null,
 		bool live = true)
 	{
-		long sequence = allocatedSequence ?? await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, message.ChatId, ct);
+		long sequence = allocatedSequence ?? await SyncSequenceAllocator.AllocateChangeSequenceAsync(db, chatId, ct);
 
-		db.SyncChatChanges.Add(new SyncChatChangeEntity(message.ChatId, sequence, kind, message.Id, now)
+		db.SyncChatChanges.Add(new SyncChatChangeEntity(chatId, sequence, kind, messageId, now)
 		{
 			SecondaryId = secondaryId,
 		});
@@ -373,7 +375,7 @@ public sealed partial class MessageStatusService
 			return false;
 		}
 
-		db.SyncOutbox.Add(new SyncOutboxEntity(message.ChatId, message.Id, sequence, now)
+		db.SyncOutbox.Add(new SyncOutboxEntity(chatId, messageId, sequence, now)
 		{
 			ChangeKind = kind,
 			SecondaryId = secondaryId,

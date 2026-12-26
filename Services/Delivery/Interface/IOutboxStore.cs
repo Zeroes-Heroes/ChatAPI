@@ -23,7 +23,7 @@ public interface IOutboxStore
 	Task<IReadOnlyList<OutboxClaim>> ClaimAsync(string owner, int max, CancellationToken ct = default);
 
 	/// <summary>Records success - only ever called AFTER the broker confirmed the publish and the message really routed.</summary>
-	Task MarkPublishedAsync(long id, CancellationToken ct = default);
+	Task MarkPublishedAsync(OutboxClaim claim, CancellationToken ct = default);
 
 	/// <summary>
 	/// Hands the row back for another attempt with an increasing delay, or - once
@@ -31,13 +31,13 @@ public interface IOutboxStore
 	/// diagnostics. One statement over the row's own <c>AttemptCount</c>, so two concurrent releases
 	/// cannot read-modify-write each other's count away.
 	/// </summary>
-	Task ReleaseForRetryAsync(long id, string reason, CancellationToken ct = default);
+	Task ReleaseForRetryAsync(DeliveryTask task, string reason, CancellationToken ct = default);
 
 	/// <summary>
 	/// Marks a row that can never become deliverable (its message, key or author key is missing). It is
 	/// never claimed again, and its reason stays on the row for diagnostics and explicit re-release.
 	/// </summary>
-	Task MarkUnprocessableAsync(long id, string reason, CancellationToken ct = default);
+	Task MarkUnprocessableAsync(DeliveryTask task, string reason, CancellationToken ct = default);
 
 	/// <summary>
 	/// Gives up to <paramref name="max"/> Failed rows, oldest first, a fresh set of attempts and returns how

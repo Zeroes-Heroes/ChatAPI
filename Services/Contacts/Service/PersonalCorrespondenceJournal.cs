@@ -31,7 +31,7 @@ public static class PersonalCorrespondenceJournal
 		return await IsSuspendedAsync(relations, legacyUserId, otherLegacyUserId, ct);
 	}
 
-	private static string PairKey(int legacyUserId, int otherLegacyUserId) =>
+	internal static string PairKey(int legacyUserId, int otherLegacyUserId) =>
 		$"personal-relation:{Math.Min(legacyUserId, otherLegacyUserId)},{Math.Max(legacyUserId, otherLegacyUserId)}";
 
 	private static async Task<bool> IsSuspendedAsync(

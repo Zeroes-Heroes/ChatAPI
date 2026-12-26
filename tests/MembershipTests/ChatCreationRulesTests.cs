@@ -54,6 +54,28 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task CreateChat_RechecksFriendshipAfterAConcurrentRemoval()
+	{
+		using Harness harness = CreateHarness();
+		var creator = await harness.Context.CreateMemberAsync(harness.Db);
+		var friend = await harness.Context.CreateMemberAsync(harness.Db);
+		await MembershipTestContext.BefriendAsync(harness.Db, creator.LegacyUserId, friend.LegacyUserId);
+		await using var other = fixture.CreateContext();
+		await using var tx = await other.Database.BeginTransactionAsync();
+		await other.Database.ExecuteSqlInterpolatedAsync(
+			$"""SELECT 1 FROM "SyncDeviceRegistrations" WHERE "Id" = {creator.Device.Id} FOR UPDATE""");
+		CreateChatRequest request = new() { UserIds = [creator.LegacyUserId, friend.LegacyUserId], ChatName = "" };
+		var creation = harness.Chats.CreateChat(request, creator.LegacyUserId, creator.Principal);
+		await AccountLockOrderTests.WaitUntilBlockedByAsync(other);
+		await other.Friendships.Where(f => f.SenderUserId == creator.LegacyUserId || f.TargetUserId == creator.LegacyUserId)
+			.ExecuteUpdateAsync(u => u.SetProperty(f => f.Status, Database.Enums.FriendshipStatus.Rejected));
+		await tx.CommitAsync();
+
+		Assert.Equal(400, (await creation).StatusCode);
+		Assert.False(await other.Chats.AnyAsync(c => c.Users.Any(u => u.Id == creator.LegacyUserId)));
+	}
+
+	[Fact]
 	public async Task CreateChat_WithARepeatedParticipantId_IsStillHeldToTheTwoFriendsRule()
 	{
 		using Harness harness = CreateHarness();

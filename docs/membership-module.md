@@ -15,6 +15,9 @@ into the entrypoints that exist today: `POST /chat/create-chat`, the new `POST /
 > `Services/Statuses`. The reconnect sweep that marked messages `Received` is gone: a device proves its
 > own delivery now. See `docs/recipient-status.md`.
 
+After a membership change commits, the membership and shared-history broadcasts continue even if the
+request disconnects.
+
 ## Chat identity and kind
 
 A chat's sync id is the decimal string of its legacy `Chats.Id` (docs/sync-contract-v1.md: "Existing
@@ -24,7 +27,8 @@ ChatId across every composition change - including down to one or zero active pa
 more = `Group`) and never recomputed: a group reduced to two participants is still a group, a personal
 chat never becomes one. The count is taken over the **canonical** participant set - `ChatService.
 CreateChat` distincts the requested ids once and uses that one array for the contacts rule, the
-creation guard, the projection and the push audience.
+creation guard, the projection and the push audience. Creation locks each creator–contact pair in
+ascending contact order and checks accepted friendships in the same transaction as the insert.
 
 **Who may be put in a chat.** Everyone in a new chat besides its creator must be the creator's `Accepted`
 contact, in a personal chat and in a group alike; the others may be strangers to each other. A stranger
@@ -109,8 +113,9 @@ broadcast only ever runs after a successful commit.
   several participants). Taking them in the order the request happened to list them deadlocks two
   mutations on *different* chats - the chat row does not serialize those - whose target lists overlap in
   the opposite order. Both multi-account loops therefore iterate a `Distinct().Order()` set:
-  `AddMembersAsync`'s targets and `ProjectAsync`'s members. Reproduced and re-checked in SQL against a
-  real PostgreSQL: client-supplied order deadlocks (`40P01`), ascending order does not.
+  `AddMembersAsync`'s targets and `ProjectAsync`'s members. When an add also projects a legacy chat,
+  it provisions accounts and locks catalog counters in ascending legacy user order over the combined
+  set. This prevents a lower-numbered addition from taking its lock after a higher-numbered founder.
 
 - **Rights vs chat writes.** A membership mutation allocates its change sequence with
   `SyncSequenceAllocator.AllocateChangeSequenceAsync`, which holds the chat's counter row until commit.

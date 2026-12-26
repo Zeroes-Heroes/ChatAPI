@@ -29,7 +29,9 @@ public sealed record DeliveryTask(
 	string ChatId,
 	string MessageId,
 	string ChangeSequence,
-	string EventId);
+	string EventId,
+	string? LeaseOwner = null,
+	int AttemptCount = 0);
 
 /// <summary>The one place a delivery event id is formed, so publisher, consumer and tests cannot drift apart.</summary>
 public static class DeliveryEventId
@@ -47,7 +49,8 @@ public sealed record OutboxClaim(
 	string ChatId,
 	string MessageId,
 	long ChangeSequence,
-	int AttemptCount)
+	int AttemptCount,
+	string Owner)
 {
 	public DeliveryTask ToTask(int protocolVersion) => new(
 		protocolVersion,
@@ -55,7 +58,7 @@ public sealed record OutboxClaim(
 		ChatId,
 		MessageId,
 		ChangeSequence.ToString(CultureInfo.InvariantCulture),
-		DeliveryEventId.ForChatChange(ChatId, ChangeSequence));
+		DeliveryEventId.ForChatChange(ChatId, ChangeSequence), Owner, AttemptCount);
 }
 
 /// <summary>

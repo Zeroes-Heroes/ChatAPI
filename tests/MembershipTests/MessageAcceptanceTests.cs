@@ -83,6 +83,19 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task OversizedPackage_WithAnIdentifiableOperation_IsRefusedBeforeAcceptance()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id, text: new string('x', 14500));
+		Assert.InRange(sender.Request.SignedPackage.Length, SyncProtocol.MaxSignedPackageBytes + 1, SyncProtocol.MaxHubMessageBytes);
+		var result = await context.Acceptance(db).AcceptAsync(group.Founder.Principal, sender.Request);
+		Assert.Equal(OperationErrorCode.PayloadTooLarge, RejectedCodeOf(result));
+		Assert.False(await db.SyncMessages.AnyAsync(m => m.ChatId == sender.Reference.ChatId));
+	}
+
+	[Fact]
 	public async Task MaximumLengthAuthorKeyId_IsStoredWithTheAcceptedMessage()
 	{
 		MembershipTestContext context = new(fixture);

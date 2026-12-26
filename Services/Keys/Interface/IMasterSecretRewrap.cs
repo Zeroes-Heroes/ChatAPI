@@ -4,7 +4,7 @@ namespace Services.Keys.Interface;
 
 /// <summary>
 /// Moves the records an older master secret protects to the current one: message keys, recovery
-/// envelopes and escrowed author keys. It re-encrypts the protection only - never the raw key, the
+/// envelopes, escrowed author keys and protected refresh replies. It re-encrypts the protection only - never the raw key, the
 /// message, its signed package, its id or anybody's rights - so the old secret can be retired once
 /// nothing is left under it.
 /// </summary>

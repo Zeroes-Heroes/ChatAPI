@@ -15,6 +15,9 @@ namespace Services.Sync.Interface;
 /// </summary>
 public interface ISyncRetention
 {
+	/// <summary>Reclaims expired authentication data and completed push work in bounded batches.</summary>
+	Task PurgeFinishedWorkAsync(CancellationToken ct = default);
+
 	/// <summary>One bounded portion per call, so a sweep cannot monopolise a connection or a transaction.</summary>
 	Task<JournalPruneOutcome> PruneJournalsAsync(CancellationToken ct = default);
 

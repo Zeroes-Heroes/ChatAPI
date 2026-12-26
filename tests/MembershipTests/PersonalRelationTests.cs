@@ -26,6 +26,35 @@ namespace MembershipTests;
 [Collection(DatabaseCollection.Name)]
 public class PersonalRelationTests(DatabaseFixture fixture)
 {
+	private sealed class CancelAfterCommit(CancellationTokenSource request) : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+	{
+		public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction,
+			Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+		{
+			request.Cancel();
+			return Task.CompletedTask;
+		}
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task RequestCancelledOnCommit_DoesNotCancelTheBroadcast(bool membership)
+	{
+		MembershipTestContext context = new(fixture);
+		await using var setup = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, setup);
+		using var request = new CancellationTokenSource();
+		await using var db = fixture.CreateContext(new CancelAfterCommit(request));
+		if (membership)
+			Assert.True((await context.Membership(db).LeaveAsync(group.Third.Principal, group.Chat.Id, request.Token)).IsSuccess);
+		else
+			Assert.True((await context.PersonalRelations(db).BlockAsync(group.Founder.Principal, group.Outsider.LegacyUserId, request.Token)).IsSuccess);
+
+		Assert.True(request.IsCancellationRequested);
+		Assert.NotEmpty(context.Hub.Sent);
+	}
+
 	[Fact]
 	public async Task Blocking_StopsNewPersonalCorrespondence_ButKeepsTheHistoryReadableAndItsStatusTraffic()
 	{

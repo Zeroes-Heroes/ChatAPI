@@ -151,13 +151,21 @@ which every handshake of that SQLite copy is a Delta one.
 `ISyncRetention`, run as a third small job on `SessionMaintenanceHostedService`'s loop at its own slower
 cadence:
 
-* expired sync sessions are removed, and their boundaries, cursors and exchanges cascade with them -
-  "expiration preserves applied positions", it costs a handshake and nothing else;
-* journal rows are pruned only below BOTH a 30-day horizon and the lowest position any live session
+* Each sweep deletes up to 20 batches of 500 expired sync sessions, including their boundaries,
+  cursors and exchanges. Devices keep their applied positions and start a new handshake.
+* Journal rows are pruned only below BOTH a 30-day horizon and the lowest position any live session
   still needs, and the stream's pruned watermark is raised in the SAME transaction, under the counter
-  row every allocation and every boundary read goes through.
+  row every allocation and every boundary read goes through. The sweep takes the oldest eligible
+  streams first, excluding pinned rows before applying the limit. A frozen scope pins its outstanding
+  history until the device reaches the fixed archive boundary. It never needs changes beyond that point.
 
-A delta read that would have to start at or below that watermark answers `CursorInvalid`, because the
+The same job removes expired challenges unless they still carry an unacknowledged author-key handoff.
+It keeps refresh rotation hashes for the session's lifetime. Ended sessions and sessions past refresh
+expiry plus an access-token lifetime are removed with their rotations once no sync session or live
+approval needs them. Clock samples have no age limit. Completed push work is removed with its recipient
+rows. Pending, leased and failed push tasks and the entire delivery outbox remain.
+
+A delta read whose applied position is below that watermark answers `CursorInvalid`, because the
 server cannot prove it would skip nothing. Nothing is lost: the full surfaces read the entity tables and
 the archive snapshots, which is exactly why the journal may be cleaned at all.
 

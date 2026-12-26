@@ -157,7 +157,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
 
 		await using AppDbContext first = context.CreateContext();
-		Assert.Contains(await context.Outbox(first).ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
+		OutboxClaim stale = Assert.Single(await context.Outbox(first).ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
 
 		// The publisher died between claiming and publishing; nothing marked it published.
 		context.Clock.Advance(TimeSpan.FromSeconds(61));
@@ -166,7 +166,16 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		OutboxClaim retaken = Assert.Single(
 			await context.Outbox(second).ClaimAsync("replica-b", 10), c => c.Id == accepted.OutboxId);
 		Assert.Equal(2, retaken.AttemptCount);
+		IOutboxStore store = context.Outbox(first);
+		await store.MarkPublishedAsync(stale);
+		await store.ReleaseForRetryAsync(stale.ToTask(SyncProtocol.Version), "late failure");
 		Assert.Equal("replica-b", (await RowAsync(context, accepted.OutboxId)).LeaseOwner);
+		await store.MarkPublishedAsync(retaken);
+		await store.MarkUnprocessableAsync(stale.ToTask(SyncProtocol.Version), "late consumer");
+		Assert.Equal(SyncOutboxStatus.Published, (await RowAsync(context, accepted.OutboxId)).Status);
+		await store.ReleaseForRetryAsync(retaken.ToTask(SyncProtocol.Version), "delivery failed");
+		await store.MarkPublishedAsync(retaken);
+		Assert.Equal(SyncOutboxStatus.Pending, (await RowAsync(context, accepted.OutboxId)).Status);
 	}
 
 	[Fact]
@@ -180,13 +189,14 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		await using AppDbContext publisher = context.CreateContext();
 		IOutboxStore outbox = context.Outbox(publisher);
-		Assert.Contains(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
-		await outbox.MarkPublishedAsync(accepted.OutboxId);
+		OutboxClaim claim = Assert.Single(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
+		await outbox.MarkPublishedAsync(claim);
 
 		SyncOutboxEntity row = await RowAsync(context, accepted.OutboxId);
 		Assert.Equal(SyncOutboxStatus.Published, row.Status);
 		Assert.NotNull(row.PublishedAtUtc);
-		Assert.Null(row.LeaseOwner);
+		Assert.Equal(claim.Owner, row.LeaseOwner);
+		Assert.Null(row.LeasedUntilUtc);
 
 		context.Clock.Advance(TimeSpan.FromHours(1));
 		await using AppDbContext later = context.CreateContext();
@@ -208,8 +218,8 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		await using AppDbContext worker = context.CreateContext();
 		IOutboxStore outbox = context.Outbox(worker);
 
-		Assert.Contains(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
-		await outbox.ReleaseForRetryAsync(accepted.OutboxId, "broker unreachable");
+		await outbox.ReleaseForRetryAsync(Assert.Single(await outbox.ClaimAsync("replica-a", 10),
+			c => c.Id == accepted.OutboxId).ToTask(SyncProtocol.Version), "broker unreachable");
 
 		SyncOutboxEntity afterFirst = await RowAsync(context, accepted.OutboxId);
 		Assert.Equal(SyncOutboxStatus.Pending, afterFirst.Status);
@@ -222,8 +232,8 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Assert.DoesNotContain(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
 
 		context.Clock.Advance(TimeSpan.FromSeconds(2));
-		Assert.Contains(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
-		await outbox.ReleaseForRetryAsync(accepted.OutboxId, "broker unreachable");
+		await outbox.ReleaseForRetryAsync(Assert.Single(await outbox.ClaimAsync("replica-a", 10),
+			c => c.Id == accepted.OutboxId).ToTask(SyncProtocol.Version), "broker unreachable");
 
 		// Attempt 2 -> doubled.
 		Assert.Equal(
@@ -231,8 +241,8 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 			(await RowAsync(context, accepted.OutboxId)).NextAttemptAtUtc);
 
 		context.Clock.Advance(TimeSpan.FromSeconds(4));
-		Assert.Contains(await outbox.ClaimAsync("replica-a", 10), c => c.Id == accepted.OutboxId);
-		await outbox.ReleaseForRetryAsync(accepted.OutboxId, "broker unreachable");
+		await outbox.ReleaseForRetryAsync(Assert.Single(await outbox.ClaimAsync("replica-a", 10),
+			c => c.Id == accepted.OutboxId).ToTask(SyncProtocol.Version), "broker unreachable");
 
 		// MaxAttempts (3) reached: kept for diagnostics with its reason, never automatically claimed again.
 		SyncOutboxEntity exhausted = await RowAsync(context, accepted.OutboxId);
@@ -255,7 +265,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		await using AppDbContext worker = context.CreateContext();
 		IOutboxStore outbox = context.Outbox(worker);
-		await outbox.MarkUnprocessableAsync(accepted.OutboxId, "no protected key row");
+		await outbox.MarkUnprocessableAsync(Assert.Single(await outbox.ClaimAsync("replica-a", 10)).ToTask(SyncProtocol.Version), "no protected key row");
 
 		SyncOutboxEntity row = await RowAsync(context, accepted.OutboxId);
 		Assert.Equal(SyncOutboxStatus.Failed, row.Status);
@@ -278,10 +288,11 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Accepted newer = await SendAsync(context, db, group.Founder, group.Chat.Id, "op-newer");
 
 		IOutboxStore store = context.Outbox(db);
-		Assert.Equal(3, (await store.ClaimAsync("replica-a", 10)).Count);
-		await store.MarkPublishedAsync(published.OutboxId);
-		await store.MarkUnprocessableAsync(older.OutboxId, "no key");
-		await store.MarkUnprocessableAsync(newer.OutboxId, "no key");
+		var claims = (await store.ClaimAsync("replica-a", 10)).ToDictionary(c => c.Id);
+		Assert.Equal(3, claims.Count);
+		await store.MarkPublishedAsync(claims[published.OutboxId]);
+		await store.MarkUnprocessableAsync(claims[older.OutboxId].ToTask(SyncProtocol.Version), "no key");
+		await store.MarkUnprocessableAsync(claims[newer.OutboxId].ToTask(SyncProtocol.Version), "no key");
 		Assert.Empty(await store.ClaimAsync("replica-a", 10));
 
 		OperationsController operations = new(null!);
@@ -605,13 +616,13 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		public Task<IReadOnlyList<OutboxClaim>> ClaimAsync(string owner, int max, CancellationToken ct = default) =>
 			throw new InvalidOperationException("database unavailable");
 
-		public Task MarkPublishedAsync(long id, CancellationToken ct = default) =>
+		public Task MarkPublishedAsync(OutboxClaim claim, CancellationToken ct = default) =>
 			throw new InvalidOperationException("database unavailable");
 
-		public Task ReleaseForRetryAsync(long id, string reason, CancellationToken ct = default) =>
+		public Task ReleaseForRetryAsync(DeliveryTask task, string reason, CancellationToken ct = default) =>
 			throw new InvalidOperationException("database unavailable");
 
-		public Task MarkUnprocessableAsync(long id, string reason, CancellationToken ct = default) =>
+		public Task MarkUnprocessableAsync(DeliveryTask task, string reason, CancellationToken ct = default) =>
 			throw new InvalidOperationException("database unavailable");
 
 		public Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default) =>
@@ -646,6 +657,41 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		new(provider.GetRequiredService<IServiceScopeFactory>(), broker,
 			Options.Create(MembershipTestContext.DeliveryConfiguration()),
 			NullLogger<DeliveryConsumerHostedService>.Instance);
+
+	[Fact]
+	public async Task MalformedBrokerBody_RecoversThePublishedTask_AndPausesBeforeRedelivery()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await QuiesceOutboxAsync(context);
+		var accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		await using var provider = WorkerServices(context);
+		TestBroker published = new();
+		await Publisher(provider, published).PublishOnePortionAsync(default);
+		DeliveryTask task = Assert.Single(published.Published, t => t.OutboxId == accepted.OutboxId);
+		await using var broker = new RabbitMqDeliveryBroker(Options.Create(MembershipTestContext.DeliveryConfiguration()),
+			provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<RabbitMqDeliveryBroker>.Instance);
+		context.Hub.Sent.Clear();
+		Assert.True(await broker.HandleDeliveryAsync("{"u8.ToArray(), task.EventId, task.LeaseOwner,
+			Consumer(provider, published).HandleAsync, () => throw new InvalidOperationException(), default));
+		Assert.Equal(3, MessageEvents(context).Length);
+
+		TaskCompletionSource confirmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		var unknown = broker.HandleDeliveryAsync("{"u8.ToArray(), null, null,
+			(_, _) => throw new InvalidOperationException(), () => confirmed.Task, default);
+		Assert.False(unknown.IsCompleted);
+		confirmed.SetResult();
+		Assert.True(await unknown);
+
+		using var stop = new CancellationTokenSource();
+		var retry = broker.HandleDeliveryAsync("null"u8.ToArray(), task.EventId, task.LeaseOwner,
+			(_, _) => Task.FromResult(false), () => throw new InvalidOperationException(), stop.Token);
+		await Task.Delay(100);
+		Assert.False(retry.IsCompleted);
+		stop.Cancel();
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => retry);
+	}
 
 	[Fact]
 	public async Task Publisher_MarksARowPublished_OnlyAfterTheBrokerAcceptedIt()
@@ -721,6 +767,9 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		context.Hub.Sent.Clear();
 		await using ServiceProvider provider = WorkerServices(context);
+
+		await db.SyncOutbox.Where(o => o.Id == accepted.OutboxId)
+			.ExecuteUpdateAsync(u => u.SetProperty(o => o.Status, SyncOutboxStatus.Published));
 
 		// Responsibility now rests durably in PostgreSQL, so the broker message is settled rather than
 		// circulating forever.

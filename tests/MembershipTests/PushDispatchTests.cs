@@ -258,6 +258,10 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		await DispatchAsync(context, task.Id);
 
 		Assert.Equal(third, Assert.Single(_sender.Sent).Token);
+		Assert.Null(OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+		context.Clock.Advance(TimeSpan.FromSeconds(60));
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Equal(third, Assert.Single(_sender.Sent).Token);
 		Assert.Equal(SyncPushOutcome.Online, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
 	}
 
@@ -382,12 +386,14 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 	{
 		LoggedOut,
 		SessionEnded,
+		SessionExpired,
 		DeviceRevoked,
 	}
 
 	[Theory]
 	[InlineData(DeviceEnd.LoggedOut)]
 	[InlineData(DeviceEnd.SessionEnded)]
+	[InlineData(DeviceEnd.SessionExpired)]
 	[InlineData(DeviceEnd.DeviceRevoked)]
 	public async Task ADeviceThatEndedBeforeTheTaskIsDue_GetsNothing(DeviceEnd end)
 	{
@@ -403,6 +409,10 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		{
 			case DeviceEnd.LoggedOut:
 				await new DeviceTrustService().LogOutDeviceAsync(db, group.Second.Account.Id, group.Second.Device.Id, group.Second.Session.Id, now);
+				break;
+			case DeviceEnd.SessionExpired:
+				await db.SyncDeviceSessions.Where(s => s.Id == group.Second.Session.Id)
+					.ExecuteUpdateAsync(u => u.SetProperty(s => s.RefreshTokenExpiresAtUtc, now.AddSeconds(4)));
 				break;
 			case DeviceEnd.SessionEnded:
 				await db.SyncDeviceSessions.Where(s => s.Id == group.Second.Session.Id)

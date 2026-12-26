@@ -207,6 +207,11 @@ public class DeviceApprovalServiceTests(DatabaseFixture fixture)
 			db, scenario.Account.Id, scenario.Approver.Id, scenario.ApproverSession.Id,
 			ApprovalFor(scenario, scenario.ApproverKey, SomeHandoff()), ctx.Clock.GetUtcNow().UtcDateTime);
 
+		ctx.Clock.Advance(TimeSpan.FromMinutes(6));
+		var retention = new Services.Sync.Service.SyncRetentionService(db, ctx.Clock,
+			Microsoft.Extensions.Logging.Abstractions.NullLogger<Services.Sync.Service.SyncRetentionService>.Instance);
+		await retention.PurgeFinishedWorkAsync();
+
 		// A fetch whose response is lost, then a retry: the material must still be there.
 		AuthorKeyHandoffView? first = await ctx.Approvals.GetPendingHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId);
 		AuthorKeyHandoffView? retry = await ctx.Approvals.GetPendingHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId);
@@ -216,6 +221,8 @@ public class DeviceApprovalServiceTests(DatabaseFixture fixture)
 		await ctx.Approvals.AcknowledgeHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId, first.ChallengeId, ctx.Clock.GetUtcNow().UtcDateTime);
 
 		Assert.Null(await ctx.Approvals.GetPendingHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId));
+		await retention.PurgeFinishedWorkAsync();
+		Assert.False(await db.SyncDeviceChallenges.AnyAsync(c => c.Id == first.ChallengeId));
 		// A repeated acknowledgement is harmless.
 		await ctx.Approvals.AcknowledgeHandoffAsync(db, scenario.Account.Id, scenario.PendingDeviceId, first.ChallengeId, ctx.Clock.GetUtcNow().UtcDateTime);
 	}

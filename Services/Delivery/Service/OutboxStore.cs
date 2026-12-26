@@ -61,22 +61,29 @@ public sealed class OutboxStore(AppDbContext db, IOptions<DeliveryOptions> optio
 		await db.SaveChangesAsync(ct);
 		await transaction.CommitAsync(ct);
 
-		return [.. rows.Select(r => new OutboxClaim(r.Id, r.ChatId, r.MessageId, r.ChangeSequence, r.AttemptCount))];
+		// Settlement uses SQL. A later claim in this scope must read the resulting state.
+		foreach (var row in rows)
+		{
+			db.Entry(row).State = EntityState.Detached;
+		}
+
+		return [.. rows.Select(r => new OutboxClaim(r.Id, r.ChatId, r.MessageId, r.ChangeSequence, r.AttemptCount, owner))];
 	}
 
-	public Task MarkPublishedAsync(long id, CancellationToken ct = default)
+	public Task MarkPublishedAsync(OutboxClaim claim, CancellationToken ct = default)
 	{
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
 		return db.Database.ExecuteSqlInterpolatedAsync($"""
 			UPDATE "SyncOutbox"
-			SET "Status" = {Published}, "PublishedAtUtc" = {now}, "LeaseOwner" = NULL, "LeasedUntilUtc" = NULL,
+			SET "Status" = {Published}, "PublishedAtUtc" = {now}, "LeasedUntilUtc" = NULL,
 				"NextAttemptAtUtc" = NULL, "LastError" = NULL
-			WHERE "Id" = {id}
+			WHERE "Id" = {claim.Id} AND "Status" = {Leased}
+				AND "LeaseOwner" = {claim.Owner} AND "AttemptCount" = {claim.AttemptCount}
 			""", ct);
 	}
 
-	public Task ReleaseForRetryAsync(long id, string reason, CancellationToken ct = default)
+	public Task ReleaseForRetryAsync(DeliveryTask task, string reason, CancellationToken ct = default)
 	{
 		DeliveryOptions config = options.Value;
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
@@ -94,16 +101,20 @@ public sealed class OutboxStore(AppDbContext db, IOptions<DeliveryOptions> optio
 						{(double)config.RetryBaseSeconds} * power(2, GREATEST("AttemptCount" - 1, 0))))
 				END,
 				"LeaseOwner" = NULL, "LeasedUntilUtc" = NULL, "LastError" = {Truncate(reason)}
-			WHERE "Id" = {id}
+			WHERE "Id" = {task.OutboxId} AND "Status" IN ({Leased}, {Published})
+				AND "LeaseOwner" IS NOT DISTINCT FROM {task.LeaseOwner}
+				AND ({task.LeaseOwner}::text IS NULL OR "AttemptCount" = {task.AttemptCount})
 			""", ct);
 	}
 
-	public Task MarkUnprocessableAsync(long id, string reason, CancellationToken ct = default) =>
+	public Task MarkUnprocessableAsync(DeliveryTask task, string reason, CancellationToken ct = default) =>
 		db.Database.ExecuteSqlInterpolatedAsync($"""
 			UPDATE "SyncOutbox"
 			SET "Status" = {Failed}, "NextAttemptAtUtc" = NULL, "LeaseOwner" = NULL, "LeasedUntilUtc" = NULL,
 				"LastError" = {Truncate(reason)}
-			WHERE "Id" = {id}
+			WHERE "Id" = {task.OutboxId} AND "Status" IN ({Leased}, {Published})
+				AND "LeaseOwner" IS NOT DISTINCT FROM {task.LeaseOwner}
+				AND ({task.LeaseOwner}::text IS NULL OR "AttemptCount" = {task.AttemptCount})
 			""", ct);
 
 	public Task<int> ReleaseFailedAsync(int max, CancellationToken ct = default) =>

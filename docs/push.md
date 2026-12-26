@@ -19,8 +19,8 @@ mutation (`IDeviceNotificationConfig`).
 [recovery-module.md](recovery-module.md#logout)) ends the binding together with the device's sessions in one
 transaction; the setting is kept. A `POST /notification` in flight at that moment either commits first and
 is ended by the logout, or waits for it and then gets `401`. The binding also stops receiving pushes when the device
-is revoked, its last session ends, its account context is superseded, or the provider reports the token as
-unregistered (APNs `410` / `BadDeviceToken`, FCM `Unregistered` / `SenderIdMismatch`; the binding is ended).
+is revoked, no session has a valid refresh token, its account context is superseded, or the
+provider reports the token as unregistered (APNs `410` / `BadDeviceToken`, FCM `Unregistered` / `SenderIdMismatch`; the binding is ended).
 
 The legacy `DeviceNotifications` table is neither read nor written.
 
@@ -48,15 +48,16 @@ more. Each provider call is bounded by `SendTimeoutSeconds`. For every undecided
 3. message kinds: a Seen state of any of the person's contexts; then `Seen`;
 4. active bindings with the setting on, of trusted registrations of the current context with a live
    session; none: `NoEnabledDevice`;
-5. presence: `Online` (any device) suppresses every device; `Unavailable` leaves the person undecided and
-   the task is re-checked after `Push:PresenceRetrySeconds`, without limit; `Offline` sends to every
-   listed device.
+5. `Offline` sends to every listed device. `Unavailable` leaves the person undecided and the task is
+   checked again after `Push:PresenceRetrySeconds`, without limit. `Online` also defers the decision
+   until `Presence:TtlSeconds` has passed since the event. An online connection then must have opened
+   or renewed since the event and suppresses the push for every device.
 
 A decided person (`SyncPushTaskRecipients.Outcome`) is never sent to again. A provider failure leaves the
 person undecided (`SentToSome` when another of their devices was reached) and the task is retried with backoff (`RetryBaseSeconds` doubling to `RetryMaxSeconds`)
-until `MaxAttempts` failures, then kept as `Failed`; while another person of the same task is undecided only
-because presence was `Unavailable`, the task stays pending past that limit. A retry may reach a device an earlier attempt already
-reached; the collapse id replaces that notification.
+until `MaxAttempts` failures, then kept as `Failed`. While another recipient awaits a presence check,
+the task stays pending past that limit. A retry may reach a device an earlier attempt already reached.
+The collapse id replaces that notification.
 
 `POST /operations/push/release` (docs/replicas-rollout.md) gives `Failed` tasks a fresh set of attempts. The
 checks above run again, so a message read meanwhile is not shown. A `SentToSome` person is closed as `Sent`:

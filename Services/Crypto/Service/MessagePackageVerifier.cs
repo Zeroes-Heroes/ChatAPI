@@ -112,7 +112,7 @@ public sealed class MessagePackageVerifier : IMessagePackageVerifier
 	/// </summary>
 	public MessageBinding ReadClaimedBinding(string signedPackage)
 	{
-		Models.ParsedJws parsed = CompactJws.Parse(signedPackage);
+		Models.ParsedJws parsed = CompactJws.ParseForBinding(signedPackage);
 		StrictJsonShape.Validate(parsed.PayloadBytes, SignedMessagePayloadShape);
 
 		SignedMessagePayload payload = JsonSerializer.Deserialize<SignedMessagePayload>(parsed.PayloadBytes, SyncProtocol.CreateJsonOptions())

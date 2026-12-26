@@ -7,6 +7,8 @@ using Microsoft.Extensions.Logging;
 using Services.Keys.Interface;
 using Services.Keys.Models;
 using Services.Recovery.Service;
+using Services.Sessions.Interface;
+using Services.Sessions.Models;
 
 namespace Services.Keys.Service;
 
@@ -16,6 +18,7 @@ public sealed class MasterSecretRewrapService(
 	IMasterSecretProvider masterSecrets,
 	IMessageKeyProtector protector,
 	IMessageKeyProvisioningService messageKeys,
+	IReplayPayloadProtector replay,
 	ILogger<MasterSecretRewrapService> logger) : IMasterSecretRewrap
 {
 	/// <summary>Rows locked and committed together.</summary>
@@ -68,6 +71,37 @@ public sealed class MasterSecretRewrapService(
 			row => $"author key escrow {row.AccountId}/{row.RecoveryVersion}/{row.AuthorKeyId}",
 			ct);
 
+		await RewrapTableAsync<SyncRefreshTokenRotationEntity>(
+			progress,
+			(after, take) => db.SyncRefreshTokenRotations.FromSqlInterpolated($"""
+				SELECT * FROM "SyncRefreshTokenRotations"
+				WHERE "ProtectedReplayMasterKeyVersion" <> {current}
+					AND ("SessionId", "RefreshOperationId") > ({after?.SessionId ?? ""}, {after?.RefreshOperationId ?? ""})
+				ORDER BY "SessionId", "RefreshOperationId"
+				LIMIT {take}
+				FOR UPDATE SKIP LOCKED
+				""").Include(r => r.Session),
+			row =>
+			{
+				ReplayProtectionContext context = new(row.Session.AccountId, row.SessionId, row.RefreshOperationId);
+				byte[] raw = replay.Unprotect(new ProtectedReplayPayload(row.ProtectedReplayMasterKeyVersion!,
+					row.ProtectedReplayNonce!, row.ProtectedReplayPayload!, row.ProtectedReplayTag!), context);
+				try
+				{
+					ProtectedReplayPayload moved = replay.Protect(raw, context);
+					row.ProtectedReplayMasterKeyVersion = moved.MasterKeyVersion;
+					row.ProtectedReplayNonce = moved.Nonce;
+					row.ProtectedReplayPayload = moved.Ciphertext;
+					row.ProtectedReplayTag = moved.Tag;
+				}
+				finally
+				{
+					CryptographicOperations.ZeroMemory(raw);
+				}
+			},
+			row => $"refresh rotation {row.SessionId}/{row.RefreshOperationId}",
+			ct);
+
 		await RewrapTableAsync<SyncMessageKeyEntity>(
 			progress,
 			(after, take) => db.SyncMessageKeys.FromSqlInterpolated($"""
@@ -84,6 +118,7 @@ public sealed class MasterSecretRewrapService(
 		long remaining =
 			await db.SyncRecoveryEnvelopes.LongCountAsync(e => e.MasterKeyVersion != current, ct)
 			+ await db.SyncAuthorKeyEscrows.LongCountAsync(e => e.MasterKeyVersion != current, ct)
+			+ await db.SyncRefreshTokenRotations.LongCountAsync(r => r.ProtectedReplayMasterKeyVersion != null && r.ProtectedReplayMasterKeyVersion != current, ct)
 			+ await db.SyncMessageKeys.LongCountAsync(k => k.KeyVersion != current, ct);
 
 		logger.LogInformation(

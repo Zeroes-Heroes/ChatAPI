@@ -19,7 +19,12 @@ public static class CompactJws
 	public const string ExpectedTyp = "chat-message+jws";
 	private const int SignatureLength = 64;
 
-	public static ParsedJws Parse(string compact)
+	public static ParsedJws Parse(string compact) => Parse(compact, SyncProtocol.MaxSignedPackageBytes);
+
+	// Only the untrusted binding read needs the operation id to return PayloadTooLarge.
+	internal static ParsedJws ParseForBinding(string compact) => Parse(compact, SyncProtocol.MaxHubMessageBytes);
+
+	private static ParsedJws Parse(string compact, int limit)
 	{
 		if (string.IsNullOrEmpty(compact))
 		{
@@ -31,9 +36,9 @@ public static class CompactJws
 		// proxy here. docs/sync-contract-v1.md's MaxSignedPackageBytes is a transport-layer limit;
 		// this public parser enforces it directly too, rather than requiring every future caller
 		// to remember to check first (mirrors ChatAppClient/src/Crypto/Jws.ts's `parse`).
-		if (compact.Length > SyncProtocol.MaxSignedPackageBytes)
+		if (compact.Length > limit)
 		{
-			throw new JwsFormatException($"Signed package exceeds the maximum size of {SyncProtocol.MaxSignedPackageBytes} bytes.");
+			throw new JwsFormatException($"Signed package exceeds the maximum size of {limit} bytes.");
 		}
 
 		string[] segments = compact.Split('.');

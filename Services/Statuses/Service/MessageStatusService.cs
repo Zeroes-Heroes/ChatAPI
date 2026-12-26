@@ -73,7 +73,7 @@ public sealed partial class MessageStatusService(
 			List<MessageReceiptOutcome> outcomes = [];
 			List<AppliedMark> applied = [];
 
-			Dictionary<int, MessageEntity> messages = await MessagesOfAsync(
+			Dictionary<int, LegacyMessage> messages = await MessagesOfAsync(
 				legacyChatId, [.. ordered.Select(r => r.LegacyMessageId).Distinct()], ct);
 
 			foreach (MessageReceipt receipt in ordered)
@@ -196,7 +196,7 @@ public sealed partial class MessageStatusService(
 	private async Task MarkOwnSendSeenInSequenceSpaceAsync(
 		string stintId, string accountId, ChatAccess access, SyncMessageEntity message, List<string> markedMessageIds, CancellationToken ct)
 	{
-		foreach (SyncMessageEntity earlier in await UnseenSyncInCurrentRangesAsync(access, message.ChatId, accountId, stintId, ct))
+		foreach (UnreadMessage earlier in await UnseenSyncInCurrentRangesAsync(access, message.ChatId, accountId, stintId, ct))
 		{
 			// "Повторението на операцията запазва същата граница; по-късните входящи остават непрочетени."
 			if (earlier.MessageSequence >= message.MessageSequence)
@@ -228,7 +228,7 @@ public sealed partial class MessageStatusService(
 	/// The sequence-space counterpart of <see cref="UnseenInCurrentWindowsAsync"/>: v1 messages of this
 	/// chat written by somebody else, inside this stint's own ranges, with no logical Seen yet.
 	/// </summary>
-	private async Task<IReadOnlyList<SyncMessageEntity>> UnseenSyncInCurrentRangesAsync(
+	private async Task<IReadOnlyList<UnreadMessage>> UnseenSyncInCurrentRangesAsync(
 		ChatAccess access, string chatId, string accountId, string stintId, CancellationToken ct)
 	{
 		MessageSequenceRange[] current = [.. access.Ranges.Where(r => !r.IsFrozen)];
@@ -240,13 +240,14 @@ public sealed partial class MessageStatusService(
 		long from = current.Min(r => r.From);
 		long? through = current.Any(r => r.Through is null) ? null : current.Max(r => r.Through);
 
-		List<SyncMessageEntity> candidates = await db.SyncMessages.AsNoTracking()
+		List<UnreadMessage> candidates = await db.SyncMessages.AsNoTracking()
 			.Where(m => m.ChatId == chatId
 				&& m.SenderAccountId != accountId
 				&& m.MessageSequence >= from
 				&& (through == null || m.MessageSequence <= through)
 				&& !db.SyncMessageRecipientStates.Any(s => s.MessageId == m.Id && s.MembershipId == stintId && s.SeenAtUtc != null))
 			.OrderBy(m => m.MessageSequence)
+			.Select(m => new UnreadMessage(m.Id, m.MessageSequence, m.CreatedAtUtc))
 			.ToListAsync(ct);
 
 		// The exact per-message rule after the bounded scan: a gap between two ranges is covered by neither.
@@ -281,10 +282,10 @@ public sealed partial class MessageStatusService(
 			return [];
 		}
 
-		Dictionary<int, MessageEntity> messages = await MessagesOfAsync(legacyChatId, [.. legacyMessageIds.Distinct()], ct);
+		Dictionary<int, LegacyMessage> messages = await MessagesOfAsync(legacyChatId, [.. legacyMessageIds.Distinct()], ct);
 		List<AppliedMark> applied = [];
 
-		foreach (MessageEntity message in messages.Values.OrderBy(m => m.Id))
+		foreach (LegacyMessage message in messages.Values.OrderBy(m => m.Id))
 		{
 			if (message.SenderId == targetLegacyUserId)
 			{
@@ -502,10 +503,10 @@ public sealed partial class MessageStatusService(
 	/// </summary>
 	private async Task<MessageReceiptOutcome> ApplyReceiptAsync(
 		ClaimsPrincipal caller, ChatAccess access, DeviceIdentity device, int legacyChatId,
-		IReadOnlyDictionary<int, MessageEntity> messages, MessageReceipt receipt, DateTime now,
+		IReadOnlyDictionary<int, LegacyMessage> messages, MessageReceipt receipt, DateTime now,
 		List<AppliedMark> applied, CancellationToken ct)
 	{
-		if (!messages.TryGetValue(receipt.LegacyMessageId, out MessageEntity? message)
+		if (!messages.TryGetValue(receipt.LegacyMessageId, out LegacyMessage? message)
 			|| access.WindowAt(message.CreatedAt) is not LegacyHistoryWindow window)
 		{
 			// "NotApplicable is terminal for stale public receipts" - an unknown message, a message of
@@ -570,7 +571,7 @@ public sealed partial class MessageStatusService(
 	/// the author's view backwards.
 	/// </summary>
 	private async Task<MessageReceiptOutcome> ApplyLegacyOnlyAsync(
-		ClaimsPrincipal caller, MessageEntity message, MessageReceipt receipt, DateTime now, List<AppliedMark> applied, CancellationToken ct)
+		ClaimsPrincipal caller, LegacyMessage message, MessageReceipt receipt, DateTime now, List<AppliedMark> applied, CancellationToken ct)
 	{
 		if (receipt.Kind == ReceiptKind.CiphertextStored || message.SenderId == caller.Id())
 		{
@@ -718,7 +719,7 @@ public sealed partial class MessageStatusService(
 		int senderLegacyUserId = sender.Id();
 		List<AppliedMark> applied = [];
 
-		foreach (MessageEntity message in await UnseenInCurrentWindowsAsync(access, legacyChatId, senderLegacyUserId, accountId, ct))
+		foreach (LegacyMessage message in await UnseenInCurrentWindowsAsync(access, legacyChatId, senderLegacyUserId, accountId, ct))
 		{
 			if (message.CreatedAt >= boundaryUtc)
 			{
@@ -760,7 +761,7 @@ public sealed partial class MessageStatusService(
 	/// legacy log is consulted as well, so a message this person read before stage 10 is not resurrected
 	/// as unread by the new model.
 	/// </summary>
-	private async Task<IReadOnlyList<MessageEntity>> UnseenInCurrentWindowsAsync(
+	private async Task<IReadOnlyList<LegacyMessage>> UnseenInCurrentWindowsAsync(
 		ChatAccess access, int legacyChatId, int legacyUserId, string accountId, CancellationToken ct)
 	{
 		LegacyHistoryWindow[] current = [.. access.Windows.Where(w => !w.IsFrozen)];
@@ -773,7 +774,7 @@ public sealed partial class MessageStatusService(
 		DateTime? from = current.Any(w => w.FromUtc is null) ? null : current.Min(w => w.FromUtc);
 		DateTime? through = current.Any(w => w.ThroughUtc is null) ? null : current.Max(w => w.ThroughUtc);
 
-		List<MessageEntity> candidates = await db.Messages.AsNoTracking()
+		List<LegacyMessage> candidates = await db.Messages.AsNoTracking()
 			.Where(m => m.ChatId == legacyChatId
 				&& m.SenderId != legacyUserId
 				&& (from == null || m.CreatedAt >= from)
@@ -782,6 +783,7 @@ public sealed partial class MessageStatusService(
 					s.ChatId == chatId && s.LegacyMessageId == m.Id && s.SeenAtUtc != null && s.AccountId == accountId)
 				&& !m.MessageStatusEntities.Any(s => s.ReceiverId == legacyUserId && s.Status == MessageStatus.Seen))
 			.OrderBy(m => m.Id)
+			.Select(m => new LegacyMessage(m.Id, m.SenderId, m.CreatedAt))
 			.ToListAsync(ct);
 
 		// The exact per-message rule, after the bounded scan above: a gap between two windows is covered
@@ -807,8 +809,8 @@ public sealed partial class MessageStatusService(
 		}
 
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
-		IReadOnlyList<MessageEntity> unread = await UnseenInCurrentWindowsAsync(access, legacyChatId, legacyUserId, accountId, ct);
-		IReadOnlyList<SyncMessageEntity> unreadSync = await UnseenSyncInCurrentRangesAsync(access, chatId, accountId, stintId, ct);
+		IReadOnlyList<LegacyMessage> unread = await UnseenInCurrentWindowsAsync(access, legacyChatId, legacyUserId, accountId, ct);
+		IReadOnlyList<UnreadMessage> unreadSync = await UnseenSyncInCurrentRangesAsync(access, chatId, accountId, stintId, ct);
 		SyncUnreadStateEntity state = await UnreadStateAsync(stintId, chatId, ct);
 
 		int? oldest = unread.Count == 0 ? null : unread[0].Id;
@@ -973,9 +975,10 @@ public sealed partial class MessageStatusService(
 	}
 
 	/// <summary>Only the messages of THIS chat: an id from another chat is simply absent, which the caller answers NotApplicable for.</summary>
-	private async Task<Dictionary<int, MessageEntity>> MessagesOfAsync(int legacyChatId, int[] legacyMessageIds, CancellationToken ct) =>
+	private async Task<Dictionary<int, LegacyMessage>> MessagesOfAsync(int legacyChatId, int[] legacyMessageIds, CancellationToken ct) =>
 		await db.Messages.AsNoTracking()
 			.Where(m => m.ChatId == legacyChatId && legacyMessageIds.Contains(m.Id))
+			.Select(m => new LegacyMessage(m.Id, m.SenderId, m.CreatedAt))
 			.ToDictionaryAsync(m => m.Id, ct);
 
 	/// <summary>The caller's own device, as the server knows it - never taken from the request body.</summary>
@@ -1029,6 +1032,9 @@ public sealed partial class MessageStatusService(
 	}
 
 	private sealed record DeviceIdentity(string AccountContextId, string DeviceRegistrationId, string LocalInstanceId);
+
+	private sealed record UnreadMessage(string Id, long MessageSequence, DateTime CreatedAtUtc);
+	private sealed record LegacyMessage(int Id, int SenderId, DateTime CreatedAt);
 
 	private sealed record AppliedMark(int AuthorLegacyUserId, int RecipientLegacyUserId, bool IsSeen, DateTime AtUtc, int LegacyMessageId);
 }

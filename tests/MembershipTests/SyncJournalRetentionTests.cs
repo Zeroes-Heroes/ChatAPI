@@ -1,4 +1,7 @@
 using Database.Context;
+using Database.Entities.Sync;
+using Database.Enums.Sync;
+using Services.Sessions.Service;
 using Microsoft.EntityFrameworkCore;
 using Services.Sync.Contracts;
 using Services.Sync.Interface;
@@ -32,6 +35,141 @@ public class SyncJournalRetentionTests(RetentionDatabaseFixture fixture)
 		}
 
 		return removed;
+	}
+
+	[Fact]
+	public async Task ARecentChangeBelowAnOlderSequence_IsKeptUntilItAgesOut()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		string chatId = group.Chat.Id.ToString();
+		context.Clock.Advance(TimeSpan.FromDays(40));
+		DateTime recent = context.Clock.GetUtcNow().UtcDateTime;
+		await db.SyncChatChanges.Where(c => c.ChatId == chatId && c.ChangeSequence == 1)
+			.ExecuteUpdateAsync(u => u.SetProperty(c => c.OccurredAtUtc, recent));
+		await SweepUntilQuietAsync(context, db);
+		Assert.Equal(1, (await db.SyncChatChanges.SingleAsync(c => c.ChatId == chatId)).ChangeSequence);
+		long watermark = await db.SyncChatSequenceCounters.Where(c => c.ChatId == chatId)
+			.Select(c => c.PrunedThroughChangeSequence).SingleAsync();
+		Assert.True(watermark > 1);
+
+		context.Clock.Advance(TimeSpan.FromDays(31));
+		await SweepUntilQuietAsync(context, db);
+		Assert.False(await db.SyncChatChanges.AnyAsync(c => c.ChatId == chatId));
+		Assert.Equal(watermark, await db.SyncChatSequenceCounters.Where(c => c.ChatId == chatId)
+			.Select(c => c.PrunedThroughChangeSequence).SingleAsync());
+	}
+
+	[Fact]
+	public async Task AnAcknowledgedArchive_DoesNotPinLaterChanges_ButAnUnfinishedOneStillDoes()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Assert.True((await context.Membership(db).LeaveAsync(group.Third.Principal, group.Chat.Id)).IsSuccess);
+		await SyncHistoryApiTests.SendAsync(context, db, group.Founder, group.Chat.Id, "after departure");
+		context.Clock.Advance(TimeSpan.FromDays(40));
+		var session = await SyncHistoryApiTests.HandshakeAsync(context, db, group.Third, "archive");
+		string chatId = group.Chat.Id.ToString();
+		await SweepUntilQuietAsync(context, db);
+		Assert.True(await db.SyncChatChanges.AnyAsync(c => c.ChatId == chatId));
+		await db.SyncSessionBoundaries.Where(b => b.SyncSessionId == session.SyncSessionId && b.IsFrozen)
+			.ExecuteUpdateAsync(u => u.SetProperty(b => b.AcknowledgedSequence, b => b.ThroughChangeSequence)
+				.SetProperty(b => b.AcknowledgedAtUtc, context.Clock.GetUtcNow().UtcDateTime));
+		await SweepUntilQuietAsync(context, db);
+		Assert.False(await db.SyncChatChanges.AnyAsync(c => c.ChatId == chatId));
+		Assert.True(await db.SyncMembershipMetadataSnapshots.AnyAsync(m => m.Membership.ChatId == chatId));
+	}
+
+	[Fact]
+	public async Task PinnedStreams_DoNotConsumeTheSweep_AndExpiredSessionsDrainBeyondTwenty()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var member = await context.CreateMemberAsync(db);
+		for (int i = 0; i < 21; i++)
+		{
+			var other = await context.CreateMemberAsync(db);
+			var chat = await MembershipTestContext.CreateLegacyChatAsync(db, null, member.LegacyUserId, other.LegacyUserId);
+			await using var tx = await db.Database.BeginTransactionAsync();
+			await context.Membership(db).ProjectCreatedChatAsync(chat.Id, null, [member.LegacyUserId, other.LegacyUserId]);
+			await tx.CommitAsync();
+		}
+		context.Clock.Advance(TimeSpan.FromDays(40));
+		for (int i = 0; i < 21; i++)
+			await SyncHistoryApiTests.HandshakeAsync(context, db, member, $"pinned-{i}");
+
+		await SweepUntilQuietAsync(context, db);
+		Assert.Equal(0, (await context.SyncRetention(db).PruneJournalsAsync()).StreamsVisited);
+		context.Clock.Advance(TimeSpan.FromDays(2));
+		await context.SyncRetention(db).PurgeExpiredSessionsAsync();
+		Assert.False(await db.SyncSessions.AnyAsync(s => s.AccountId == member.Account.Id));
+	}
+
+	[Fact]
+	public async Task RotationCleanup_ClosesAnExpiredFamilyBeforeRemovingABoundedPartOfItsHistory()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var member = await context.CreateMemberAsync(db);
+		var now = context.Clock.GetUtcNow().UtcDateTime;
+		member.Session.RefreshTokenExpiresAtUtc = now.AddMinutes(1);
+		for (int i = 0; i < 501; i++)
+			db.SyncRefreshTokenRotations.Add(new SyncRefreshTokenRotationEntity(member.Session.Id, $"rotation-{i}",
+				new byte[32], new byte[32], now, now.AddMinutes(5), null));
+		await db.SaveChangesAsync();
+
+		context.Clock.Advance(TimeSpan.FromMinutes(10));
+		await context.SyncRetention(db).PurgeFinishedWorkAsync();
+		Assert.Equal(501, await db.SyncRefreshTokenRotations.CountAsync(r => r.SessionId == member.Session.Id));
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		await context.SyncRetention(db).PurgeFinishedWorkAsync();
+		Assert.NotNull((await db.SyncDeviceSessions.AsNoTracking().SingleAsync(s => s.Id == member.Session.Id)).EndedAtUtc);
+		Assert.Equal(1, await db.SyncRefreshTokenRotations.CountAsync(r => r.SessionId == member.Session.Id));
+		await context.SyncRetention(db).PurgeFinishedWorkAsync();
+		Assert.False(await db.SyncDeviceSessions.AnyAsync(s => s.Id == member.Session.Id));
+	}
+
+	[Fact]
+	public async Task FinishedWork_PreservesLiveReplayEvidenceClockSamplesAndRetryablePushes()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var member = await context.CreateMemberAsync(db);
+		var ended = await context.AddDeviceAsync(db, member);
+		var expired = await context.AddDeviceAsync(db, member);
+		var now = context.Clock.GetUtcNow().UtcDateTime;
+		ended.Session.EndedAtUtc = now;
+		expired.Session.RefreshTokenExpiresAtUtc = now.AddMinutes(1);
+		foreach (var device in new[] { member, ended, expired })
+			db.SyncRefreshTokenRotations.Add(new SyncRefreshTokenRotationEntity(device.Session.Id, "rotation",
+				new byte[32], new byte[32], now, now.AddMinutes(5), null));
+
+		string sampleId = Guid.NewGuid().ToString("N");
+		db.SyncClockSamples.Add(new SyncClockSampleEntity(sampleId, member.Account.Id, member.Device.Id,
+			member.Instance.Id, "probe", now, now, now));
+		var completed = new SyncPushTaskEntity(SyncPushKind.FriendRequest, member.LegacyUserId, now, now)
+		{
+			Status = SyncPushTaskStatus.Completed, CompletedAtUtc = now,
+			Recipients = [new SyncPushTaskRecipientEntity(0, ended.LegacyUserId)],
+		};
+		var failed = new SyncPushTaskEntity(SyncPushKind.FriendRequest, member.LegacyUserId, now, now)
+			{ Status = SyncPushTaskStatus.Failed };
+		db.SyncPushTasks.AddRange(completed, failed);
+		var challenge = await new DeviceChallengeService(context.Clock).IssueSessionBindingChallengeAsync(
+			db, member.Account.Id, member.Device.Id, member.Session.Id, "new");
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		await context.SyncRetention(db).PurgeFinishedWorkAsync();
+
+		Assert.False(await db.SyncDeviceChallenges.AnyAsync(c => c.Id == challenge.ChallengeId));
+		Assert.False(await db.SyncDeviceSessions.AnyAsync(s => s.Id == ended.Session.Id || s.Id == expired.Session.Id));
+		Assert.False(await db.SyncRefreshTokenRotations.AnyAsync(r => r.SessionId == ended.Session.Id || r.SessionId == expired.Session.Id));
+		Assert.True(await db.SyncRefreshTokenRotations.AnyAsync(r => r.SessionId == member.Session.Id));
+		Assert.True(await db.SyncClockSamples.AnyAsync(s => s.Id == sampleId));
+		Assert.False(await db.SyncPushTasks.AnyAsync(t => t.Id == completed.Id));
+		Assert.False(await db.SyncPushTaskRecipients.AnyAsync(t => t.TaskId == completed.Id));
+		Assert.True(await db.SyncPushTasks.AnyAsync(t => t.Id == failed.Id));
 	}
 
 	[Fact]

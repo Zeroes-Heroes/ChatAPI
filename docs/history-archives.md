@@ -152,8 +152,9 @@ distinct (verified in SQL).
    `Services/Statuses` with reason `HistoryShared` - see `docs/recipient-status.md`.
 2. **Key grants (stages 11-13).** `IChatHistoryService` is the gate a message-key grant must pass; the
    legacy history it serves today is plaintext legacy content, not key-protected packages.
-3. **`SyncMembershipMessageStatusSnapshots`** (sequence space) stays unwritten until `SyncMessages`
-   exist; stage 11 must start writing it alongside the legacy snapshot, or replace it.
+3. **`SyncMembershipMessageStatusSnapshots`** captures sequence-space statuses alongside the legacy
+   snapshot. Both passes read up to 100 message headers at a time, flush the corresponding snapshots
+   and detach those rows inside the same membership transaction.
 4. **Profile/unknown-identity filtering (stage 09)** — done: `Services/Contacts`'s `IProfileVisibility`
    is the one resolver, and `GET /chat/history` now also carries stage 09's `canAuthorRevise`. The
    history page and the frozen metadata snapshot still name participants by numeric id only, so any

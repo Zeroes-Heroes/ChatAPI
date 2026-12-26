@@ -85,6 +85,10 @@ per row actually changed.
 
 ## Outcomes
 
+Within the hub limit, the server reads the unverified binding to identify the operation even when the
+compact package exceeds 24,576 bytes. It refuses that package before verification or any write. The
+verification parser itself still enforces the package limit.
+
 | Situation | Answer | Stored? |
 | --- | --- | --- |
 | first acceptance | `Accepted` | yes |

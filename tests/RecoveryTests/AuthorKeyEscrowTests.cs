@@ -158,6 +158,25 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task ReusingAnEscrowIdForAnotherAuthorKeyVersion_IsRefused()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext db = fixture.CreateContext();
+		var (account, caller, service, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		var entry = Entry("1", "key") with { AuthorKeyVersion = "1" };
+		var changed = entry with { AuthorKeyVersion = "2" };
+		await Assert.ThrowsAsync<RecoveryEnvelopeInvalidException>(() =>
+			service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [entry, changed]), now));
+		Assert.Empty(db.SyncAuthorKeyEscrows.Local);
+		Assert.Empty(await service.GetAuthorKeyEscrowsAsync(db, account.Id));
+		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [entry]), now);
+		await Assert.ThrowsAsync<RecoveryEnvelopeInvalidException>(() =>
+			service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [changed]), now));
+		Assert.Equal(entry, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+	}
+
+	[Fact]
 	public async Task AVersionThisAccountContextDoesNotHave_IsRefused()
 	{
 		using RecoveryTestContext ctx = new();

@@ -7,6 +7,7 @@ using Services.Chat.Interface;
 using Services.Chat.Models.CreateChat;
 using Services.Chat.Models.Events;
 using Services.Chat.Models.GetChats;
+using Services.Contacts.Service;
 using Services.Hubs;
 using Services.Membership;
 using Services.Membership.Interface;
@@ -43,12 +44,9 @@ internal class ChatService(
 		// between exactly two people (plan/07-membership.md: "личен чат между двама приятели").
 		int[] participants = [.. createChatRequest.UserIds.Distinct()];
 
-		Result? validationResult = await ValidateCreateChatRequest(participants, chatCreatorId);
-
-		if (validationResult is not null)
-			return validationResult;
-
-		UserEntity[] userEntities = await userRepository.GetUsers(participants);
+		Result? refusal = ValidateCreateChatRequest(participants, chatCreatorId);
+		if (refusal is not null)
+			return refusal;
 
 		// Re-validated (session/device/trust-version), locked, immediately before the insert actually
 		// commits - the controller's own [Authorize] already ran once, on request entry, but a concurrent
@@ -65,6 +63,18 @@ internal class ChatService(
 		{
 			trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
 			{
+				// The creator chooses among its own accepted contacts; the others may be strangers to each other. An
+				// id nobody has is no contact either and gets the same answer, so ids cannot be probed.
+				int[] others = [.. participants.Where(id => id != chatCreatorId).Order()];
+				foreach (int other in others)
+				{
+					await SyncChatIdentity.LockKeyAsync(dbContext, PersonalCorrespondenceJournal.PairKey(chatCreatorId, other), default);
+				}
+
+				if (!await friendshipRepository.AreAllFriendsOf(chatCreatorId, others))
+					throw new ChatMembershipRefusedException("Chats can only be created with friends.", HttpStatusCode.BadRequest);
+
+				UserEntity[] userEntities = await userRepository.GetUsers(participants);
 				await membershipService.GuardChatCreationAsync(chatCreatorId, participants);
 				chatEntity = await chatRepository.AddChat(new ChatEntity(createChatRequest.ChatName, userEntities));
 				await membershipService.ProjectCreatedChatAsync(chatEntity.Id, chatEntity.Name, participants);
@@ -89,7 +99,7 @@ internal class ChatService(
 		return Result.Success();
 	}
 
-	private async Task<Result?> ValidateCreateChatRequest(int[] participants, int chatCreatorId)
+	private static Result? ValidateCreateChatRequest(int[] participants, int chatCreatorId)
 	{
 		if (participants.Length < 2)
 			return Result.Failure("Can't create a chat with less than two users.", HttpStatusCode.BadRequest);
@@ -99,11 +109,6 @@ internal class ChatService(
 		// would otherwise produce a chat with a membership the caller itself is not part of.
 		if (!participants.Contains(chatCreatorId))
 			return Result.Failure("The chat's participants must include you.", HttpStatusCode.BadRequest);
-
-		// The creator chooses among its own accepted contacts; the others may be strangers to each other. An
-		// id nobody has is no contact either and gets the same answer, so ids cannot be probed.
-		if (!await friendshipRepository.AreAllFriendsOf(chatCreatorId, [.. participants.Where(id => id != chatCreatorId)]))
-			return Result.Failure("Chats can only be created with friends.", HttpStatusCode.BadRequest);
 
 		// The authoritative duplicate check is IChatMembershipService.GuardChatCreationAsync, under the
 		// participant-set lock inside the write transaction (the legacy chatRepository.DoesChatExist query

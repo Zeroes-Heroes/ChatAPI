@@ -22,6 +22,35 @@ namespace MembershipTests;
 public class FrozenArchiveTests(DatabaseFixture fixture)
 {
 	[Fact]
+	public async Task Removal_FlushesBothMessageSpacesInPagesInsideTheMembershipTransaction()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		for (int i = 0; i < 101; i++)
+		{
+			await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Founder.LegacyUserId, "old", context.Clock.GetUtcNow().UtcDateTime);
+			await SyncHistoryApiTests.SendAsync(context, db, group.Founder, group.Chat.Id, "new");
+		}
+
+		await using var writer = context.CreateContext();
+		int pages = 0;
+		writer.SavingChanges += (_, _) =>
+		{
+			int count = writer.SyncMembershipLegacyStatusSnapshots.Local.Count + writer.SyncMembershipMessageStatusSnapshots.Local.Count;
+			if (count == 0) return;
+			Assert.NotNull(writer.Database.CurrentTransaction);
+			Assert.InRange(count, 1, 200);
+			pages++;
+		};
+		Assert.True((await context.Membership(writer).LeaveAsync(group.Third.Principal, group.Chat.Id)).IsSuccess);
+		var frozen = await FrozenStintAsync(db, group, group.Third);
+		Assert.True(pages >= 4);
+		Assert.Equal(202, await db.SyncMembershipLegacyStatusSnapshots.CountAsync(s => s.MembershipId == frozen.Id));
+		Assert.Equal(202, await db.SyncMembershipMessageStatusSnapshots.CountAsync(s => s.MembershipId == frozen.Id));
+	}
+
+	[Fact]
 	public async Task Removal_FreezesTheChatMetadataAndTheCompositionAsOfTheExit()
 	{
 		MembershipTestContext context = new(fixture);

@@ -48,6 +48,15 @@ namespace MembershipTests;
 /// </summary>
 public class ReplicaRolloutTests
 {
+	[Fact]
+	public void SignalR_InheritsTheAspNetCoreWarningLevel()
+	{
+		using var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "appsettings.json")));
+		var levels = settings.RootElement.GetProperty("Logging").GetProperty("LogLevel");
+		Assert.Equal("Warning", levels.GetProperty("Microsoft.AspNetCore").GetString());
+		Assert.False(levels.TryGetProperty("Microsoft.AspNetCore.SignalR", out _));
+	}
+
 	private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
 	private const string SessionId = "sess-drain";

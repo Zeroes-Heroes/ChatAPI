@@ -588,6 +588,16 @@ public sealed class SyncSessionService(
 				return;
 			}
 
+			// Saved answers echo exactly the submitted streams, including scopes no longer held.
+			var streams = batch.Positions.Select(p => (p.StreamKind, p.ChatId, p.MembershipId)).ToHashSet();
+			if (streams.Count != batch.Positions.Count || earlier.Any(e =>
+				JsonSerializer.Deserialize<SyncPositionBatchResult>(e.ResultJson, SyncJson)!.ServerPositions
+					.Any(p => streams.Contains((p.StreamKind, p.ChatId, p.MembershipId)))))
+			{
+				failure = SyncErrorCode.InvalidRequest;
+				return;
+			}
+
 			ExchangeApplication application = await ApplyPositionsAsync(session, batch, now, ct);
 			if (application.Failure is SyncErrorCode applicationFailure)
 			{

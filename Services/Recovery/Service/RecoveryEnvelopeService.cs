@@ -258,12 +258,13 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			.Where(e => e.AccountId == accountId)
 			.Select(e => e.RecoveryVersion)
 			.ToListAsync(ct)];
-		HashSet<string> alreadyEscrowed = [.. await db.SyncAuthorKeyEscrows.AsNoTracking()
-			.Where(e => e.AccountId == accountId)
-			.Select(e => e.RecoveryVersion + ":" + e.AuthorKeyId)
-			.ToListAsync(ct)];
+		string[] requestedKeys = [.. parsed.Select(p => p.Entry.AuthorKeyId).Distinct()];
+		var alreadyEscrowed = await db.SyncAuthorKeyEscrows.AsNoTracking()
+			.Where(e => e.AccountId == accountId && requestedKeys.Contains(e.AuthorKeyId))
+			.Select(e => new { e.RecoveryVersion, e.AuthorKeyId, e.ChatId, e.AuthorKeyVersion })
+			.ToDictionaryAsync(e => (e.RecoveryVersion, e.AuthorKeyId), e => (e.ChatId, e.AuthorKeyVersion), ct);
 
-		int added = 0;
+		List<SyncAuthorKeyEscrowEntity> additions = [];
 		foreach ((WireContracts.AuthorKeyEscrowEntry entry, long version, byte[] ephemeral, byte[] sealedPayload) in parsed)
 		{
 			if (!storedVersions.Contains(version))
@@ -272,22 +273,28 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			}
 			// Idempotent: a retry after a lost response must not rewrite an entry a recovering device
 			// may already be able to open.
-			if (!alreadyEscrowed.Add(version + ":" + entry.AuthorKeyId))
+			var key = (version, entry.AuthorKeyId);
+			var binding = (entry.ChatId, entry.AuthorKeyVersion);
+			if (!alreadyEscrowed.TryAdd(key, binding))
 			{
+				if (alreadyEscrowed[key] != binding)
+				{
+					throw new RecoveryEnvelopeInvalidException("Escrow entry conflicts with the stored chat or author key version.");
+				}
 				continue;
 			}
 
 			ProtectedKeyMaterial wrapped = protector.Protect(sealedPayload, EscrowContextFor(accountId, version, entry.AuthorKeyId));
-			db.SyncAuthorKeyEscrows.Add(new SyncAuthorKeyEscrowEntity(
+			additions.Add(new SyncAuthorKeyEscrowEntity(
 				accountId, version, entry.AuthorKeyId, entry.ChatId, entry.AuthorKeyVersion,
 				KeyProtectionFormatVersions.V1, ephemeral, wrapped.MasterKeyVersion, wrapped.Nonce,
 				wrapped.Ciphertext, wrapped.Tag, deviceRegistrationId, now));
-			added++;
 		}
 
+		db.SyncAuthorKeyEscrows.AddRange(additions);
 		await db.SaveChangesAsync(ct);
 		await tx.CommitAsync(ct);
-		return added;
+		return additions.Count;
 	}
 
 	private static (WireContracts.AuthorKeyEscrowEntry, long, byte[], byte[]) ParseEscrowEntry(WireContracts.AuthorKeyEscrowEntry entry)

@@ -161,8 +161,9 @@ mutation here: a read-time answer is not a write-time authorization.
   re-dates it. Only a new or reactivated block queues a push.
 - **Unblocking is a conditional `UPDATE`** (`… AND "LiftedAtUtc" IS NULL`), so two concurrent lifts
   converge on one committed time and neither can fail.
-- **Broadcast strictly after commit**, like every other mutation here. A crash between commit and
-  broadcast loses only the live event; the next `GET /friends` + `GET /chat/get-chats` re-derive the
+- **Broadcast strictly after commit.** Request cancellation after commit cannot interrupt the reads
+  or sends for either side. A crash before broadcast loses only the live event.
+  The next `GET /friends` and `GET /chat/get-chats` re-derive the
   whole state from committed rows. Nothing in this stage is keyed by session, connection or sync
   session, so a reconnect invalidates nothing.
 - **No authorization change.** Every endpoint is on the existing `[Authorize]` controllers (the stage-05

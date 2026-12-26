@@ -179,7 +179,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 	public IPushDispatchService PushDispatch(AppDbContext db, IPresenceService presence, IPushSender sender) =>
 		new PushDispatchService(
 			db, Authority(db), new AccountContextBoundary(db, new Services.Sessions.Service.SessionConnectionRegistry()),
-			presence, Profiles(db), sender, PushTasks(db), Clock, NullLogger<PushDispatchService>.Instance);
+			presence, Options.Create(new Services.Presence.PresenceOptions()), Profiles(db), sender, PushTasks(db), Clock, NullLogger<PushDispatchService>.Instance);
 
 	/// <summary>The real registration service behind <c>/notification</c>.</summary>
 	public IDeviceNotificationConfig PushRegistrations(AppDbContext db) =>

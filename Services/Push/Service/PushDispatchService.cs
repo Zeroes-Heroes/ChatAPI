@@ -6,6 +6,8 @@ using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Services.Presence;
 using Services.Constants;
 using Services.Contacts.Interface;
 using Services.Membership.Interface;
@@ -24,6 +26,7 @@ public sealed class PushDispatchService(
 	IChatAccessAuthority authority,
 	IAccountContextBoundary boundary,
 	IPresenceService presence,
+	IOptions<PresenceOptions> presenceOptions,
 	IProfileVisibility profiles,
 	IPushSender sender,
 	IPushTaskStore store,
@@ -118,6 +121,12 @@ public sealed class PushDispatchService(
 				PresenceState state = states.TryGetValue(userId, out PresenceState s) ? s : PresenceState.Unavailable;
 				if (state == PresenceState.Online)
 				{
+					// Before one presence lifetime has passed, the last renewal may predate the event.
+					if (now < task.CreatedAtUtc.AddSeconds(presenceOptions.Value.TtlSeconds))
+					{
+						deferred = true;
+						continue;
+					}
 					Decide(userId, SyncPushOutcome.Online);
 					continue;
 				}
@@ -282,13 +291,15 @@ public sealed class PushDispatchService(
 	/// </summary>
 	private async Task<ILookup<int, Device>> EnabledDevicesAsync(List<int> userIds, CancellationToken ct)
 	{
+		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 		List<Device> devices = await db.SyncPushRegistrations.AsNoTracking()
 			.Where(r => r.EndedAtUtc == null
 				&& r.NotificationsEnabled
 				&& r.DeviceRegistration.TrustState == DeviceTrustState.Trusted
 				&& r.DeviceRegistration.Account.EndedAtUtc == null
 				&& userIds.Contains(r.DeviceRegistration.Account.LegacyUserId)
-				&& db.SyncDeviceSessions.Any(s => s.DeviceRegistrationId == r.DeviceRegistrationId && s.EndedAtUtc == null))
+				&& db.SyncDeviceSessions.Any(s => s.DeviceRegistrationId == r.DeviceRegistrationId
+					&& s.EndedAtUtc == null && s.RefreshTokenExpiresAtUtc > now))
 			.Select(r => new Device(
 				r.DeviceRegistration.Account.LegacyUserId, r.DeviceRegistration.AccountId, r.DeviceRegistrationId, r.Platform, r.Token))
 			.ToListAsync(ct);

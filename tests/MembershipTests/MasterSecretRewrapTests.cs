@@ -13,6 +13,7 @@ using Services.Keys.Service;
 using Services.Recovery.Interface;
 using Services.Recovery.Service;
 using Services.Sessions.Service;
+using Services.Sessions.Models;
 using Xunit;
 using static MembershipTests.SyncHistoryApiTests;
 
@@ -71,6 +72,33 @@ public class MasterSecretRewrapTests(RewrapDatabaseFixture fixture)
 		SyncMessageEntity after = await db.SyncMessages.AsNoTracking().SingleAsync(m => m.Id == sent[0].Message.MessageId);
 		Assert.Equal(before.SignedPackage, after.SignedPackage);
 		Assert.Equal(before.ChangeSequence, after.ChangeSequence);
+	}
+
+	[Fact]
+	public async Task Rewrap_PreservesRefreshReplayAndItsOriginalExpiry()
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var member = await context.CreateMemberAsync(db);
+		var now = context.Clock.GetUtcNow().UtcDateTime;
+		var binding = new ReplayProtectionContext(member.Account.Id, member.Session.Id, "rotation");
+		byte[] original = RandomNumberGenerator.GetBytes(64);
+		var wrapped = new AesGcmReplayPayloadProtector(new Secrets("v1")).Protect(original, binding);
+		db.SyncRefreshTokenRotations.Add(new SyncRefreshTokenRotationEntity(member.Session.Id, "rotation",
+			RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32), now, now.AddMinutes(5), wrapped.Ciphertext)
+		{
+			ProtectedReplayNonce = wrapped.Nonce,
+			ProtectedReplayTag = wrapped.Tag,
+			ProtectedReplayMasterKeyVersion = wrapped.MasterKeyVersion,
+		});
+		await db.SaveChangesAsync();
+		await using WebApplication app = await StartAsync(context);
+		Assert.Equal(0, (await CountsAsync(app, 1000)).Remaining);
+		var row = await db.SyncRefreshTokenRotations.AsNoTracking().SingleAsync(r => r.SessionId == member.Session.Id);
+		Assert.Equal("v2", row.ProtectedReplayMasterKeyVersion);
+		Assert.Equal(row.CreatedAtUtc.AddMinutes(5), row.ReplayExpiresAtUtc);
+		Assert.Equal(original, new AesGcmReplayPayloadProtector(new Secrets("v2")).Unprotect(
+			new ProtectedReplayPayload("v2", row.ProtectedReplayNonce!, row.ProtectedReplayPayload!, row.ProtectedReplayTag!), binding));
 	}
 
 	[Fact]

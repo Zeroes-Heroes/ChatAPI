@@ -86,7 +86,7 @@ public sealed class DeliveryConsumerHostedService(
 					"Message {MessageId} of chat {ChatId} cannot be delivered: {Reason}. The outbox row is kept for diagnostics.",
 					task.MessageId, task.ChatId, outcome.UnprocessableReason);
 				await services.GetRequiredService<IOutboxStore>()
-					.MarkUnprocessableAsync(task.OutboxId, outcome.UnprocessableReason!, CancellationToken.None);
+					.MarkUnprocessableAsync(task, outcome.UnprocessableReason!, CancellationToken.None);
 			}
 
 			return true;
@@ -100,7 +100,7 @@ public sealed class DeliveryConsumerHostedService(
 				// CancellationToken.None deliberately: handing responsibility back is what makes acknowledging
 				// this broker message safe, so it must not be skipped because the host is stopping.
 				await services.GetRequiredService<IOutboxStore>()
-					.ReleaseForRetryAsync(task.OutboxId, $"delivery failed: {ex.Message}", CancellationToken.None);
+					.ReleaseForRetryAsync(task, $"delivery failed: {ex.Message}", CancellationToken.None);
 				return true;
 			}
 			catch (Exception releaseFailure)

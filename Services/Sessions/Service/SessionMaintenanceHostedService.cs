@@ -465,6 +465,7 @@ public sealed class SessionMaintenanceHostedService(
 	{
 		ISyncRetention retention = scope.ServiceProvider.GetRequiredService<ISyncRetention>();
 		await retention.PurgeExpiredSessionsAsync(ct);
+		await retention.PurgeFinishedWorkAsync(ct);
 		await retention.PruneJournalsAsync(ct);
 	}
 

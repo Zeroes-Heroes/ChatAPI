@@ -120,7 +120,7 @@ public sealed class ChatMembershipService(
 
 		SharedHistorySelection selection = sharedHistory ?? SharedHistorySelection.None;
 
-		return MutateAsync(actingUser, legacyChatId, (context, token) => AddAsync(context, targets, selection, token), ct);
+		return MutateAsync(actingUser, legacyChatId, (context, token) => AddAsync(context, targets, selection, token), ct, targets);
 	}
 
 	public Task<Result<ChatMembershipChange>> RemoveMemberAsync(
@@ -233,7 +233,7 @@ public sealed class ChatMembershipService(
 		ClaimsPrincipal actingUser,
 		int legacyChatId,
 		Func<MutationContext, CancellationToken, Task<MutationOutcome>> body,
-		CancellationToken ct)
+		CancellationToken ct, int[]? additions = null)
 	{
 		// A superseded account context must not touch the old context's chats at all (stage 06).
 		if (await contextBoundary.IsLegacyChatExcludedAsync(actingUser, legacyChatId, ct))
@@ -247,7 +247,7 @@ public sealed class ChatMembershipService(
 		{
 			trust = await TrustedMutation.RunAsync(db, trustChecker, actingUser, async () =>
 			{
-				MutationContext context = await OpenAsync(actingUser, legacyChatId, ct);
+				MutationContext context = await OpenAsync(actingUser, legacyChatId, additions, ct);
 				outcome = await body(context, ct);
 				await db.SaveChangesAsync(ct);
 			}, ct);
@@ -267,8 +267,8 @@ public sealed class ChatMembershipService(
 		MutationOutcome applied = outcome!;
 		if (applied.Changed)
 		{
-			await BroadcastAsync(applied.Change, applied.NotifyLegacyUserIds, ct);
-			await BroadcastSharedHistorySeenAsync(applied.Change.ChatId, applied.SharedHistorySeen, ct);
+			await BroadcastAsync(applied.Change, applied.NotifyLegacyUserIds, CancellationToken.None);
+			await BroadcastSharedHistorySeenAsync(applied.Change.ChatId, applied.SharedHistorySeen, CancellationToken.None);
 		}
 
 		return Result<ChatMembershipChange>.Success(applied.Change);
@@ -286,7 +286,7 @@ public sealed class ChatMembershipService(
 			: this(change, notify, changed, []) { }
 	}
 
-	private async Task<MutationContext> OpenAsync(ClaimsPrincipal actingUser, int legacyChatId, CancellationToken ct)
+	private async Task<MutationContext> OpenAsync(ClaimsPrincipal actingUser, int legacyChatId, int[]? additions, CancellationToken ct)
 	{
 		int actorLegacyUserId = actingUser.Id();
 
@@ -297,7 +297,7 @@ public sealed class ChatMembershipService(
 
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
 
-		SyncChatEntity chat = await ProjectIfMissingAsync(legacyChat, ct);
+		SyncChatEntity chat = await ProjectIfMissingAsync(legacyChat, ct, additions);
 
 		await SyncChatIdentity.TryLockChatAsync(db, chatId, ct);
 
@@ -714,8 +714,8 @@ public sealed class ChatMembershipService(
 		// The two message spaces are archived independently: a chat whose messages are all v1 has no
 		// legacy rows at all, and one that predates stage 11 has no sequence-space rows, so neither
 		// pass's empty result may stop the other.
-		await CaptureLegacyStatusArchiveAsync(context, stint, changeSequence, participants, ct);
 		await CaptureSequenceSpaceArchiveAsync(context, stint, justClosedGrants, participants, ct);
+		await CaptureLegacyStatusArchiveAsync(context, stint, changeSequence, participants, ct);
 	}
 
 	/// <summary>
@@ -738,67 +738,76 @@ public sealed class ChatMembershipService(
 			.Select(w => new SharedWindow(w.FromUtc, w.ThroughUtc))];
 		windows.Add(new SharedWindow(stint.LegacyHistoryFromUtc ?? DateTime.MinValue, context.Now));
 
-		var permitted = (await db.Messages.AsNoTracking()
-			.Where(m => m.ChatId == context.LegacyChat.Id && m.CreatedAt <= context.Now)
-			.Select(m => new { m.Id, m.SenderId, m.CreatedAt })
-			.ToListAsync(ct))
-			.Where(m => windows.Any(w => m.CreatedAt >= w.FromUtc && m.CreatedAt <= w.ThroughUtc))
-			.ToList();
-		if (permitted.Count == 0)
+		int after = 0;
+		while (true)
 		{
-			return;
-		}
-
-		int[] permittedIds = [.. permitted.Select(m => m.Id)];
-
-		// Every recipient's status, not only the departing member's own: the archive has to keep showing
-		// the group's Received/Seen proportions and the author's individual view
-		// (MESSAGE_SYNC_ANALYSIS.md: "Премахнатият участник запазва разрешените съобщения, статуси и
-		// метаданни в състоянието им към премахването").
-		List<MessageStatusEntity> live = await db.MessagesStatus.AsNoTracking()
-			.Where(s => permittedIds.Contains(s.MessageId))
-			.ToListAsync(ct);
-
-		Dictionary<(int MessageId, int ReceiverId), (DateTime? ReceivedAtUtc, DateTime? SeenAtUtc)> reached = live
-			.GroupBy(s => (s.MessageId, s.ReceiverId))
-			.ToDictionary(
-				pair => pair.Key,
-				// The legacy table is a log with one row per status, so the two kinds are merged into one
-				// row's two timestamps; a missing one means that status was never reached by the exit.
-				pair => (
-					pair.Where(s => s.Status == MessageStatus.Received).Select(s => (DateTime?)s.Timestamp).FirstOrDefault(),
-					pair.Where(s => s.Status == MessageStatus.Seen).Select(s => (DateTime?)s.Timestamp).FirstOrDefault()));
-
-		// Stage 10: the archive's own DENOMINATOR, which only the freeze can know. A row is written for
-		// every person entitled to that exact message at this instant - author excluded - whether or not
-		// that person had reached any status yet, so a row with both timestamps null means "had the right
-		// to it, never reported anything". Writing only the pairs the status log happened to carry would
-		// make the archive claim 1/1 for a message three of four entitled people never received, and the
-		// reconnect sweep that used to manufacture those rows is gone (plan/10: Received proves a durable
-		// write on a real device). Anyone who DID reach a status is kept regardless, because the archive
-		// is evidence and a recorded status must not be dropped.
-		ILookup<int, int> reportedFor = live.ToLookup(s => s.MessageId, s => s.ReceiverId);
-
-		foreach (var message in permitted)
-		{
-			HashSet<int> recipients = [.. participants
-				.Where(p => p.LegacyUserId != message.SenderId && p.Access.PermitsMessageAt(message.CreatedAt))
-				.Select(p => p.LegacyUserId)];
-			recipients.UnionWith(reportedFor[message.Id].Where(receiverId => receiverId != message.SenderId));
-
-			foreach (int recipient in recipients.Order())
+			var page = await db.Messages.AsNoTracking()
+				.Where(m => m.ChatId == context.LegacyChat.Id && m.CreatedAt <= context.Now && m.Id > after)
+				.OrderBy(m => m.Id)
+				.Select(m => new { m.Id, m.SenderId, m.CreatedAt })
+				.Take(ArchivePageSize)
+				.ToListAsync(ct);
+			if (page.Count == 0)
 			{
-				// A missing entry is the whole point: default is (null, null), i.e. "entitled, never
-				// reported anything".
-				reached.TryGetValue((message.Id, recipient), out (DateTime? ReceivedAtUtc, DateTime? SeenAtUtc) status);
-
-				db.SyncMembershipLegacyStatusSnapshots.Add(
-					new SyncMembershipLegacyStatusSnapshotEntity(stint.Id, message.Id, recipient, changeSequence)
-					{
-						ReceivedAtUtc = status.ReceivedAtUtc,
-						SeenAtUtc = status.SeenAtUtc,
-					});
+				return;
 			}
+
+			after = page[^1].Id;
+			var permitted = page.Where(m => windows.Any(w => m.CreatedAt >= w.FromUtc && m.CreatedAt <= w.ThroughUtc)).ToList();
+			List<SyncMembershipLegacyStatusSnapshotEntity> snapshots = [];
+			int[] permittedIds = [.. permitted.Select(m => m.Id)];
+
+			// Every recipient's status, not only the departing member's own: the archive has to keep showing
+			// the group's Received/Seen proportions and the author's individual view
+			// (MESSAGE_SYNC_ANALYSIS.md: "Премахнатият участник запазва разрешените съобщения, статуси и
+			// метаданни в състоянието им към премахването").
+			List<MessageStatusEntity> live = await db.MessagesStatus.AsNoTracking()
+				.Where(s => permittedIds.Contains(s.MessageId))
+				.ToListAsync(ct);
+
+			Dictionary<(int MessageId, int ReceiverId), (DateTime? ReceivedAtUtc, DateTime? SeenAtUtc)> reached = live
+				.GroupBy(s => (s.MessageId, s.ReceiverId))
+				.ToDictionary(
+					pair => pair.Key,
+					// The legacy table is a log with one row per status, so the two kinds are merged into one
+					// row's two timestamps; a missing one means that status was never reached by the exit.
+					pair => (
+						pair.Where(s => s.Status == MessageStatus.Received).Select(s => (DateTime?)s.Timestamp).FirstOrDefault(),
+						pair.Where(s => s.Status == MessageStatus.Seen).Select(s => (DateTime?)s.Timestamp).FirstOrDefault()));
+
+			// Stage 10: the archive's own DENOMINATOR, which only the freeze can know. A row is written for
+			// every person entitled to that exact message at this instant - author excluded - whether or not
+			// that person had reached any status yet, so a row with both timestamps null means "had the right
+			// to it, never reported anything". Writing only the pairs the status log happened to carry would
+			// make the archive claim 1/1 for a message three of four entitled people never received, and the
+			// reconnect sweep that used to manufacture those rows is gone (plan/10: Received proves a durable
+			// write on a real device). Anyone who DID reach a status is kept regardless, because the archive
+			// is evidence and a recorded status must not be dropped.
+			ILookup<int, int> reportedFor = live.ToLookup(s => s.MessageId, s => s.ReceiverId);
+
+			foreach (var message in permitted)
+			{
+				HashSet<int> recipients = [.. participants
+					.Where(p => p.LegacyUserId != message.SenderId && p.Access.PermitsMessageAt(message.CreatedAt))
+					.Select(p => p.LegacyUserId)];
+				recipients.UnionWith(reportedFor[message.Id].Where(receiverId => receiverId != message.SenderId));
+
+				foreach (int recipient in recipients.Order())
+				{
+					// A missing entry is the whole point: default is (null, null), i.e. "entitled, never
+					// reported anything".
+					reached.TryGetValue((message.Id, recipient), out (DateTime? ReceivedAtUtc, DateTime? SeenAtUtc) status);
+
+					snapshots.Add(
+						new SyncMembershipLegacyStatusSnapshotEntity(stint.Id, message.Id, recipient, changeSequence)
+						{
+							ReceivedAtUtc = status.ReceivedAtUtc,
+							SeenAtUtc = status.SeenAtUtc,
+						});
+				}
+			}
+
+			await SaveArchivePageAsync(snapshots, ct);
 		}
 	}
 
@@ -838,60 +847,88 @@ public sealed class ChatMembershipService(
 			return;
 		}
 
-		List<SyncMessageEntity> permitted = [.. (await db.SyncMessages.AsNoTracking()
-			.Where(m => m.ChatId == context.Chat.Id)
-			.ToListAsync(ct))
-			.Where(m => grants.Any(g => m.MessageSequence >= g.From && m.MessageSequence <= g.Through))];
+		IReadOnlyList<ChatParticipantAccess> superseded = await accessAuthority.DescribeSupersededParticipantsAsync(context.LegacyChat.Id, ct);
 
-		if (permitted.Count == 0)
+		long after = 0;
+		while (true)
+		{
+			var page = await db.SyncMessages.AsNoTracking()
+				.Where(m => m.ChatId == context.Chat.Id && m.MessageSequence > after)
+				.OrderBy(m => m.MessageSequence)
+				.Select(m => new { m.Id, m.MessageSequence, m.SenderAccountId })
+				.Take(ArchivePageSize)
+				.ToListAsync(ct);
+			if (page.Count == 0)
+			{
+				return;
+			}
+
+			after = page[^1].MessageSequence;
+			var permitted = page.Where(m => grants.Any(g => m.MessageSequence >= g.From && m.MessageSequence <= g.Through)).ToList();
+			List<SyncMembershipMessageStatusSnapshotEntity> snapshots = [];
+			string[] messageIds = [.. permitted.Select(m => m.Id)];
+
+			List<SyncMessageRecipientStateEntity> live = await db.SyncMessageRecipientStates.AsNoTracking()
+				.Where(s => s.ChatId == context.Chat.Id && messageIds.Contains(s.MessageId))
+				.ToListAsync(ct);
+
+			string[] accountIds = [.. live.Select(s => s.AccountId).Concat(permitted.Select(m => m.SenderAccountId)).Distinct(StringComparer.Ordinal)];
+			var accountOf = await db.SyncAccounts.AsNoTracking()
+				.Where(a => accountIds.Contains(a.Id))
+				.ToDictionaryAsync(a => a.Id, a => new { a.LegacyUserId, Superseded = a.EndedAtUtc != null }, StringComparer.Ordinal, ct);
+
+			var byMessage = live.ToLookup(s => s.MessageId);
+			foreach (var message in permitted)
+			{
+				// The same recipients the live projection answers with at this instant.
+				IReadOnlyList<string> recipients = MessageRecipients.Of(
+					message.MessageSequence,
+					message.SenderAccountId,
+					accountOf.TryGetValue(message.SenderAccountId, out var sender) ? sender.LegacyUserId : null,
+					participants,
+					superseded,
+					byMessage[message.Id].Where(s => accountOf.ContainsKey(s.AccountId))
+						.Select(s => new MessageRecipients.Reporter(s.AccountId, accountOf[s.AccountId].LegacyUserId, accountOf[s.AccountId].Superseded)));
+
+				foreach (string recipient in recipients)
+				{
+					// The SAME fold the live projection answers with, so an archive captures the state the chat
+					// was actually showing at the freeze. A rejoined person holds one row per stint, and the
+					// earliest proof is the public fact: picking a row arbitrarily could freeze a LATER time, or
+					// none at all, into a record that is then immutable forever.
+					PublicRecipientState state = PublicRecipientState.Fold(byMessage[message.Id]
+						.Where(s => string.Equals(s.AccountId, recipient, StringComparison.Ordinal))
+						.Select(s => new PublicRecipientState(s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason, s.SeenAcceptedSequence)));
+
+					snapshots.Add(
+						new SyncMembershipMessageStatusSnapshotEntity(stint.Id, context.Chat.Id, message.Id, recipient)
+						{
+							ReceivedAtUtc = state.ReceivedAtUtc,
+							SeenAtUtc = state.SeenAtUtc,
+							SeenReason = state.SeenReason,
+						});
+				}
+			}
+
+			await SaveArchivePageAsync(snapshots, ct);
+		}
+	}
+
+	private const int ArchivePageSize = 100;
+
+	private async Task SaveArchivePageAsync<T>(List<T> snapshots, CancellationToken ct) where T : class
+	{
+		if (snapshots.Count == 0)
 		{
 			return;
 		}
 
-		string[] messageIds = [.. permitted.Select(m => m.Id)];
-
-		List<SyncMessageRecipientStateEntity> live = await db.SyncMessageRecipientStates.AsNoTracking()
-			.Where(s => s.ChatId == context.Chat.Id && messageIds.Contains(s.MessageId))
-			.ToListAsync(ct);
-
-		string[] accountIds = [.. live.Select(s => s.AccountId).Concat(permitted.Select(m => m.SenderAccountId)).Distinct(StringComparer.Ordinal)];
-		var accountOf = await db.SyncAccounts.AsNoTracking()
-			.Where(a => accountIds.Contains(a.Id))
-			.ToDictionaryAsync(a => a.Id, a => new { a.LegacyUserId, Superseded = a.EndedAtUtc != null }, StringComparer.Ordinal, ct);
-
-		IReadOnlyList<ChatParticipantAccess> superseded = await accessAuthority.DescribeSupersededParticipantsAsync(context.LegacyChat.Id, ct);
-
-		foreach (SyncMessageEntity message in permitted)
+		// Flush inside the membership transaction and release only this page from the change tracker.
+		db.Set<T>().AddRange(snapshots);
+		await db.SaveChangesAsync(ct);
+		foreach (T snapshot in snapshots)
 		{
-			// The same recipients the live projection answers with at this instant.
-			IReadOnlyList<string> recipients = MessageRecipients.Of(
-				message.MessageSequence,
-				message.SenderAccountId,
-				accountOf.TryGetValue(message.SenderAccountId, out var sender) ? sender.LegacyUserId : null,
-				participants,
-				superseded,
-				live.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal) && accountOf.ContainsKey(s.AccountId))
-					.Select(s => new MessageRecipients.Reporter(s.AccountId, accountOf[s.AccountId].LegacyUserId, accountOf[s.AccountId].Superseded)));
-
-			foreach (string recipient in recipients)
-			{
-				// The SAME fold the live projection answers with, so an archive captures the state the chat
-				// was actually showing at the freeze. A rejoined person holds one row per stint, and the
-				// earliest proof is the public fact: picking a row arbitrarily could freeze a LATER time, or
-				// none at all, into a record that is then immutable forever.
-				PublicRecipientState state = PublicRecipientState.Fold(live
-					.Where(s => string.Equals(s.MessageId, message.Id, StringComparison.Ordinal)
-						&& string.Equals(s.AccountId, recipient, StringComparison.Ordinal))
-					.Select(s => new PublicRecipientState(s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason, s.SeenAcceptedSequence)));
-
-				db.SyncMembershipMessageStatusSnapshots.Add(
-					new SyncMembershipMessageStatusSnapshotEntity(stint.Id, context.Chat.Id, message.Id, recipient)
-					{
-						ReceivedAtUtc = state.ReceivedAtUtc,
-						SeenAtUtc = state.SeenAtUtc,
-						SeenReason = state.SeenReason,
-					});
-			}
+			db.Entry(snapshot).State = EntityState.Detached;
 		}
 	}
 
@@ -1017,7 +1054,7 @@ public sealed class ChatMembershipService(
 	/// projection lock and the "project exactly what the legacy row says" rule cannot diverge between
 	/// callers. Idempotent: a chat that already has a projection is returned untouched.
 	/// </summary>
-	private async Task<SyncChatEntity> ProjectIfMissingAsync(ChatEntity legacyChat, CancellationToken ct)
+	private async Task<SyncChatEntity> ProjectIfMissingAsync(ChatEntity legacyChat, CancellationToken ct, int[]? additions = null)
 	{
 		string chatId = SyncChatIdentity.IdOf(legacyChat.Id);
 
@@ -1036,13 +1073,13 @@ public sealed class ChatMembershipService(
 		// row says - its current participants, with full history of the chat - so every later decision
 		// comes from the membership model instead of the legacy user list.
 		chat = await ProjectAsync(
-			legacyChat.Id, SyncChatIdentity.ProjectName(legacyChat.Name), [.. legacyChat.Users.Select(u => u.Id)], timeProvider.GetUtcNow().UtcDateTime, ct);
+			legacyChat.Id, SyncChatIdentity.ProjectName(legacyChat.Name), [.. legacyChat.Users.Select(u => u.Id)], timeProvider.GetUtcNow().UtcDateTime, ct, additions);
 		await db.SaveChangesAsync(ct);
 		return chat;
 	}
 
 	private async Task<SyncChatEntity> ProjectAsync(
-		int legacyChatId, string? chatName, IReadOnlyCollection<int> memberLegacyUserIds, DateTime now, CancellationToken ct)
+		int legacyChatId, string? chatName, IReadOnlyCollection<int> memberLegacyUserIds, DateTime now, CancellationToken ct, int[]? additions = null)
 	{
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
 
@@ -1063,10 +1100,26 @@ public sealed class ChatMembershipService(
 		// them, so the chat and its counter are flushed before any sequence is allocated below.
 		await db.SaveChangesAsync(ct);
 
+		// A first add also projects the founders. Order provisioning and counter locks over
+		// their union, including people who do not yet have a sync account.
+		int[] ordered = members;
+		if (additions is not null)
+		{
+			var targets = await db.Users.Where(u => additions.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct);
+			ordered = [.. members.Union(targets).Order()];
+		}
+
 		long? startedAt = null;
-		foreach (int legacyUserId in members)
+		foreach (int legacyUserId in ordered)
 		{
 			SyncAccountEntity account = await accounts.GetOrCreateActiveAccountAsync(db, legacyUserId, now, ct);
+			if (additions is not null && Array.BinarySearch(members, legacyUserId) < 0)
+			{
+				// AddAsync checks the grant and allocates its position after projection.
+				await db.Database.ExecuteSqlInterpolatedAsync(
+					$"""SELECT 1 FROM "SyncAccountCatalogCounters" WHERE "AccountId" = {account.Id} FOR UPDATE""", ct);
+				continue;
+			}
 
 			// Fresh start (stage 06): if this phone's CURRENT context is excluded from this legacy chat,
 			// the legacy participant row belongs to the context it replaced - projecting a stint for the

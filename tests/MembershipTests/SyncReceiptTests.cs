@@ -1142,6 +1142,18 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		Assert.Equal(publicChanges, (await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState)).Count);
 	}
 
+	private sealed class PackageReads : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+	{
+		public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+			System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+			Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+		{
+			if (command.CommandText.StartsWith("SELECT") && command.CommandText.Contains("FROM \"SyncMessages\""))
+				Assert.DoesNotContain("\"SignedPackage\"", command.CommandText);
+			return ValueTask.FromResult(result);
+		}
+	}
+
 	[Fact]
 	public async Task LaterDeviceSeen_AndOwnSend_PreserveFirstPublicTimeAndOriginal()
 	{
@@ -1157,7 +1169,8 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		ReceiptRequest first = Receipt(group.Second, stint, accepted.Message.MessageId, ReceiptKind.Seen,
 			observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(firstOriginal), WasOffline: false, null, null));
 
-		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(
+		await using var statusDb = fixture.CreateContext(new PackageReads());
+		Assert.True((await context.Statuses(statusDb).AcceptSyncReceiptAsync(
 			group.Second.Principal, first, receiptConnectionId: "conn-1")).IsSuccess);
 
 		SyncMessageRecipientStateEntity recorded = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
@@ -1176,7 +1189,7 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		// And the OwnSend pass, which runs for the SAME stint, finds the mark already there and leaves
 		// every field of it alone - including the reason, which must stay Observed rather than becoming the
 		// weaker OwnSend.
-		await SendAsync(context, db, group.Second, group.Chat.Id, "own-after-observed");
+		await SendAsync(context, statusDb, group.Second, group.Chat.Id, "own-after-observed");
 
 		SyncMessageRecipientStateEntity current = Assert.Single(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Second));
 		Assert.Equal(recorded.SeenAtUtc, current.SeenAtUtc);

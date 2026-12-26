@@ -167,15 +167,15 @@ public sealed class PersonalRelationService(
 			return Result<PersonalRelationChange>.Failure("Session is not currently trusted.", HttpStatusCode.Unauthorized);
 		}
 
-		PersonalRelationChange forActor = await DescribeAsync(actorId, subjectLegacyUserId, ct);
-		PersonalRelationChange forSubject = await DescribeAsync(subjectLegacyUserId, actorId, ct);
+		PersonalRelationChange forActor = await DescribeAsync(actorId, subjectLegacyUserId, CancellationToken.None);
+		PersonalRelationChange forSubject = await DescribeAsync(subjectLegacyUserId, actorId, CancellationToken.None);
 
 		// Each side gets its OWN copy: the two do not see the same thing (the blocker of a contact
 		// keeps the subject's profile, the subject reads "unknown"), so this is two payloads rather than
 		// one reinterpreted by the client. Equal visibility over SignalR and HTTP: both are built by the same resolver that
 		// GET /friends uses.
-		await hubContext.Clients.GetUserById(actorId).SendAsync(PersonalRelationChanged, forActor, ct);
-		await hubContext.Clients.GetUserById(subjectLegacyUserId).SendAsync(PersonalRelationChanged, forSubject, ct);
+		await hubContext.Clients.GetUserById(actorId).SendAsync(PersonalRelationChanged, forActor, CancellationToken.None);
+		await hubContext.Clients.GetUserById(subjectLegacyUserId).SendAsync(PersonalRelationChanged, forSubject, CancellationToken.None);
 
 		return Result<PersonalRelationChange>.Success(forActor);
 	}

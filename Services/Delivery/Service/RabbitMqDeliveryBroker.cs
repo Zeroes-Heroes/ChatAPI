@@ -1,5 +1,9 @@
 using System.Text.Json;
+using Database.Context;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Services.Sync.Contracts;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -24,6 +28,7 @@ namespace Services.Delivery.Service;
 /// </summary>
 public sealed class RabbitMqDeliveryBroker(
 	IOptions<DeliveryOptions> options,
+	IServiceScopeFactory scopeFactory,
 	ILogger<RabbitMqDeliveryBroker> logger) : IDeliveryBroker, IAsyncDisposable
 {
 	private static readonly JsonSerializerOptions TaskJson = new(JsonSerializerDefaults.Web);
@@ -54,6 +59,7 @@ public sealed class RabbitMqDeliveryBroker(
 				Persistent = true,
 				ContentType = "application/json",
 				MessageId = task.EventId,
+				CorrelationId = task.LeaseOwner,
 			};
 
 			// mandatory: a message that routes nowhere (a missing/unbound queue) is returned and fails this
@@ -106,27 +112,8 @@ public sealed class RabbitMqDeliveryBroker(
 		consumer.ShutdownAsync += (_, _) => StopConsuming();
 		consumer.ReceivedAsync += async (_, delivery) =>
 		{
-			bool acknowledge;
-			try
-			{
-				DeliveryTask? task = JsonSerializer.Deserialize<DeliveryTask>(delivery.Body.Span, TaskJson);
-				if (task is null)
-				{
-					// Nothing can ever be done with a payload this consumer cannot read; requeueing it would
-					// make it circulate forever. The outbox row it came from stays claimable on its own lease.
-					logger.LogError("Delivery consumer received an unreadable task payload; dropping it.");
-					acknowledge = true;
-				}
-				else
-				{
-					acknowledge = await handler(task, ct);
-				}
-			}
-			catch (Exception ex)
-			{
-				logger.LogError(ex, "Delivery consumer failed to handle a task; returning it to the queue.");
-				acknowledge = false;
-			}
+			bool acknowledge = await HandleDeliveryAsync(delivery.Body, delivery.BasicProperties.MessageId,
+				delivery.BasicProperties.CorrelationId, handler, () => QuarantineAsync(connection, delivery, ct), ct);
 
 			try
 			{
@@ -166,6 +153,86 @@ public sealed class RabbitMqDeliveryBroker(
 		{
 			_consumerConnected = false;
 		}
+	}
+
+	private async Task QuarantineAsync(IConnection connection, BasicDeliverEventArgs delivery, CancellationToken ct)
+	{
+		string queue = options.Value.LiveQueue + ".invalid";
+		await using IChannel channel = await connection.CreateChannelAsync(
+			new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true), ct);
+		await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, cancellationToken: ct);
+		BasicProperties properties = new()
+		{
+			Persistent = true,
+			MessageId = delivery.BasicProperties.MessageId,
+			CorrelationId = delivery.BasicProperties.CorrelationId,
+		};
+		await channel.BasicPublishAsync("", queue, mandatory: true, basicProperties: properties,
+			body: delivery.Body, cancellationToken: ct);
+	}
+
+	public async Task<bool> HandleDeliveryAsync(ReadOnlyMemory<byte> body, string? eventId, string? owner,
+		Func<DeliveryTask, CancellationToken, Task<bool>> handler, Func<Task> quarantine, CancellationToken ct)
+	{
+		try
+		{
+			DeliveryTask? task;
+			try
+			{
+				task = JsonSerializer.Deserialize<DeliveryTask>(body.Span, TaskJson);
+			}
+			catch (JsonException)
+			{
+				task = null;
+			}
+
+			eventId ??= task?.EventId;
+			owner ??= task?.LeaseOwner;
+			if (task is null || task.OutboxId <= 0 || task.EventId != eventId || task.LeaseOwner != owner
+				|| (owner is not null && task.AttemptCount <= 0)
+				|| string.IsNullOrEmpty(task.MessageId) || task.ChatId + ":" + task.ChangeSequence != eventId)
+			{
+				// Publisher confirmations may already have retired the lease. Recover from the
+				// independent broker message id even when the JSON cannot name an outbox row.
+				logger.LogError("Unreadable delivery task. Looking up its outbox event {EventId}.", eventId);
+				string[] parts = eventId?.Split(':') ?? [];
+				if (parts.Length != 2 || !long.TryParse(parts[1], out long sequence))
+				{
+					await quarantine();
+					return true;
+				}
+
+				await using var scope = scopeFactory.CreateAsyncScope();
+				var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+				var row = await db.SyncOutbox.AsNoTracking().SingleOrDefaultAsync(
+					o => o.ChatId == parts[0] && o.ChangeSequence == sequence, ct);
+				if (row is null)
+				{
+					await quarantine();
+					return true;
+				}
+				if (row.LeaseOwner != owner)
+				{
+					// Another claim already owns the durable work.
+					return true;
+				}
+
+				task = new DeliveryTask(SyncProtocol.Version, row.Id, row.ChatId, row.MessageId,
+					parts[1], eventId!, owner, row.AttemptCount);
+			}
+
+			if (await handler(task, ct))
+			{
+				return true;
+			}
+		}
+		catch (Exception ex) when (!ct.IsCancellationRequested)
+		{
+			logger.LogError(ex, "Delivery consumer failed to handle a task. Returning it to the queue.");
+		}
+
+		await Task.Delay(TimeSpan.FromSeconds(options.Value.RetryBaseSeconds), ct);
+		return false;
 	}
 
 	public async ValueTask DisposeAsync()

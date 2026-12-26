@@ -28,9 +28,8 @@ acceptance commit (stage 11)  ->  SyncOutbox row (Pending)
 ```
 
 The broker payload is identifiers only - `outboxId`, `chatId`, `messageId`, `changeSequence`,
-`eventId`. The transient message key may never be written to "SQLite/outbox/broker/logs", and a task
-that waited in the queue must not deliver the rights that were true when it was published: the
-consumer re-reads the committed message and re-evaluates authorization itself.
+`eventId`, `leaseOwner` and `attemptCount`. The transient message key stays out of SQLite, the outbox,
+the broker and logs. The consumer reads the committed message and checks current authorization.
 
 ## Claiming
 
@@ -58,8 +57,16 @@ makes two replicas polling at the same instant take disjoint rows without waitin
 | `Failed -> Pending` | `POST /operations/outbox/release` (docs/replicas-rollout.md): the oldest rows first, `AttemptCount = 0` |
 | expired lease | treated as claimable again - the crash-recovery case |
 
-The release is ONE statement over the row's own `AttemptCount`, so a publisher and a consumer
-releasing the same row concurrently cannot overwrite each other's count.
+Each batch has a fresh owner. Publishing clears the lease deadline and retains the owner to identify
+the attempt. Every settlement checks the owner, attempt and current status in one statement. A consumer
+may return the matching leased or published row for retry even if it runs before the publisher records
+the confirmation. An earlier attempt cannot overwrite the result.
+
+RabbitMQ also carries the event id and owner as message properties. If the body is unreadable, the
+consumer rebuilds the task from the matching outbox row. If neither source identifies a row, the
+consumer waits for a confirmed, persistent copy in the durable `<LiveQueue>.invalid` queue before
+acknowledging the original. A database or quarantine failure delays redelivery by
+`Delivery:RetryBaseSeconds`. The broker message stays unacknowledged during the delay.
 
 ## Delivery authorization
 
@@ -117,9 +124,8 @@ new handshake anyway. Tasks two replicas deliver out of order also look like a g
 
 The v1 receipt surface (`docs/sync-receipts.md`) queues outbox rows for STATUS changes too. A row
 therefore carries its own `ChangeKind`/`SecondaryId` and `DeliverAsync` switches on them after
-re-reading the row by `task.OutboxId` and checking that the task describes it. The broker payload and
-everything above are unchanged, and a row written before that change reads as `Message`, which is what
-it is.
+re-reading the row by `task.OutboxId` and checking that the task describes it. Older rows
+default to `Message`.
 
 The Seen marks of a send (OwnSend) and of shared history are queued the same way,
 but one transaction can mark a whole history: above `LiveStatusRun.MaxLive` (25) marks only the last one is
@@ -136,8 +142,8 @@ had for a message nobody is entitled to.
   after its own durable write and successful verify/decrypt, and that surface is a later stage (now
   `docs/sync-receipts.md`). The server's part - handing over the package, the key and the author key so
   the device CAN verify - is what this stage adds.
-- **No push.** Push has its own durable queue in PostgreSQL (`SyncPushTasks`, docs/push.md); only the
-  live queue is declared on the broker.
+- **No push.** Push has its own durable queue in PostgreSQL (`SyncPushTasks`, docs/push.md).
+  The broker handles live delivery and its invalid messages.
 - **No readiness of its own.** The consumer's connection is one input of the replica's live-path
   health; readiness, drain and rebalance are in docs/replicas-rollout.md. With no broker configured,
   both workers log once and stay idle; accepted messages stay in the outbox.

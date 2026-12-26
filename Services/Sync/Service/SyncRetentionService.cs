@@ -1,4 +1,7 @@
 using Database.Context;
+using Database.Entities.Sync;
+using Database.Enums.Sync;
+using Services.Sessions.Interface;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
@@ -20,43 +23,110 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 	/// <summary>One bounded portion per sweep; the next sweep continues with whatever is still over the horizon.</summary>
 	private const int MaxStreamsPerSweep = 20;
 
+	private const int BatchSize = 500;
+	private const int MaxSessionBatches = 20;
+
 	public async Task<int> PurgeExpiredSessionsAsync(CancellationToken ct = default)
 	{
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
-
-		// Bounded like every other sweep. The boundary, cursor and exchange rows cascade from the session,
-		// so one delete per session is the whole cleanup.
-		List<string> expired = await db.SyncSessions.AsNoTracking()
-			.Where(s => s.ExpiresAtUtc <= now)
-			.OrderBy(s => s.ExpiresAtUtc)
-			.Select(s => s.Id)
-			.Take(MaxStreamsPerSweep)
-			.ToListAsync(ct);
-
-		if (expired.Count == 0)
+		int total = 0;
+		for (int batch = 0; batch < MaxSessionBatches; batch++)
 		{
-			return 0;
+			int removed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+				DELETE FROM "SyncSessions" WHERE "Id" IN (
+					SELECT "Id" FROM "SyncSessions" WHERE "ExpiresAtUtc" <= {now}
+					ORDER BY "ExpiresAtUtc", "Id" LIMIT {BatchSize} FOR UPDATE SKIP LOCKED)
+				""", ct);
+			total += removed;
+			if (removed < BatchSize) break;
+		}
+		return total;
+	}
+
+	public async Task PurgeFinishedWorkAsync(CancellationToken ct = default)
+	{
+		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+		// Approval inserts reference the challenge. Lock it first and recheck the handoff in
+		// a fresh statement, since a cascade must never discard an unacknowledged handoff.
+		await using (IDbContextTransaction cleanup = await db.Database.BeginTransactionAsync(ct))
+		{
+			var challenges = await db.Database.SqlQuery<string>($"""
+				SELECT c."Id" AS "Value" FROM "SyncDeviceChallenges" c
+				WHERE c."ExpiresAtUtc" <= {now} AND NOT EXISTS (
+					SELECT 1 FROM "SyncAuthorKeyHandoffs" h WHERE h."ChallengeId" = c."Id" AND h."DeliveredAtUtc" IS NULL)
+				ORDER BY c."ExpiresAtUtc", c."Id" LIMIT {BatchSize} FOR UPDATE SKIP LOCKED
+				""").ToListAsync(ct);
+			if (challenges.Count > 0)
+			{
+				await db.SyncDeviceChallenges.Where(c => challenges.Contains(c.Id)
+					&& !db.SyncAuthorKeyHandoffs.Any(h => h.ChallengeId == c.Id && h.DeliveredAtUtc == null))
+					.ExecuteDeleteAsync(ct);
+			}
+			await cleanup.CommitAsync(ct);
 		}
 
-		return await db.SyncSessions.Where(s => expired.Contains(s.Id)).ExecuteDeleteAsync(ct);
+		// A resumed rotation may have issued an access token just before refresh expiry.
+		DateTime expiredBefore = now.AddMinutes(-ISessionTokenIssuer.AccessTokenLifetimeMinutes);
+		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
+		List<string> sessions = await db.Database.SqlQuery<string>($"""
+			SELECT s."Id" AS "Value" FROM "SyncDeviceSessions" s
+			WHERE (s."EndedAtUtc" IS NOT NULL OR s."RefreshTokenExpiresAtUtc" <= {expiredBefore})
+				AND NOT EXISTS (SELECT 1 FROM "SyncSessions" x WHERE x."DeviceSessionId" = s."Id")
+				AND NOT EXISTS (SELECT 1 FROM "SyncDeviceApprovalGrants" g WHERE g."ApprovingSessionId" = s."Id"
+					AND g."ConsumedAtUtc" IS NULL AND g."ExpiresAtUtc" > {now})
+			ORDER BY s."Id" LIMIT {BatchSize} FOR UPDATE SKIP LOCKED
+			""").ToListAsync(ct);
+		if (sessions.Count > 0)
+		{
+			// A long rotation chain can span batches. Close the family before dropping any
+			// reuse evidence, even when the session itself survives until a later sweep.
+			await db.SyncDeviceSessions.Where(s => sessions.Contains(s.Id) && s.EndedAtUtc == null)
+				.ExecuteUpdateAsync(u => u.SetProperty(s => s.EndedAtUtc, s => s.CreatedAtUtc > now ? s.CreatedAtUtc : now)
+					.SetProperty(s => s.CurrentRefreshTokenHash, (byte[]?)null)
+					.SetProperty(s => s.RefreshTokenExpiresAtUtc, (DateTime?)null), ct);
+			await db.SyncRefreshTokenRotations.Where(r => sessions.Contains(r.SessionId))
+				.OrderBy(r => r.SessionId).ThenBy(r => r.RefreshOperationId).Take(BatchSize).ExecuteDeleteAsync(ct);
+			await db.SyncDeviceSessions.Where(s => sessions.Contains(s.Id)
+				&& !db.SyncRefreshTokenRotations.Any(r => r.SessionId == s.Id)).ExecuteDeleteAsync(ct);
+		}
+
+		long[] tasks = await db.SyncPushTasks.Where(t => t.Status == SyncPushTaskStatus.Completed)
+			.OrderBy(t => t.Id).Select(t => t.Id).Take(BatchSize).ToArrayAsync(ct);
+		if (tasks.Length > 0)
+		{
+			await db.SyncPushTaskRecipients.Where(r => tasks.Contains(r.TaskId)).ExecuteDeleteAsync(ct);
+			await db.SyncPushTasks.Where(t => tasks.Contains(t.Id)).ExecuteDeleteAsync(ct);
+		}
+		await tx.CommitAsync(ct);
 	}
+
+	private IQueryable<SyncSessionBoundaryEntity> LiveReaders(DateTime now) =>
+		db.SyncSessionBoundaries.Where(b => b.Session.EndedAtUtc == null && b.Session.ExpiresAtUtc > now
+			&& (!b.IsFrozen || (b.AcknowledgedSequence ?? b.UploadedSequence ?? 0) < b.ThroughChangeSequence));
 
 	public async Task<JournalPruneOutcome> PruneJournalsAsync(CancellationToken ct = default)
 	{
 		DateTime horizon = timeProvider.GetUtcNow().UtcDateTime - Retention;
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
+		// Exclude pinned prefixes before taking the limit. Recheck the floor under the counter lock.
+		var readers = LiveReaders(now);
 		List<string> chats = await db.SyncChatChanges.AsNoTracking()
-			.Where(c => c.OccurredAtUtc < horizon)
-			.Select(c => c.ChatId)
-			.Distinct()
+			.Where(c => c.OccurredAtUtc < horizon && !readers.Any(b => b.ChatId == c.ChatId
+				&& (b.AcknowledgedSequence ?? b.UploadedSequence ?? 0) < c.ChangeSequence))
+			.GroupBy(c => c.ChatId)
+			.OrderBy(g => g.Min(c => c.OccurredAtUtc)).ThenBy(g => g.Key)
+			.Select(g => g.Key)
 			.Take(MaxStreamsPerSweep)
 			.ToListAsync(ct);
 
 		List<string> accounts = await db.SyncCatalogEntries.AsNoTracking()
-			.Where(e => e.OccurredAtUtc < horizon)
-			.Select(e => e.AccountId)
-			.Distinct()
+			.Where(e => e.OccurredAtUtc < horizon && !db.SyncSessions.Any(s => s.AccountId == e.AccountId
+				&& s.EndedAtUtc == null && s.ExpiresAtUtc > now
+				&& (s.CatalogAcknowledgedSequence ?? s.CatalogUploadedSequence ?? 0) < e.CatalogSequence))
+			.GroupBy(e => e.AccountId)
+			.OrderBy(g => g.Min(e => e.OccurredAtUtc)).ThenBy(g => g.Key)
+			.Select(g => g.Key)
 			.Take(MaxStreamsPerSweep)
 			.ToListAsync(ct);
 
@@ -102,8 +172,8 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 		// The lowest position any LIVE session of this chat might still have to read. A session that has
 		// told the server nothing yet (no uploaded position) pins the journal at zero, i.e. nothing is
 		// pruned while it is in flight.
-		long? floor = await db.SyncSessionBoundaries.AsNoTracking()
-			.Where(b => b.ChatId == chatId && b.Session.EndedAtUtc == null && b.Session.ExpiresAtUtc > now)
+		long? floor = await LiveReaders(now)
+			.Where(b => b.ChatId == chatId)
 			.Select(b => (long?)(b.AcknowledgedSequence ?? b.UploadedSequence ?? 0))
 			.MinAsync(ct);
 
@@ -113,7 +183,7 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 			.MaxAsync(ct) ?? 0;
 
 		long through = floor is long pinned ? Math.Min(newest, pinned) : newest;
-		if (through <= counters[0].PrunedThroughChangeSequence)
+		if (through == 0)
 		{
 			await tx.RollbackAsync(ct);
 			return 0;
@@ -132,7 +202,7 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 			.ExecuteDeleteAsync(ct);
 
 		await db.SyncChatSequenceCounters
-			.Where(c => c.ChatId == chatId)
+			.Where(c => c.ChatId == chatId && c.PrunedThroughChangeSequence < through)
 			.ExecuteUpdateAsync(set => set.SetProperty(c => c.PrunedThroughChangeSequence, through), ct);
 
 		await tx.CommitAsync(ct);
@@ -164,7 +234,7 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 			.MaxAsync(ct) ?? 0;
 
 		long through = floor is long pinned ? Math.Min(newest, pinned) : newest;
-		if (through <= counters[0].PrunedThroughCatalogSequence)
+		if (through == 0)
 		{
 			await tx.RollbackAsync(ct);
 			return 0;
@@ -175,7 +245,7 @@ public sealed class SyncRetentionService(AppDbContext db, TimeProvider timeProvi
 			.ExecuteDeleteAsync(ct);
 
 		await db.SyncAccountCatalogCounters
-			.Where(c => c.AccountId == accountId)
+			.Where(c => c.AccountId == accountId && c.PrunedThroughCatalogSequence < through)
 			.ExecuteUpdateAsync(set => set.SetProperty(c => c.PrunedThroughCatalogSequence, through), ct);
 
 		await tx.CommitAsync(ct);

@@ -116,26 +116,27 @@ public sealed partial class MessageStatusService
 		}
 
 		// A member is never its own recipient, not even for history it was just given.
-		List<SyncMessageEntity> messages = await db.SyncMessages.AsNoTracking()
+		List<string> messages = await db.SyncMessages.AsNoTracking()
 			.Where(m => m.ChatId == chatId && messageIds.Contains(m.Id) && m.SenderAccountId != accountId)
 			.OrderBy(m => m.MessageSequence)
+			.Select(m => m.Id)
 			.ToListAsync(ct);
 
-		List<(SyncMessageEntity Message, SyncMessageRecipientStateEntity State)> unmarked = [];
-		foreach (SyncMessageEntity message in messages)
+		List<SyncMessageRecipientStateEntity> unmarked = [];
+		foreach (string messageId in messages)
 		{
 			SyncMessageRecipientStateEntity state = await SyncRecipientStateAsync(
-				membershipId, accountId, chatId, message.Id, ct);
+				membershipId, accountId, chatId, messageId, ct);
 			// A mark already there is a repeated share over the same period.
 			if (state.SeenAtUtc is null)
 			{
-				unmarked.Add((message, state));
+				unmarked.Add(state);
 			}
 		}
 
 		for (int i = 0; i < unmarked.Count; i++)
 		{
-			(SyncMessageEntity message, SyncMessageRecipientStateEntity state) = unmarked[i];
+			SyncMessageRecipientStateEntity state = unmarked[i];
 
 			// Allocated under the chat row this mutation already holds, so every logical writer orders
 			// against the others by commit position rather than by reported clock.
@@ -146,7 +147,7 @@ public sealed partial class MessageStatusService
 			// The row is new even when the fact it carries was copied from an older stint, so the other
 			// members' permitted status views owe one journal position for it - at the sequence allocated
 			// above, never a second one.
-			await AppendStatusChangeAsync(message, SyncChangeKind.RecipientState, accountId, atUtc, ct, sequence,
+			await AppendStatusChangeAsync(chatId, state.MessageId, SyncChangeKind.RecipientState, accountId, atUtc, ct, sequence,
 				live: LiveStatusRun.IsLive(i, unmarked.Count));
 		}
 	}

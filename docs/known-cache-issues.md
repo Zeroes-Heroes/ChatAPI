@@ -30,7 +30,8 @@ on any of its devices (MESSAGE_SYNC_ANALYSIS.md: "При поне едно он�
   one that does not finish is abandoned and no new one starts until it returns. The renewal also
   writes an entry whose connect-time write failed. The same renewal runs at once when the Redis
   connection is restored after a failure. A replica that dies stops renewing; its connections expire
-  after the TTL.
+  after the TTL. The push dispatcher rechecks online recipients until a full TTL has passed since
+  the event, so an entry left by a dead replica cannot by itself suppress the push.
 - **Disconnect:** removes only its own member and its own open-chat field; the user's other connections
   and devices stay. `OnDisconnectedAsync` unregisters the connection before removing it, and the renewal
   re-checks the registry after writing and removes any connection that left meanwhile, so a renewal

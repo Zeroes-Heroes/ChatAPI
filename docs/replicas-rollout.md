@@ -136,10 +136,10 @@ is not set.
 4. `failed` counts records the call could not open; the log names them. They stay as they are and stay in
    `remaining`. Do not remove the old secret while any of them may still be opened with it. One call stops
    after 1000 failures.
-5. Remove the old secret at least 5 minutes after the last replica switched: answers kept for a repeated
-   token refresh are protected by it that long and are not moved.
+5. Retire the old secret once all replicas have switched and no old records remain. Protected refresh
+   replies are rewrapped with their original replay deadline. Purged replies have no key to move.
 
-The call reads each of the three tables once to find and count the old records; there is no index on the
+The call reads each of the four tables once to find and count the old records; there is no index on the
 version.
 
 ## Rolling update

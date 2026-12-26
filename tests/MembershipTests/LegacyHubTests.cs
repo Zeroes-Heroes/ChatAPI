@@ -1,3 +1,5 @@
+using MessagePack;
+using Services.Hubs.Resolvers;
 using Database.Context;
 using Database.Entities;
 using Microsoft.AspNetCore.Builder;
@@ -14,6 +16,17 @@ namespace MembershipTests;
 [Collection(DatabaseCollection.Name)]
 public class LegacyHubTests(DatabaseFixture fixture)
 {
+	[Fact]
+	public void NullableDateTime_UsesTheLegacyDateStringAndPreservesNull()
+	{
+		var options = MessagePackSerializerOptions.Standard.WithResolver(CustomResolver.Instance);
+		DateTime? instant = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+		byte[] encoded = MessagePackSerializer.Serialize(instant, options);
+		Assert.Equal(MessagePackSerializer.Serialize(instant.Value, options), encoded);
+		Assert.Equal(instant, MessagePackSerializer.Deserialize<DateTime?>(encoded, options));
+		Assert.Null(MessagePackSerializer.Deserialize<DateTime?>(MessagePackSerializer.Serialize<DateTime?>(null, options), options));
+	}
+
 	[Fact]
 	public async Task SendMessage_IsRefusedWithAnError_AndStoresNoPlaintext()
 	{
