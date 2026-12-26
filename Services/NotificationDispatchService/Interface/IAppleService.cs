@@ -1,10 +1,10 @@
 using Services.NotificationDispatch.Models;
-using Services.Utilities;
+using Services.Push.Models;
 
 namespace Services.NotificationDispatch.Interface
 {
 	public interface IAppleService
 	{
-		Task SendPushNotification(string deviceToken, AppleNotificationPayload payload);
+		Task<PushSendResult> SendPushNotification(string deviceToken, AppleNotificationPayload payload, string collapseId, CancellationToken ct = default);
 	}
 }

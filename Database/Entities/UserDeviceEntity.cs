@@ -30,6 +30,8 @@ public class UserDeviceEntity
 	[Required]
 	public bool IsVerified { get; set; }
 
+	public Guid? VerificationId { get; set; }
+
 	[Required]
 	public DateTime CreatedOn { get; set; }
 

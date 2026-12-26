@@ -14,6 +14,11 @@ internal class UserDeviceConfiguration : IEntityTypeConfiguration<UserDeviceEnti
 
 		builder.HasKey(e => e.Id);
 
+		// Pre-existing duplicate devices have no verification ID and cannot authenticate.
+		builder.HasIndex(e => new { e.UserId, e.DeviceId })
+			.IsUnique()
+			.HasFilter("\"VerificationId\" IS NOT NULL");
+
 		builder.Property(e => e.DeviceId)
 			.IsRequired()
 			.HasMaxLength(100);

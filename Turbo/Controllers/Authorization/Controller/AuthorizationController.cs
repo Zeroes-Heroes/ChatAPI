@@ -15,6 +15,9 @@ public class AuthorizationController(IUserService userService) : ControllerBase
 	[HttpPost("register")]
 	public async Task<ActionResult> Register([FromBody] UserRegisterDTO payload)
 	{
+		if (!AnonymousRequestLimits.AllowSms(payload.Phone))
+			return StatusCode(StatusCodes.Status429TooManyRequests);
+
 		Result result = await userService.Register(payload);
 
 		return StatusCode(result.StatusCode, result.Error);
@@ -24,6 +27,9 @@ public class AuthorizationController(IUserService userService) : ControllerBase
 	[HttpPost("request-sms-code")]
 	public async Task<ActionResult> RequestSmsCode([FromBody] RequestSmsCodeDTO code)
 	{
+		if (!AnonymousRequestLimits.AllowSms(code.Phone))
+			return StatusCode(StatusCodes.Status429TooManyRequests);
+
 		Result result = await userService.RequestSmsCode(code);
 
 		return StatusCode(result.StatusCode, result.Error);
@@ -33,6 +39,9 @@ public class AuthorizationController(IUserService userService) : ControllerBase
 	[HttpPost("verify-sms-code")]
 	public async Task<ActionResult<SecretLoginCodeDTO>> VerifySmsCode([FromBody] VerifySmsCodeDTO code)
 	{
+		if (!AnonymousRequestLimits.AllowVerification(code.Phone))
+			return StatusCode(StatusCodes.Status429TooManyRequests);
+
 		Result<SecretLoginCodeDTO> result = await userService.VerifySmsCode(code);
 
 		if (result.IsSuccess)
@@ -51,6 +60,9 @@ public class AuthorizationController(IUserService userService) : ControllerBase
 	[HttpPost("login")]
 	public async Task<ActionResult<UserLoginResponseDTO>> Login([FromBody] UserLoginDTO payload)
 	{
+		if (!AnonymousRequestLimits.AllowVerification(payload.Phone))
+			return StatusCode(StatusCodes.Status429TooManyRequests);
+
 		Result<UserLoginResponseDTO> result = await userService.Login(payload);
 
 		if (result.IsSuccess)

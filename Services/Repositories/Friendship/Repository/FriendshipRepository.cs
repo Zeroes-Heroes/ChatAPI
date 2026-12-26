@@ -32,20 +32,10 @@ public class FriendshipRepository(AppDbContext dbContext) : IFriendshipRepositor
 					 && userIds.Contains(f.TargetUserId))
 			.FirstOrDefaultAsync();
 
-	public async Task<IEnumerable<FriendshipDTO>> GetUserFriendships(int userId, FriendshipStatus? status = null, bool? isInitiator = null)
-	{
-		IQueryable<FriendshipEntity> query = dbContext.Friendships
-			.Where(f => f.SenderUserId == userId || f.TargetUserId == userId);
-
-		if (status.HasValue)
-			query = query.Where(f => f.Status == status);
-
-		if (isInitiator.HasValue)
-			query = query.Where(f => isInitiator.Value
-							? f.SenderUserId == userId
-							: f.TargetUserId == userId);
-
-		return await query.Select(friendship => new FriendshipDTO(
+	public async Task<IReadOnlyList<FriendshipRelationRow>> GetUserRelations(int userId) =>
+		await dbContext.Friendships.AsNoTracking()
+			.Where(f => f.SenderUserId == userId || f.TargetUserId == userId)
+			.Select(friendship => new FriendshipRelationRow(
 
 				friendship.SenderUserId == userId
 					? friendship.TargetUserId
@@ -59,18 +49,25 @@ public class FriendshipRepository(AppDbContext dbContext) : IFriendshipRepositor
 					? friendship.Target!.Phone
 					: friendship.Sender!.Phone,
 
-				(int)friendship.Status,
+				friendship.Status,
 
 				friendship.SenderUserId == userId))
 			.ToArrayAsync();
-	}
 
 	public Task SaveChangesAsync() =>
 		dbContext.SaveChangesAsync();
 
-	public async Task<bool> AreUsersFriends(int[] userIds) =>
-	(await dbContext.Friendships
-			.Where(f => userIds.Contains(f.SenderUserId)
-					 && userIds.Contains(f.TargetUserId))
-			.FirstOrDefaultAsync())?.Status == FriendshipStatus.Accepted;
+	public async Task<bool> AreAllFriendsOf(int userId, IReadOnlyCollection<int> otherUserIds)
+	{
+		int[] others = [.. otherUserIds.Distinct()];
+		int friends = await dbContext.Friendships.AsNoTracking()
+			.Where(f => f.Status == FriendshipStatus.Accepted
+				&& ((f.SenderUserId == userId && others.Contains(f.TargetUserId))
+					|| (f.TargetUserId == userId && others.Contains(f.SenderUserId))))
+			.Select(f => f.SenderUserId == userId ? f.TargetUserId : f.SenderUserId)
+			.Distinct()
+			.CountAsync();
+
+		return friends == others.Length;
+	}
 }
