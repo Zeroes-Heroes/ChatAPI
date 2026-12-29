@@ -28,6 +28,16 @@ public class LegacyHubTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public void NullableDateTime_ReadsLegacyGmtStringAsUtc()
+	{
+		var options = MessagePackSerializerOptions.Standard.WithResolver(CustomResolver.Instance);
+		byte[] encoded = MessagePackSerializer.Serialize("Thu, 01 Jan 2026 12:00:00 GMT");
+		DateTime? instant = MessagePackSerializer.Deserialize<DateTime?>(encoded, options);
+		Assert.Equal(DateTimeKind.Utc, instant?.Kind);
+		Assert.Equal(new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), instant);
+	}
+
+	[Fact]
 	public async Task SendMessage_IsRefusedWithAnError_AndStoresNoPlaintext()
 	{
 		MembershipTestContext context = new(fixture);
