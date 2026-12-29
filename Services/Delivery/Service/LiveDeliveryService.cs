@@ -17,6 +17,7 @@ using Services.Keys.Models;
 using Services.Membership.Interface;
 using Services.Membership.Models;
 using Services.Sessions;
+using Services.Sessions.Service;
 using Services.Sync.Contracts;
 using Services.Sync.Models;
 using Services.Sync.Service;
@@ -34,6 +35,7 @@ public sealed class LiveDeliveryService(
 	SyncProjection projection,
 	IMessageAuthorshipAuthority authorship,
 	IHubContext<BaseHub> hub,
+	TimeProvider timeProvider,
 	ILogger<LiveDeliveryService> logger) : ILiveDeliveryService
 {
 	/// <summary>The v1 encoding, built once - the same JSON the hub's own v1 methods speak, never the legacy MessagePack resolver.</summary>
@@ -126,7 +128,7 @@ public sealed class LiveDeliveryService(
 			return DeliveryOutcome.Delivered(0);
 		}
 
-		ILookup<string, string> devicesOf = await TrustedDevicesAsync([.. audience.Select(a => a.AccountContextId)], ct);
+		ILookup<string, string> sessionsOf = await LiveSessionsAsync([.. audience.Select(a => a.AccountContextId)], ct);
 		IReadOnlyDictionary<string, long> unreadBehind = await UnreadBehindAsync(message.ChatId, message.ChangeSequence, ct);
 
 		// "Live delivery materializes keys only after final recipient authorization" - the key is unwrapped
@@ -185,8 +187,8 @@ public sealed class LiveDeliveryService(
 					payload = Payload(null, true);
 				}
 
-				sends += await SendToDevicesAsync(devicesOf[recipient.AccountContextId], payload, ct);
-				await SendUnreadBehindAsync(recipient, unreadBehind, devicesOf[recipient.AccountContextId], ct);
+				sends += await SendToSessionsAsync(sessionsOf[recipient.AccountContextId], payload, ct);
+				await SendUnreadBehindAsync(recipient, unreadBehind, sessionsOf[recipient.AccountContextId], ct);
 			}
 
 			return DeliveryOutcome.Delivered(sends);
@@ -221,7 +223,7 @@ public sealed class LiveDeliveryService(
 			return DeliveryOutcome.Delivered(0);
 		}
 
-		ILookup<string, string> devicesOf = await TrustedDevicesAsync([.. audience.Select(a => a.AccountContextId)], ct);
+		ILookup<string, string> sessionsOf = await LiveSessionsAsync([.. audience.Select(a => a.AccountContextId)], ct);
 		IReadOnlyDictionary<string, long> unreadBehind = await UnreadBehindAsync(message.ChatId, row.ChangeSequence, ct);
 
 		int sends = 0;
@@ -242,8 +244,8 @@ public sealed class LiveDeliveryService(
 				await ContinuesFromAsync(recipient.Scope, row.ChangeSequence, ct),
 				SyncChangeFactory.RecipientState(recipient.Scope, state, row.ChangeSequence));
 
-			sends += await SendToDevicesAsync(devicesOf[recipient.AccountContextId], payload, ct);
-			await SendUnreadBehindAsync(recipient, unreadBehind, devicesOf[recipient.AccountContextId], ct);
+			sends += await SendToSessionsAsync(sessionsOf[recipient.AccountContextId], payload, ct);
+			await SendUnreadBehindAsync(recipient, unreadBehind, sessionsOf[recipient.AccountContextId], ct);
 		}
 
 		return DeliveryOutcome.Delivered(sends);
@@ -365,7 +367,7 @@ public sealed class LiveDeliveryService(
 
 	/// <summary>The recipient's own counter, to the recipient's own devices only. An archive's counter does not move.</summary>
 	private async Task SendUnreadBehindAsync(
-		Audience recipient, IReadOnlyDictionary<string, long> unreadBehind, IEnumerable<string> deviceRegistrationIds, CancellationToken ct)
+		Audience recipient, IReadOnlyDictionary<string, long> unreadBehind, IEnumerable<string> sessionIds, CancellationToken ct)
 	{
 		if (recipient.Scope.IsFrozen || !unreadBehind.TryGetValue(recipient.Scope.MembershipId, out long position))
 		{
@@ -377,7 +379,7 @@ public sealed class LiveDeliveryService(
 			recipient,
 			await ContinuesFromAsync(scope, position, ct),
 			SyncChangeFactory.Unread(scope, await projection.UnreadAsync(scope, ct), position));
-		await SendToDevicesAsync(deviceRegistrationIds, payload, ct);
+		await SendToSessionsAsync(sessionIds, payload, ct);
 	}
 
 	// ---------------------------------------------------------------- shared addressing
@@ -448,34 +450,29 @@ public sealed class LiveDeliveryService(
 	}
 
 	/// <summary>
-	/// The trusted registrations of each of these accounts, re-read now: a device revoked while the task
-	/// sat in the queue is never addressed, and a superseded account context has no devices here at all.
+	/// The live sessions on trusted devices. A device can still hold a connection of an ended session on another replica.
 	/// </summary>
-	private async Task<ILookup<string, string>> TrustedDevicesAsync(string[] accountIds, CancellationToken ct)
+	private async Task<ILookup<string, string>> LiveSessionsAsync(string[] accountIds, CancellationToken ct)
 	{
-		var devices = await db.SyncDeviceRegistrations.AsNoTracking()
-			.Where(d => accountIds.Contains(d.AccountId)
-				&& d.TrustState == DeviceTrustState.Trusted
-				&& d.Account.EndedAtUtc == null)
-			.Select(d => new { d.AccountId, DeviceRegistrationId = d.Id })
+		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+		var sessions = await db.SyncDeviceSessions.AsNoTracking()
+			.Where(s => accountIds.Contains(s.AccountId)
+				&& s.DeviceRegistration.TrustState == DeviceTrustState.Trusted
+				&& s.Account.EndedAtUtc == null
+				&& s.EndedAtUtc == null && s.RefreshTokenExpiresAtUtc > now)
+			.Select(s => new { s.AccountId, s.Id })
 			.ToListAsync(ct);
 
-		return devices.ToLookup(d => d.AccountId, d => d.DeviceRegistrationId, StringComparer.Ordinal);
+		return sessions.ToLookup(s => s.AccountId, s => s.Id, StringComparer.Ordinal);
 	}
 
-	/// <summary>
-	/// Addressed per device registration, not per legacy user id: a registration belongs to exactly one
-	/// account context, so this group is fresh-start isolated by construction and a phone's superseded
-	/// context can never be reached through its new one. The Redis backplane is what makes the group reach
-	/// connections parked on another replica.
-	/// </summary>
-	private async Task<int> SendToDevicesAsync(IEnumerable<string> deviceRegistrationIds, string payload, CancellationToken ct)
+	private async Task<int> SendToSessionsAsync(IEnumerable<string> sessionIds, string payload, CancellationToken ct)
 	{
 		int sends = 0;
-		foreach (string deviceRegistrationId in deviceRegistrationIds)
+		foreach (string sessionId in sessionIds)
 		{
 			await hub.Clients
-				.Group(DeliveryGroups.ForDevice(deviceRegistrationId))
+				.Group(SessionRevocationNotifier.GroupName(sessionId))
 				.SendAsync(LiveEvents.SyncChange, payload, ct);
 			sends++;
 		}

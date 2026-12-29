@@ -93,11 +93,8 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			string? accountId = user.FindFirstValue(SessionClaimTypes.AccountContextId);
 			string? deviceRegistrationId = user.FindFirstValue(SessionClaimTypes.DeviceRegistrationId);
 
-			// Stage 12: the address v1 live delivery uses. Joined here, from the session's OWN claims, so a
-			// connection can only ever subscribe to its own device registration - and, because a registration
-			// belongs to exactly one account context, a phone that started over cannot receive the superseded
-			// context's messages over its new connection. Left automatically when the connection ends; the
-			// Redis backplane is what makes the group reachable from the replica that consumed the task.
+			// Joined from the session's own claims. This version sends to the session group above; a replica of
+			// the previous version still sends messages here during a rolling update.
 			if (deviceRegistrationId is not null)
 			{
 				await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryGroups.ForDevice(deviceRegistrationId));
@@ -655,10 +652,8 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	/// string encoding as the stage-11 methods above.
 	///
 	/// "Handshake authenticates SessionContext and installs connection addressing before fixing
-	/// boundaries": the device's live address (<see cref="DeliveryGroups.ForDevice"/>) is joined in
-	/// <see cref="OnConnectedAsync"/> from this connection's OWN claims and re-asserted here - the join
-	/// is idempotent - BEFORE the service fixes anything, so a boundary set can never be fixed for a
-	/// connection that live delivery could not reach.
+	/// boundaries": <see cref="OnConnectedAsync"/> joins the session group for live messages and
+	/// public statuses before the handshake fixes the boundaries.
 	/// </summary>
 	[HubMethodName("sync-handshake")]
 	public async Task<string?> SyncHandshake(string requestJson)
@@ -682,9 +677,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 		await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryGroups.ForDevice(deviceRegistrationId));
 
-		// Both v1 addresses are re-asserted here (the joins are idempotent): a boundary set must never be
-		// fixed for a connection that live delivery could not reach, and private device progress travels
-		// to the instance group alone.
+		// Private device progress travels to the instance group alone.
 		if (user.FindFirstValue(SessionClaimTypes.LocalInstanceId) is string handshakeInstanceId)
 		{
 			await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryGroups.ForInstance(handshakeInstanceId));

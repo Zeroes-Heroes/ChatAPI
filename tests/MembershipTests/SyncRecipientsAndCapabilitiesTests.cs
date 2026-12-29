@@ -357,7 +357,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			DeliveryEventId.ForChatChange(sent.Message.ChatId, long.Parse(sent.Message.ChangeSequence))));
 		Assert.False(outcome.IsUnprocessable);
 
-		SentEvent toAuthor = Assert.Single(context.Hub.Sent, s => s.Audience.Single() == $"sync-device:{author.Device.Id}");
+		SentEvent toAuthor = Assert.Single(context.Hub.Sent, s => s.Audience.Single() == $"session:{author.Session.Id}");
 		Assert.True(System.Text.Encoding.UTF8.GetByteCount(Assert.IsType<string>(toAuthor.Payload)) < SyncProtocol.MaxHubMessageBytes);
 		LiveEvent live = LiveTo(context, author);
 		Assert.Equal(sent.Message.MessageId, live.Change.Message!.Message.MessageId);
@@ -683,7 +683,7 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 	private static LiveEvent LiveTo(MembershipTestContext context, TestMember member) =>
 		Assert.Single(
 			context.Hub.Sent
-				.Where(s => s.Audience.Single() == $"sync-device:{member.Device.Id}")
+				.Where(s => s.Audience.Single() == $"session:{member.Session.Id}")
 				.Select(s => JsonSerializer.Deserialize<LiveEvent>(Assert.IsType<string>(s.Payload), SyncJson)!),
 			e => e.Change.Kind == ChangeKind.Message);
 

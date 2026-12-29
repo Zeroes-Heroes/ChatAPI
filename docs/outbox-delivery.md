@@ -13,7 +13,7 @@ verification key to every device that may have it.
 | `Services/Membership` | who may receive it (`DescribeParticipantsAsync` + `ChatAccess.RangeAt`) |
 | `Services/Keys` | unwrapping the protected content key for one authorized delivery (first production caller of `UnwrapForAuthorizedDelivery`) |
 | `Services/Authorship` | the `AuthorVerificationKey` that travels with every delivery |
-| `BaseHub` | the addressing seam only: a connection joins its own device group on connect |
+| `BaseHub` | a connection joins its own session group on connect |
 
 ## The path
 
@@ -23,8 +23,8 @@ acceptance commit (stage 11)  ->  SyncOutbox row (Pending)
   -> OutboxPublisherHostedService          claim under lease -> IDeliveryBroker.PublishAsync
   -> RabbitMQ  chat.delivery (direct, durable) -> chat.delivery.live (durable, persistent messages)
   -> DeliveryConsumerHostedService (any replica) -> ILiveDeliveryService.DeliverAsync
-  -> IHubContext<BaseHub>.Clients.Group("sync-device:{registration}")  -> SignalR Redis backplane
-  -> every currently trusted device of every account whose rights permit the message
+  -> IHubContext<BaseHub>.Clients.Group("session:{sessionId}")  -> SignalR Redis backplane
+  -> every live session on a trusted device of an account whose rights permit the message
 ```
 
 The broker payload is identifiers only - `outboxId`, `chatId`, `messageId`, `changeSequence`,
@@ -78,17 +78,17 @@ Before any key material is materialized, for every participant account of the ch
    own range and a removed member keeps exactly its archive;
 3. the stint whose range covers the message (`RangeAt`) supplies the delivered `MembershipScope`
    (`membershipId` + `rightsVersion`);
-4. only device registrations whose trust is `Trusted` **right now** are addressed.
+4. the device registration is `Trusted`, the session has no end time and its refresh token has not expired.
 
 Only then is the content key unwrapped - once per task - and zeroed in a `finally`.
 
 ## Addressing
 
-`sync-device:{deviceRegistrationId}`, joined in `BaseHub.OnConnectedAsync` from the session's own
-claims. A registration belongs to exactly one account context, so the group is per device AND
-fresh-start isolated by construction - unlike the legacy user-id fan-out, which cannot tell a phone's
-superseded context from its current one. The SignalR Redis backplane makes the group reachable from
-whichever replica consumed the task.
+`BaseHub.OnConnectedAsync` joins `session:{sessionId}` using the connection's own claims. Messages,
+key grants and public statuses go to live session groups through the SignalR Redis backplane. A session
+that has ended when the consumer checks the audience is excluded even if its connection is still open
+on another replica. A connection also joins `sync-device:{deviceRegistrationId}`, because a replica of the
+previous version still sends there during a rolling update.
 
 The event name is `sync-change`, and its payload is one `LiveEvent` as a JSON string encoded with
 `SyncProtocol.CreateJsonOptions()` - the same v1 encoding the hub's own v1 methods use.
@@ -108,7 +108,7 @@ push. A row whose record can never be delivered fails again.
 
 An `Unread` change has no task of its own. The transaction that writes a message or a Seen journals the
 unread changes it caused directly behind that change, so the task that delivers the change sends each
-recipient's own counter right after it, to that person's trusted devices only (`SendUnreadBehindAsync`).
+recipient's own counter right after it, to the same live sessions of that recipient (`SendUnreadBehindAsync`).
 
 Every live event states `ContinuesFromSequence`: the last earlier position of the chat stream that carries
 something for the recipient's stint (`SyncStreamContinuity`). Other people's `Unread` and `Membership`

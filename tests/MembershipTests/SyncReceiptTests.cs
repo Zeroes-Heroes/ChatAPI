@@ -571,9 +571,9 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 
 		Assert.False(outcome.IsUnprocessable);
 		Assert.Equal(2, outcome.DeviceSends);
-		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"sync-device:{group.Third.Device.Id}"));
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Third.Session.Id}"));
 
-		SentEvent toAuthor = Assert.Single(context.Hub.Sent, s => s.Audience.Single() == $"sync-device:{group.Founder.Device.Id}");
+		SentEvent toAuthor = Assert.Single(context.Hub.Sent, s => s.Audience.Single() == $"session:{group.Founder.Session.Id}");
 		LiveEvent live = EventOf(toAuthor);
 
 		Assert.Equal(ChangeKind.RecipientState, live.Change.Kind);

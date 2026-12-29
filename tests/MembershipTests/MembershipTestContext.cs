@@ -217,6 +217,7 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			Projection(db),
 			new MessageAuthorshipAuthority(),
 			Hub,
+			Clock,
 			NullLogger<LiveDeliveryService>.Instance);
 
 	/// <summary>

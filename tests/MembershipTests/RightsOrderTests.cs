@@ -57,7 +57,7 @@ public class RightsOrderTests(DatabaseFixture fixture)
 			.ToDictionary(s => s.Device, s => s.Event);
 	}
 
-	private static string DeviceOf(TestMember member) => $"sync-device:{member.Device.Id}";
+	private static string DeviceOf(TestMember member) => $"session:{member.Session.Id}";
 
 	private static async Task<IReadOnlyList<string>> RecipientSetAsync(
 		MembershipTestContext context, AppDbContext db, TestMember author, Accepted sent)

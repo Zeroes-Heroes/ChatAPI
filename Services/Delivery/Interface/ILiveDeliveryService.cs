@@ -18,7 +18,7 @@ namespace Services.Delivery.Interface;
 /// may already have pruned:
 /// <list type="bullet">
 /// <item><c>Message</c> - the whole encrypted message with its key grant, to every reauthorized
-/// account's trusted registrations (including a frozen archive, which is entitled to the message).</item>
+/// account's live sessions on trusted devices (including a frozen archive, which is entitled to the message).</item>
 /// <item><c>RecipientState</c> - the person's public mark, to the same audience minus every frozen
 /// stint, which must not receive anything produced after it was frozen. No key is materialized.</item>
 /// <item><c>DeviceState</c> - private progress, to the ONE local instance that reported it, and only

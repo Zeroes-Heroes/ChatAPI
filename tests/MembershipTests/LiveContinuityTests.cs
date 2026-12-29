@@ -66,7 +66,7 @@ public class LiveContinuityTests(DatabaseFixture fixture)
 	/// <summary>Everything sent to this one copy, in order.</summary>
 	private static LiveEvent[] EventsTo(MembershipTestContext context, TestMember member) =>
 		[.. context.Hub.Sent
-			.Where(s => s.Audience.Single() == $"sync-device:{member.Device.Id}" || s.Audience.Single() == $"sync-instance:{member.Instance.Id}")
+			.Where(s => s.Audience.Single() == $"session:{member.Session.Id}" || s.Audience.Single() == $"sync-instance:{member.Instance.Id}")
 			.Select(EventOf)];
 
 	private static long PositionOf(LiveEvent live) => long.Parse(live.Change.Position.Sequence);
@@ -144,7 +144,7 @@ public class LiveContinuityTests(DatabaseFixture fixture)
 
 		SentEvent[] counters = [.. context.Hub.Sent.Where(s => EventOf(s).Change.Kind == ChangeKind.Unread)];
 		Assert.Equal(
-			new[] { $"sync-device:{group.Second.Device.Id}", $"sync-device:{tablet.Device.Id}" }.Order(StringComparer.Ordinal),
+			new[] { $"session:{group.Second.Session.Id}", $"session:{tablet.Session.Id}" }.Order(StringComparer.Ordinal),
 			counters.Select(s => s.Audience.Single()).Order(StringComparer.Ordinal));
 		Assert.All(counters, s =>
 		{

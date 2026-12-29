@@ -5,16 +5,9 @@ model; stage 11 started committing `SyncMessages`; stage 12 delivered them. This
 device uses to say what it actually holds of a v1 message, and the delivery of the status changes that
 produces.
 
-Part 2 accepted `CiphertextStored` and `Received` and **refused `Seen`**, because fixing a logical Seen
-time, its reason and an unread decrement needs clock rules and a column for the client's original
-observation instant that did not exist yet. Part 3 (`docs/sync-clock.md`) built the clock half. **Part 4a
-— this document's `## Seen` section — accepts `Seen`**: the selector is wired to the one call site that
-may open that one-way door, and the columns that keep the original client instant are added by
-`20261130120000_AddObservedSeen`.
-
-Part 4a is the SERVER half only. Real per-message visibility (50 % for 500 ms, invisible mode, the
-covering-screen rule) is still stage 17's client work and depends on local decrypted history, which does
-not exist yet; nothing here claims it.
+The server accepts `CiphertextStored`, `Received` and `Seen`. Only `Seen` requires an observation.
+The server selects its timestamp using the evidence described in `docs/sync-clock.md` and preserves
+the client's original instant. See [Seen](#seen) for the effect on public status and unread counts.
 
 ## The wire is singular
 
@@ -198,7 +191,7 @@ the task's chat/message/change-sequence match it, and then switches on the persi
 
 | Kind | `SecondaryId` | Audience |
 | --- | --- | --- |
-| `Message` | null | unchanged: every reauthorized account's trusted registrations, with the key grant |
+| `Message` | null | unchanged: every reauthorized account's live sessions on trusted devices, with the key grant |
 | `RecipientState` | the subject account context | every account whose rights to **this message** are current right now, **excluding frozen stints** |
 | `DeviceState` | the reporting **local instance** | that one SQLite copy, via `sync-instance:{localInstanceId}` — **nothing at all** when the reporting stint is frozen |
 

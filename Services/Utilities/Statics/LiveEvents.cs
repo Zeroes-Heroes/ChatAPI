@@ -23,13 +23,14 @@ public static class LiveEvents
 	/// <summary>
 	/// Stage 12 (plan/12-outbox-delivery.md): one v1 <c>LiveEvent</c>, carried as a JSON string encoded with
 	/// SyncProtocol.CreateJsonOptions() exactly like the hub's own v1 methods. Published by
-	/// Services/Delivery/Service/LiveDeliveryService.cs to <see cref="SyncDeviceGroupFormat"/>'s group.
+	/// Services/Delivery/Service/LiveDeliveryService.cs to live session groups or, for private device
+	/// progress, the reporting instance's group.
 	/// </summary>
 	public static readonly string SyncChange = "sync-change";
 
 	/// <summary>
 	/// Stage 12: SignalR group name format every connection joins for its OWN device registration in
-	/// BaseHub.OnConnectedAsync, and the only scope v1 live delivery addresses. A registration belongs to
+	/// BaseHub.OnConnectedAsync, addressed only by replicas of the previous version. A registration belongs to
 	/// exactly one account context (Services/Sessions/Service/DeviceChallengeService.cs refuses a foreign
 	/// one), so this is per-device AND fresh-start isolated - unlike the legacy user-id fan-out, which
 	/// cannot tell a phone's superseded context from its current one.

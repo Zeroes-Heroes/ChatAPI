@@ -331,7 +331,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Assert.Equal(3, MessageEvents(context).Length);
 
 		SentEvent toSecond = Assert.Single(MessageEvents(context),
-			s => s.Audience.Single() == $"sync-device:{group.Second.Device.Id}");
+			s => s.Audience.Single() == $"session:{group.Second.Session.Id}");
 		LiveEvent live = EventOf(toSecond);
 
 		Assert.Equal(SyncProtocol.Version, live.ProtocolVersion);
@@ -408,7 +408,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
 
 		LiveEvent toRecipient = EventOf(Assert.Single(MessageEvents(context),
-			s => s.Audience.Single() == $"sync-device:{group.Second.Device.Id}"));
+			s => s.Audience.Single() == $"session:{group.Second.Session.Id}"));
 		ScopeSeenProvenance proof = Assert.IsType<ScopeSeenProvenance>(toRecipient.Change.Message!.ScopeSeen);
 
 		// The RECIPIENT's own live stint, stating a row that does not exist yet: "no mark of mine", at
@@ -423,12 +423,12 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		// The author's own copy carries none: there is no recipient row of theirs to speak about, and
 		// synthesizing one would describe the sender as its own recipient.
 		LiveEvent toAuthor = EventOf(Assert.Single(MessageEvents(context),
-			s => s.Audience.Single() == $"sync-device:{group.Founder.Device.Id}"));
+			s => s.Audience.Single() == $"session:{group.Founder.Session.Id}"));
 		Assert.Null(toAuthor.Change.Message!.ScopeSeen);
 
 		// Each recipient is told about THEIR OWN stint, never about somebody else's.
 		LiveEvent toThird = EventOf(Assert.Single(MessageEvents(context),
-			s => s.Audience.Single() == $"sync-device:{group.Third.Device.Id}"));
+			s => s.Audience.Single() == $"session:{group.Third.Session.Id}"));
 		Assert.Equal(toThird.Change.Position.MembershipId, toThird.Change.Message!.ScopeSeen!.MembershipId);
 		Assert.NotEqual(proof.MembershipId, toThird.Change.Message!.ScopeSeen!.MembershipId);
 	}
@@ -447,7 +447,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
 
 		SentEvent toOtherDevice = Assert.Single(context.Hub.Sent,
-			s => s.Audience.Single() == $"sync-device:{authorsSecondDevice.Device.Id}");
+			s => s.Audience.Single() == $"session:{authorsSecondDevice.Session.Id}");
 		LiveEvent live = EventOf(toOtherDevice);
 
 		// "Всички устройства на акаунта получават собствените съобщения с пълно съдържание" - including
@@ -475,8 +475,8 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		// The archive is read-only and ends at the removal: a message created afterwards is not part of it.
 		Assert.Equal(2, outcome.DeviceSends);
-		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"sync-device:{group.Third.Device.Id}"));
-		Assert.Contains(context.Hub.Sent, s => s.Audience.Contains($"sync-device:{group.Second.Device.Id}"));
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Third.Session.Id}"));
+		Assert.Contains(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Second.Session.Id}"));
 	}
 
 	[Fact]
@@ -501,8 +501,36 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 
 		// Current trust is re-read at delivery time, so a device revoked while the task waited is never
 		// handed a key grant - while the same person's trusted device still receives the message.
-		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"sync-device:{group.Second.Device.Id}"));
-		Assert.Contains(context.Hub.Sent, s => s.Audience.Contains($"sync-device:{secondDeviceOfSecond.Device.Id}"));
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Second.Session.Id}"));
+		Assert.Contains(context.Hub.Sent, s => s.Audience.Contains($"session:{secondDeviceOfSecond.Session.Id}"));
+	}
+
+	[Fact]
+	public async Task Delivery_SkipsEndedAndExpiredSessions_ButStillReachesThePersonsLiveSession()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember otherDevice = await context.AddDeviceAsync(db, group.Second);
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+
+		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+		await db.SyncDeviceSessions.Where(s => s.Id == group.Second.Session.Id)
+			.ExecuteUpdateAsync(u => u.SetProperty(s => s.EndedAtUtc, now));
+		await db.SyncDeviceSessions.Where(s => s.Id == group.Third.Session.Id)
+			.ExecuteUpdateAsync(u => u.SetProperty(s => s.RefreshTokenExpiresAtUtc, now));
+
+		context.Hub.Sent.Clear();
+		await using AppDbContext consumer = context.CreateContext();
+		DeliveryOutcome outcome = await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
+
+		Assert.Equal(2, outcome.DeviceSends);
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Any(a => a.StartsWith("sync-device:", StringComparison.Ordinal)));
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Second.Session.Id}"));
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Third.Session.Id}"));
+		SentEvent message = Assert.Single(MessageEvents(context),
+			s => s.Audience.Single() == $"session:{otherDevice.Session.Id}");
+		Assert.Equal(accepted.Message.MessageId, EventOf(message).Change.Message!.Key.MessageId);
 	}
 
 	[Fact]
@@ -524,7 +552,7 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		DeliveryOutcome outcome = await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
 
 		Assert.Equal(2, outcome.DeviceSends);
-		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"sync-device:{group.Third.Device.Id}"));
+		Assert.DoesNotContain(context.Hub.Sent, s => s.Audience.Contains($"session:{group.Third.Session.Id}"));
 	}
 
 	[Fact]
