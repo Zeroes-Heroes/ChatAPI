@@ -8,12 +8,10 @@ archive having been downloaded.
 ## Choosing and resolving a shared period
 
 `POST /chat/add-members` now carries `sharedHistory` (`None` | `Last24Hours` | `LastTenDays` |
-`CurrentCalendarDay`) and `timeZoneOffsetMinutes`. Only the **choice** travels: the boundary is resolved
-on the server, from the server clock, by `Services/Membership/Models/SharedHistorySelection.cs`, so a
-client cannot name a start of its own. `CurrentCalendarDay` shifts into the adder's local time, drops the
-time of day and shifts back, then clamps the result into `(now - 24h, now]` - a DST transition earlier
-the same local day, or an implausible device offset, can therefore never reach further back than the
-24-hour option nor into the future.
+`CurrentCalendarDay`) and `timeZoneOffsetMinutes`. The server resolves the selected period at the time
+of the add in `Services/Membership/Models/SharedHistorySelection.cs`. For `CurrentCalendarDay` it
+uses the supplied UTC offset, clamped to ±14 hours, to find midnight at that fixed offset. The
+window ends at the add and spans at most 24 hours. No time-zone or daylight-saving rules apply.
 
 What is actually granted is the **intersection** of that period with the windows
 `IChatAccessAuthority` reports for the adder itself:
@@ -23,9 +21,9 @@ What is actually granted is the **intersection** of that period with the windows
   inaccessible for the added member too;
 - overlapping source windows are merged, so a stint's stored windows are disjoint.
 
-The windows select legacy messages. v1 messages are shared as sequence grants: each of the adder's own
-`ChatAccess.Ranges`, cut to the messages of the chosen period, so the adder's gap stays outside whatever
-time a message in it carries.
+The windows select legacy messages. Within the adder's permitted sequence ranges, each run of v1
+messages in the chosen period gets its own grant. A message dated before the period splits the run.
+An unused sequence number does not.
 
 Each resulting window is stored on `SyncMembershipSharedHistoryWindows` with the option that produced
 it and the change sequence of the `Added` event - "Изчислената граница се запазва за всички устройства."
@@ -93,24 +91,12 @@ fail on the primary key. The rows are inserted in ascending message id so two su
 wait on each other. `Recorded` is what this call actually inserted; the rest were already recorded. The
 id list is bounded by the same `MaxPageSize` as the read.
 
-The surface is deliberately legacy-shaped (legacy ids, plaintext legacy content). It exists because
-messages reach a device only over the live socket today, so without it neither a newly shared period nor
-an archive on a new device could ever be delivered. The stage-13 sync protocol replaces it.
+This surface serves legacy messages. The sync history API serves v1 messages.
 
-## The reconnect sweep no longer touches an archive
+## Reconnection and receipts
 
-`BaseHub.OnConnectedAsync` used to mark every permitted undelivered message `Received`. For a chat the
-caller only holds frozen that is a **public** mark on an archive that must stay as it was at the removal,
-so the sweep now requires `ChatAccessState.Active`. Archives are restored through `IChatHistoryService`
-instead.
-
-The sweep also treats `Seen` as received. The legacy status table is a log with one row per reached
-status, and a recipient can reach `Seen` with no `Received` row at all - this stage marks newly shared older history
-`Seen` at the add. Selecting
-candidates by "no `Received` row" alone therefore wrote a `Received` row for messages that were already
-`Seen` and published `MessageStatusUpdate(Received)` to their authors, whose view regressed
-Seen -> Delivered and never recovered - the opposite of docs/sync-contract-v1.md's "Later device
-observations never replace it".
+`BaseHub.OnConnectedAsync` does not mark messages received. A device confirms archived downloads
+privately through `IChatHistoryService`. Reconnecting never changes frozen public statuses.
 
 ## Migration `20261114120000_AddSharedHistoryAndArchives`
 
@@ -143,15 +129,12 @@ distinct (verified in SQL).
 - A crash between commit and broadcast loses only live events: `GET /chat/get-chats` plus
   `GET /chat/history` re-derive everything from committed rows.
 
-## Later-stage obligations
+## Related services
 
-1. **Server unread and sync priority (stages 10/13/15)** — the unread half is **done** in stage 10:
-   `SyncUnreadStates` (plus its legacy message pointers) is now written and read per membership stint,
-   so a rejoin answers its new stint's counter and never the frozen archive's. The sync priority set
-   remains stages 13/15. The Seen marking this stage performs at an add now goes through
-   `Services/Statuses` with reason `HistoryShared` - see `docs/recipient-status.md`.
-2. **Key grants (stages 11-13).** `IChatHistoryService` is the gate a message-key grant must pass; the
-   legacy history it serves today is plaintext legacy content, not key-protected packages.
+1. **Unread counts.** `SyncUnreadStates` stores counts per membership stint. A rejoin uses the new
+   stint's counter. Shared history is marked Seen with reason `HistoryShared` (see `docs/recipient-status.md`).
+2. **Key grants.** Legacy history is plaintext. For v1 messages, live delivery and sync pages use
+   the permitted sequence ranges described in `docs/membership-module.md`.
 3. **`SyncMembershipMessageStatusSnapshots`** captures sequence-space statuses alongside the legacy
    snapshot. Both passes read up to 100 message headers at a time, flush the corresponding snapshots
    and detach those rows inside the same membership transaction.

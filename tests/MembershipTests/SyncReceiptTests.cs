@@ -74,13 +74,13 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		return new Accepted(accepted.Result, result.Data.OutboxId!.Value);
 	}
 
-	private static Task<SyncMembershipEntity> StintAsync(
+	internal static Task<SyncMembershipEntity> StintAsync(
 		AppDbContext db, string chatId, string accountId, SyncMembershipState state) =>
 		db.SyncMemberships.AsNoTracking()
 			.SingleAsync(m => m.ChatId == chatId && m.AccountId == accountId && m.State == state);
 
 	/// <summary>A receipt exactly as the device builds it: its own identity, the stint it is reporting under.</summary>
-	private static ReceiptRequest Receipt(
+	internal static ReceiptRequest Receipt(
 		TestMember device, SyncMembershipEntity stint, string messageId, ReceiptKind kind,
 		string clientOperationId = "rcpt-1", long? rightsVersion = null, SeenObservation? observation = null) =>
 		new(SyncProtocol.Version,

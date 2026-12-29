@@ -437,6 +437,8 @@ public sealed class ChatMembershipService(
 	/// <summary>One disjoint window of older history this add shares, already clipped to what the adder may read.</summary>
 	private sealed record SharedWindow(DateTime FromUtc, DateTime ThroughUtc);
 
+	private sealed record SharedRun(long From, long Through);
+
 	/// <summary>
 	/// The chosen period intersected with the adder's own permitted history
 	/// (MESSAGE_SYNC_ANALYSIS.md: "Споделя се пресечната част на избрания период и историята, разрешена
@@ -518,18 +520,21 @@ public sealed class ChatMembershipService(
 		List<MessageSequenceRange> shared = [];
 		foreach (MessageSequenceRange range in own)
 		{
-			var bounds = await db.SyncMessages.AsNoTracking()
-				.Where(m => m.ChatId == chatId
-					&& m.CreatedAtUtc >= fromUtc
-					&& m.MessageSequence >= range.From
-					&& (range.Through == null || m.MessageSequence <= range.Through))
-				.GroupBy(m => 1)
-				.Select(g => new { From = g.Min(m => m.MessageSequence), Through = g.Max(m => m.MessageSequence) })
-				.FirstOrDefaultAsync(ct);
-			if (bounds is not null)
-			{
-				shared.Add(new MessageSequenceRange(bounds.From, bounds.Through));
-			}
+			// Count older messages before filtering them out, so an unused sequence never splits a run.
+			List<SharedRun> runs = await db.Database.SqlQuery<SharedRun>($"""
+				SELECT MIN("MessageSequence") AS "From", MAX("MessageSequence") AS "Through"
+				FROM (
+					SELECT "MessageSequence", "CreatedAtUtc",
+						COUNT(*) FILTER (WHERE "CreatedAtUtc" < {fromUtc}) OVER (ORDER BY "MessageSequence") AS run
+					FROM "SyncMessages"
+					WHERE "ChatId" = {chatId}
+						AND "MessageSequence" BETWEEN {range.From} AND {range.Through ?? long.MaxValue}
+				) AS messages
+				WHERE "CreatedAtUtc" >= {fromUtc}
+				GROUP BY run
+				ORDER BY "From"
+				""").ToListAsync(ct);
+			shared.AddRange(runs.Select(r => new MessageSequenceRange(r.From, r.Through)));
 		}
 
 		return shared;

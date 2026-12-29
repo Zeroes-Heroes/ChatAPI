@@ -4,6 +4,7 @@ using Database.Entities;
 using Database.Entities.Sync;
 using Database.Enums;
 using Database.Enums.Sync;
+using Database.Sequencing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Contacts.Interface;
@@ -107,6 +108,45 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 		Assert.All(sets.Values, set => Assert.DoesNotContain(group.Founder.Account.Id, set));
 	}
 
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task SharedPeriod_SplitsAtAnOlderMessage_ButNotAtAnUnusedSequence(bool olderMessage)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted first = await SendAsync(context, db, group.Founder, group.Chat.Id, "first in the period");
+		if (olderMessage)
+		{
+			MembershipTestContext behind = new(fixture, context.Clock.GetUtcNow().AddMinutes(-1));
+			await SendAsync(behind, db, group.Founder, group.Chat.Id, "before the period");
+		}
+		else
+		{
+			await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync();
+			await SyncSequenceAllocator.AllocateMessageAndChangeSequenceAsync(db, first.Message.ChatId);
+			await tx.CommitAsync();
+		}
+
+		context.Clock.Advance(TimeSpan.FromHours(24));
+		Accepted last = await SendAsync(context, db, group.Founder, group.Chat.Id, "last in the period");
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0))).IsSuccess);
+
+		var grants = await db.SyncMembershipHistoryGrants.AsNoTracking()
+			.Where(g => g.Membership.ChatId == first.Message.ChatId && g.Membership.AccountId == group.Outsider.Account.Id
+				&& g.ThroughMessageSequence != null)
+			.OrderBy(g => g.FromMessageSequence)
+			.Select(g => new { g.FromMessageSequence, g.ThroughMessageSequence })
+			.ToListAsync();
+		long from = long.Parse(first.Message.MessageSequence);
+		long through = long.Parse(last.Message.MessageSequence);
+		(long, long)[] expected = olderMessage ? [(from, from), (through, through)] : [(from, through)];
+		Assert.Equal(expected, grants.Select(g => (g.FromMessageSequence, g.ThroughMessageSequence!.Value)));
+	}
+
 	[Fact]
 	public async Task RecipientSet_OfTheAuthorsFrozenArchive_ComesFromItsFreezeSnapshot()
 	{
@@ -187,13 +227,13 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
 		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "before the fresh start");
 
-		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(m =>
-			m.ChatId == sent.Message.ChatId && m.AccountId == group.Third.Account.Id && m.State == SyncMembershipState.Active);
-		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(group.Third.Principal, new ReceiptRequest(
-			SyncProtocol.Version,
-			new OperationIdentity(new DeviceContext(group.Third.Account.Id, group.Third.Device.Id, group.Third.Instance.Id), "rcpt-before-fresh"),
-			new MembershipScope(stint.ChatId, stint.Id, stint.RightsVersion.ToString()),
-			sent.Message.MessageId, ReceiptKind.Received, null))).IsSuccess);
+		string chatId = sent.Message.ChatId;
+		foreach (TestMember reader in new[] { group.Second, group.Third })
+		{
+			SyncMembershipEntity stint = await SyncReceiptTests.StintAsync(db, chatId, reader.Account.Id, SyncMembershipState.Active);
+			ReceiptRequest receipt = SyncReceiptTests.Receipt(reader, stint, sent.Message.MessageId, ReceiptKind.Received);
+			Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(reader.Principal, receipt)).IsSuccess);
+		}
 
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		SyncAccountEntity fresh = await new SyncAccountProvisioningService().StartNewAccountContextAsync(
@@ -202,9 +242,9 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 		// No writer re-admits a fresh context to a chat its earlier context was in yet (ChatMembershipService
 		// refuses it), so its stint and its report about the old message are seeded directly.
 		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
-		SyncMembershipEntity freshStint = new(Guid.NewGuid().ToString("D"), stint.ChatId, fresh.Id, SyncMembershipState.Active, 1, now);
+		SyncMembershipEntity freshStint = new(Guid.NewGuid().ToString("D"), chatId, fresh.Id, SyncMembershipState.Active, 1, now);
 		db.SyncMemberships.Add(freshStint);
-		db.SyncMessageRecipientStates.Add(new SyncMessageRecipientStateEntity(sent.Message.MessageId, stint.ChatId, freshStint.Id, fresh.Id, 1)
+		db.SyncMessageRecipientStates.Add(new SyncMessageRecipientStateEntity(sent.Message.MessageId, chatId, freshStint.Id, fresh.Id, 1)
 		{
 			ReceivedAtUtc = now,
 		});
@@ -223,16 +263,17 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			c => c.Kind == ChangeKind.Message && c.Message!.Message.MessageId == sent.Message.MessageId).Message!.RecipientAccountContextIds!);
 		Assert.DoesNotContain(history.Value.Changes,
 			c => c.Kind == ChangeKind.RecipientState && c.RecipientState!.RecipientAccountContextId == group.Third.Account.Id);
-		Assert.All(history.Value.Changes.Where(c => c.Kind == ChangeKind.RecipientState
-				&& c.RecipientState!.RecipientAccountContextId == group.Second.Account.Id),
-			c => Assert.Null(c.RecipientState!.SupersededAccountContextIds));
+		Assert.Null(Assert.Single(history.Value.Changes, c => c.Kind == ChangeKind.RecipientState
+			&& c.RecipientState!.RecipientAccountContextId == group.Second.Account.Id).RecipientState!.SupersededAccountContextIds);
 
 		SyncHandshakeResponse other = await HandshakeAsync(context, db, group.Second, "conn-fresh-other");
 		SyncBoundary otherBoundary = await BoundaryAsync(context, db, group.Second, other, group.Chat.Id);
 		SyncResult<SyncPage> otherHistory = await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal,
 			new SyncPageRequest(SyncProtocol.Version, other.SyncSessionId, otherBoundary, null, 50));
 		Assert.Null(otherHistory.Failure);
-		Assert.All(otherHistory.Value!.Changes.Where(c => c.Kind == ChangeKind.RecipientState),
+		Assert.Contains(otherHistory.Value!.Changes, c => c.Kind == ChangeKind.RecipientState
+			&& c.RecipientState!.RecipientAccountContextId == fresh.Id);
+		Assert.All(otherHistory.Value.Changes.Where(c => c.Kind == ChangeKind.RecipientState),
 			c => Assert.Null(c.RecipientState!.SupersededAccountContextIds));
 	}
 
