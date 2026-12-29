@@ -746,6 +746,38 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 	}
 
 	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task ATokenReplacedMidDispatch_ReceivesOnePushAtTheNewToken(bool samePerson)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember secondPhone = samePerson ? await context.AddDeviceAsync(db, group.Second) : group.Third;
+		string token = await RegisterAsync(context, db, group.Second);
+		await RegisterAsync(context, db, secondPhone);
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		TestMember? other = null;
+		string? replacement = null;
+		_sender.AfterSend = async () =>
+		{
+			_sender.AfterSend = null;
+			other = _sender.Sent[0].Token == token ? secondPhone : group.Second;
+			await using AppDbContext change = context.CreateContext();
+			replacement = await RegisterAsync(context, change, other, "android");
+		};
+
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.NotNull(replacement);
+		Assert.Equal(OperatingSystemType.android, Assert.Single(_sender.To(replacement)).Platform);
+		Assert.Equal(2, _sender.Sent.Count);
+		Assert.NotNull(other);
+		Assert.Equal(SyncPushOutcome.Sent, OutcomeOf(await TaskAsync(context, task.Id), other));
+	}
+
+	[Theory]
 	[InlineData(SyncPushOutcome.Seen)]
 	[InlineData(SyncPushOutcome.NoRights)]
 	public async Task ARecipientWhoReadTheMessageOrWasRemovedMidDispatch_GetsNothing(SyncPushOutcome expected)

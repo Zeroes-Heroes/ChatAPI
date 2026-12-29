@@ -38,7 +38,7 @@ public sealed class PushDispatchService(
 {
 	public const string PrivateBody = "Private";
 
-	private sealed record Device(int UserId, string AccountId, string DeviceRegistrationId, OperatingSystemType Platform, string Token);
+	private sealed record Device(string AccountId, string DeviceRegistrationId);
 
 	private sealed record MessageRights(
 		Dictionary<int, string?> Memberships, Func<ChatAccess, (bool Open, string? MembershipId)> Cover);
@@ -109,21 +109,13 @@ public sealed class PushDispatchService(
 			candidates = [.. candidates.Where(id => !seen.Contains(id))];
 		}
 
-		ILookup<int, Device> devices = candidates.Count == 0 ? Array.Empty<Device>().ToLookup(d => d.UserId) : await EnabledDevicesAsync(candidates, ct);
-		foreach (int userId in candidates.Where(id => !devices.Contains(id)))
-		{
-			Decide(userId, SyncPushOutcome.NoEnabledDevice);
-		}
-
-		candidates = [.. candidates.Where(devices.Contains)];
-
 		bool deferred = false;
 		string? failure = null;
 		if (candidates.Count > 0)
 		{
 			foreach (int userId in candidates)
 			{
-				List<Device> remaining = [.. devices[userId]];
+				List<Device> remaining = [];
 				SyncPushOutcome? skipped = await RecheckAsync(task, rights, userId, remaining, ct);
 				if (skipped is SyncPushOutcome outcome)
 				{
@@ -320,8 +312,7 @@ public sealed class PushDispatchService(
 				StillActive = a.Memberships.Any(m => m.Id == membershipId && m.State == SyncMembershipState.Active),
 				Seen = rights != null && seenBy.Contains(a.LegacyUserId),
 				Bindings = enabled.Where(r => r.DeviceRegistration.AccountId == a.Id)
-					.Select(r => new Device(r.DeviceRegistration.Account.LegacyUserId, r.DeviceRegistration.AccountId,
-						r.DeviceRegistrationId, r.Platform, r.Token)).ToList(),
+					.Select(r => new Device(r.DeviceRegistration.AccountId, r.DeviceRegistrationId)).ToList(),
 			})
 			.SingleOrDefaultAsync(ct);
 
@@ -356,7 +347,7 @@ public sealed class PushDispatchService(
 			return SyncPushOutcome.Seen;
 		}
 
-		devices.RemoveAll(d => !current.Bindings.Contains(d));
+		devices.AddRange(current.Bindings);
 		return devices.Count == 0 ? SyncPushOutcome.NoEnabledDevice : null;
 	}
 
@@ -399,17 +390,6 @@ public sealed class PushDispatchService(
 					&& s.EndedAtUtc == null && s.RefreshTokenExpiresAtUtc > now));
 	}
 
-	private async Task<ILookup<int, Device>> EnabledDevicesAsync(List<int> userIds, CancellationToken ct)
-	{
-		List<Device> devices = await EnabledBindings()
-			.Where(r => userIds.Contains(r.DeviceRegistration.Account.LegacyUserId))
-			.Select(r => new Device(
-				r.DeviceRegistration.Account.LegacyUserId, r.DeviceRegistration.AccountId, r.DeviceRegistrationId, r.Platform, r.Token))
-			.ToListAsync(ct);
-
-		return devices.ToLookup(d => d.UserId);
-	}
-
 	/// <summary>
 	/// Sends to every device of one person. A provider failure on any device leaves the person undecided, so
 	/// the whole person is retried; the per-task collapse id makes the repeat replace what an earlier attempt
@@ -433,14 +413,17 @@ public sealed class PushDispatchService(
 				return (anySent, error, true);
 			}
 
-			if (!await EnabledBindings().AnyAsync(r => r.DeviceRegistrationId == device.DeviceRegistrationId
-				&& r.DeviceRegistration.AccountId == device.AccountId && r.DeviceRegistration.Account.LegacyUserId == userId
-				&& r.Platform == device.Platform && r.Token == device.Token, ct))
+			var binding = await EnabledBindings()
+				.Where(r => r.DeviceRegistrationId == device.DeviceRegistrationId
+					&& r.DeviceRegistration.AccountId == device.AccountId && r.DeviceRegistration.Account.LegacyUserId == userId)
+				.Select(r => new { r.Platform, r.Token })
+				.SingleOrDefaultAsync(ct);
+			if (binding is null)
 			{
 				continue;
 			}
 
-			PushSendResult result = await sender.SendAsync(device.Platform, device.Token, message, ct);
+			PushSendResult result = await sender.SendAsync(binding.Platform, binding.Token, message, ct);
 			switch (result.Status)
 			{
 				case PushSendStatus.Sent:
@@ -450,7 +433,7 @@ public sealed class PushDispatchService(
 				case PushSendStatus.Unregistered:
 					// The binding can be made after the dispatch began, and the schema refuses an end before its creation.
 					await db.SyncPushRegistrations
-						.Where(r => r.DeviceRegistrationId == device.DeviceRegistrationId && r.Token == device.Token && r.EndedAtUtc == null)
+						.Where(r => r.DeviceRegistrationId == device.DeviceRegistrationId && r.Token == binding.Token && r.EndedAtUtc == null)
 						.ExecuteUpdateAsync(u => u.SetProperty(r => r.EndedAtUtc, r => (DateTime?)(r.CreatedAtUtc > now ? r.CreatedAtUtc : now)), ct);
 					break;
 

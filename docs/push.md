@@ -48,9 +48,11 @@ more. Each provider call is bounded by `SendTimeoutSeconds`. For every undecided
 2. chat kinds: the fresh-start boundary (`NotifiableLegacyUserIdsAsync`); otherwise `NoRights`. Contact kinds:
    the request, acceptance, rejection or block that the push announces still holds; otherwise `NoRights`;
 3. message kinds: a Seen state of any of the person's contexts; then `Seen`;
-4. active bindings with the setting on, of trusted registrations of the current context with a live
-   session; none: `NoEnabledDevice`;
-5. `Offline` sends to every listed device. `Unavailable` leaves the person undecided and the task is
+4. At each person's turn, the dispatcher lists enabled bindings for trusted devices in the current
+   account context with a live session. If there are none, the outcome is `NoEnabledDevice`.
+5. For an `Offline` person, the dispatcher reads the current token and platform for the same device
+   registration and account immediately before each send. It skips devices that no longer have an
+   enabled binding. `Unavailable` leaves the person undecided and the task is
    checked again after `Push:PresenceRetrySeconds`, without limit. `Online` also defers the decision
    until `Presence:TtlSeconds` has passed since the event. An online connection then must have opened
    or renewed since the event and suppresses the push for every device.
