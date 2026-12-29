@@ -160,7 +160,10 @@ public sealed partial class MessageStatusService(
 			state.Count++;
 			state.OldestUnreadMessageId ??= message.Id;
 			state.LatestUnreadMessageId = message.Id;
-			state.LatestUnreadCreatedAtUtc = message.CreatedAtUtc;
+			if (state.LatestUnreadCreatedAtUtc is null || message.CreatedAtUtc > state.LatestUnreadCreatedAtUtc)
+			{
+				state.LatestUnreadCreatedAtUtc = message.CreatedAtUtc;
+			}
 			// Part 4d: this transaction has already allocated the message's own ChangeSequence, so the
 			// marker lands at or above it - which is precisely the fact a reader needs to know that this
 			// count includes this message ("arrival position <= marker"), and the reason the arrival
@@ -821,13 +824,12 @@ public sealed partial class MessageStatusService(
 
 		// The newest of whatever is still unread, across both spaces - the one field the sync priority
 		// ordering reads.
-		DateTime? latestAt = unread.Count == 0
-			? unreadSync.Count == 0 ? null : unreadSync[^1].CreatedAtUtc
-			: unreadSync.Count == 0 || unread[^1].CreatedAt >= unreadSync[^1].CreatedAtUtc
-				? unread[^1].CreatedAt
-				: unreadSync[^1].CreatedAtUtc;
+		DateTime? latestAt = unread.Select(m => (DateTime?)m.CreatedAt)
+			.Concat(unreadSync.Select(m => (DateTime?)m.CreatedAtUtc))
+			.Max();
 
 		if (state.Count == count
+			&& state.LatestUnreadCreatedAtUtc == latestAt
 			&& state.OldestUnreadLegacyMessageId == oldest && state.LatestUnreadLegacyMessageId == latest
 			&& state.OldestUnreadMessageId == oldestSync && state.LatestUnreadMessageId == latestSync)
 		{

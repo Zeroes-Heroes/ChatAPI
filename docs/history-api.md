@@ -45,9 +45,9 @@ What is written, durably, in that one transaction:
 Mode is `Full` until `SyncLocalInstances.InitialRestoreCompletedAtUtc` is set, which survives a restart
 and is cleared only by a new local instance (a new SQLite copy).
 
-**Priority**: the up-to-ten set leads with the chats whose newest *incoming logically unread* message is
-most recent (`SyncUnreadStates.LatestUnreadCreatedAtUtc`, then the message id), counted only on the
-CURRENT active stint, and is filled with the most recently active chats without repetition.
+**Priority** ranks up to ten chats by the latest creation time among all *incoming logically unread*
+messages in each current active stint (`SyncUnreadStates.LatestUnreadCreatedAtUtc`, then the message id),
+regardless of message sequence. The most recently active chats fill any remaining places without repetition.
 
 ## Full, delta and archives
 

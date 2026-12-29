@@ -229,6 +229,40 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Equal(handshake.PriorityChatIds.Distinct().Count(), handshake.PriorityChatIds.Count);
 	}
 
+	[Fact]
+	public async Task PrioritySet_UsesTheNewestUnreadTimeWhenTheClockMovesBackwards_BeforeAndAfterSeen()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		(TestMember owner, TestMember partner, ChatEntity chat) = await context.PersonalChatAsync(db);
+		ChatEntity other = await MembershipTestContext.CreateLegacyChatAsync(db, "Other", owner.LegacyUserId, partner.LegacyUserId);
+		await using (Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
+		{
+			await context.Membership(db).ProjectCreatedChatAsync(other.Id, other.Name, [owner.LegacyUserId, partner.LegacyUserId]);
+			await tx.CommitAsync();
+		}
+
+		Accepted first = await SendAsync(context, db, partner, chat.Id, "first");
+		context.Clock.Advance(TimeSpan.FromMinutes(2));
+		await SendAsync(context, db, partner, other.Id, "between the two unread times");
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		await SendAsync(context, db, partner, chat.Id, "newest by time");
+		context.Clock.Advance(TimeSpan.FromMinutes(-2));
+		await SendAsync(context, db, partner, chat.Id, "last by sequence");
+		context.Clock.Advance(TimeSpan.FromMinutes(3));
+
+		SyncHandshakeResponse before = await HandshakeAsync(context, db, owner, "conn-before-seen");
+		Assert.Equal(chat.Id.ToString(), before.PriorityChatIds[0]);
+
+		SyncMembershipEntity stint = await SyncReceiptTests.StintAsync(db, first.Message.ChatId, owner.Account.Id, SyncMembershipState.Active);
+		ReceiptRequest request = SyncReceiptTests.Receipt(owner, stint, first.Message.MessageId, ReceiptKind.Seen,
+			observation: new SeenObservation(Services.Sessions.RfcTimestamp.Format(context.Clock.GetUtcNow().UtcDateTime), true, null, null));
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(owner.Principal, request)).IsSuccess);
+
+		SyncHandshakeResponse after = await HandshakeAsync(context, db, owner, "conn-after-seen");
+		Assert.Equal(chat.Id.ToString(), after.PriorityChatIds[0]);
+	}
+
 	// ---------------------------------------------------------------- boundary pages
 
 	[Fact]
