@@ -228,15 +228,17 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 		Assert.Equal(1, await read.SyncMessages.CountAsync(m => m.ChatId == group.Chat.Id.ToString()));
 	}
 
-	[Fact]
-	public async Task DifferentPackage_SameOperationIdentity_ConflictsAfterAcceptanceEvenForAnUnknownChat()
+	[Theory]
+	[InlineData("2147483647")]
+	[InlineData("2147483648")]
+	public async Task DifferentPackage_SameOperationIdentity_ConflictsAfterAcceptanceEvenForAnUnknownChat(string unknownChatId)
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
 		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id);
 
-		AuthorKeyReference reference = sender.Reference with { ChatId = int.MaxValue.ToString() };
+		AuthorKeyReference reference = sender.Reference with { ChatId = unknownChatId };
 		MessageBinding binding = sender.Binding with { ChatId = reference.ChatId, AuthorKey = reference };
 		(string otherPackage, byte[] otherKey) = sender.Key.Build(binding, "hello");
 		MembershipScope scope = sender.Request.Scope with { ChatId = reference.ChatId };

@@ -120,7 +120,10 @@ public sealed class MessageAcceptanceService(
 
 		if (!int.TryParse(claimed.ChatId, NumberStyles.None, CultureInfo.InvariantCulture, out int legacyChatId))
 		{
-			return Terminal(identity, OperationErrorCode.Forbidden);
+			// Such a package never gets a stored result, so one under this identity belongs to another package or a cancel.
+			return Terminal(identity, await FindResultAsync(identity, ct) is null
+				? OperationErrorCode.Forbidden
+				: OperationErrorCode.OperationConflict);
 		}
 
 		// Fresh start (plan/06): a new account context may never publish into the old context's chats.
@@ -254,7 +257,8 @@ public sealed class MessageAcceptanceService(
 			}
 			catch (ChatMembershipRefusedException)
 			{
-				answer = new RejectedOperation(identity, OperationErrorCode.Forbidden);
+				answer = await FindOwnAnswerAsync(identity, digest, ct)
+					?? new RejectedOperation(identity, OperationErrorCode.Forbidden);
 				return;
 			}
 
@@ -267,22 +271,13 @@ public sealed class MessageAcceptanceService(
 			// with an earlier time than the change it follows.
 			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
-			// Taken last, and by nothing else in the codebase, so it can close no cycle: it serializes two
-			// concurrent attempts at the same operation identity even when they name different chats (and
-			// therefore lock different counter rows).
-			await SyncChatIdentity.LockKeyAsync(db, OperationLockKey(identity), ct);
-
 			// Consulted BEFORE any rights check: an own accepted operation is recognised after a
 			// membership change ("Удостоверена собствена приета операция се разпознава и след промяна на
 			// членството"), and a concurrent retry that lost the race for these locks observes the
 			// committed result here instead of accepting a second time.
-			if (await FindResultAsync(identity, ct) is SyncOperationResultEntity stored)
+			if (await FindOwnAnswerAsync(identity, digest, ct) is OperationResult own)
 			{
-				answer = string.Equals(stored.PackageDigest, digest, StringComparison.Ordinal)
-					? await DescribeStoredAsync(identity, stored, ct)
-					// "различен пакет със същата идентичност се отхвърля" - and the stored result is
-					// neither deleted nor replaced.
-					: new RejectedOperation(identity, OperationErrorCode.OperationConflict);
+				answer = own;
 				return;
 			}
 
@@ -415,6 +410,27 @@ public sealed class MessageAcceptanceService(
 		}
 
 		return Result<AcceptanceOutcome>.Success(new AcceptanceOutcome(answer!, ownSendSeen, outboxId, SessionUntrusted: false));
+	}
+
+	/// <summary>
+	/// The answer an own operation already has, or null when it has none. The lock serializes two attempts at
+	/// the same operation identity even when they name different chats. It is taken last, and a cancel, its
+	/// only other holder, waits for no chat while it holds it, so it can close no cycle.
+	/// </summary>
+	private async Task<OperationResult?> FindOwnAnswerAsync(OperationIdentity identity, string digest, CancellationToken ct)
+	{
+		await SyncChatIdentity.LockKeyAsync(db, OperationLockKey(identity), ct);
+
+		if (await FindResultAsync(identity, ct) is not SyncOperationResultEntity stored)
+		{
+			return null;
+		}
+
+		return string.Equals(stored.PackageDigest, digest, StringComparison.Ordinal)
+			? await DescribeStoredAsync(identity, stored, ct)
+			// "различен пакет със същата идентичност се отхвърля" - and the stored result is
+			// neither deleted nor replaced.
+			: new RejectedOperation(identity, OperationErrorCode.OperationConflict);
 	}
 
 	/// <summary>

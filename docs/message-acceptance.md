@@ -59,7 +59,7 @@ Lock order, extending the established one and taking nothing out of order:
 TrustedMutation (account -> device -> session)
   -> EnsureProjectedAsync   (projection advisory lock, only for a pre-stage-07 chat)
   -> LockChatAndAuthorizeAsync   (the chat's SyncChatSequenceCounters row, FOR UPDATE)
-  -> advisory lock on the operation identity          <- taken last, by nothing else
+  -> advisory lock on the operation identity          <- taken last
   -> the operation result lookup
   -> verification
   -> the writes
@@ -72,8 +72,8 @@ TrustedMutation (account -> device -> session)
 2. **Sequences are allocated under that lock and held to commit** (`SyncSequenceAllocator`), so no
    reader can observe position N+1 while N is in flight.
 3. **The operation-identity advisory lock** serializes two attempts at the same identity even when
-   they name different chats (and so lock different counter rows). Nothing else takes it, so it can
-   close no cycle.
+   they name different chats (and so lock different counter rows). Only a
+   cancel takes it too, and it waits for no chat, so the lock can close no cycle.
 4. **The result is consulted before any rights check**, which is what makes an authenticated own
    accepted operation recognisable after a membership change.
 
@@ -93,7 +93,7 @@ verification parser itself still enforces the package limit.
 | --- | --- | --- |
 | first acceptance | `Accepted` | yes |
 | same package, same identity | the **original** `Accepted`, re-read from the message | - |
-| different package, same identity | `Rejected(OperationConflict)`; the stored result is untouched | no |
+| different package, same identity, also when the new one names an unknown chat | `Rejected(OperationConflict)`; the stored result is untouched | no |
 | signature/binding/structure fails against the named key | `Rejected(InvalidPackage)` | **yes** - the same bytes can never verify |
 | unsupported version, oversize, foreign device, malformed key | `Rejected(UnsupportedVersion/PayloadTooLarge/Forbidden/InvalidPackage)` | no - deterministic without a row |
 | the author key reference is not bound | `Rejected(InvalidPackage)` | no - registering it and retrying the same package works |

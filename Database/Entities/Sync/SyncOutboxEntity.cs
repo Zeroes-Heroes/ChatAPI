@@ -48,8 +48,8 @@ public class SyncOutboxEntity
 	///
 	/// Exactly ONE id, by design rather than by capacity: this is a pointer at the row that changed, and
 	/// one reference identifies it. The value is always copied from a row the server already resolved, and
-	/// every persisted id column is varchar(100) like this one, so a single id can never be truncated
-	/// here; a PAIR is what would not fit, which is why the device registration behind a local instance is
+	/// the column (varchar(150)) is wider than any id the server accepts, so a single id always fits;
+	/// a PAIR might not, which is why the device registration behind a local instance is
 	/// read back from SyncMessageDeviceStates instead of being stored alongside it.
 	/// </summary>
 	public string? SecondaryId { get; set; }
