@@ -64,7 +64,9 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   it returns to its own caller.
 - **`IMasterSecretCheck`** / `MasterSecretCheck` - notices a master secret mounted with the wrong bytes,
   which otherwise looks like damaged records. `SyncMasterKeyChecks` holds one known text per version,
-  protected with that version's secret; the first replica that starts with a new version stores it.
+  protected with that version's secret. The first replica to start with a new current version stores its
+  check record. On every start, once the current secret is verified, the replica tries beside its other work to
+  create a check record for each older version that still protects records and has no check record yet.
   * At start `MasterSecretCheckHostedService` verifies the current version. A secret that does not open the
     known text stops the replica with `MasterSecretMismatchException`. While PostgreSQL does not answer, the
     replica runs and `VerifiedMasterSecretProvider` keeps the current secret closed until it does.
@@ -149,10 +151,8 @@ authorization scope anchor), `FormatVersion` and `Purpose` (both required, both 
 new, purely additive EF Core migration (`AddMessageKeyAadFields` - `dotnet-ef migrations
 has-pending-model-changes` confirms no further drift). `ChatId` is bound by a **composite** FK
 `(ChatId, MessageId) -> SyncMessages(ChatId, Id)`, anchored on `SyncMessages`' own
-`AK_SyncMessages_ChatId_Id` alternate key - not an independent single-column FK straight to `SyncChats`
-(the first version of this migration had one; review-report.md HIGH #5 flagged that nothing tied the
-two FKs together, so a row could claim a `ChatId` that disagreed with its own message's real chat,
-silently corrupting the AAD's authorization scope). This mirrors the same codebase's own
+`AK_SyncMessages_ChatId_Id` alternate key. The database therefore rejects a key row that names a different chat
+from the one its message belongs to. This mirrors the same codebase's own
 `SenderMembership` composite-FK pattern (`SyncMessageConfiguration.cs`) and is enforced at the database
 level, proven against a populated table (`SchemaRejects_AProtectedKeyRowClaimingAChatIdThatDisagreesWith
 ItsMessagesRealChat`, and a direct-SQL scratch check against a real row pair). Deleting the owning

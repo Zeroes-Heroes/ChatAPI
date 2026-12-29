@@ -217,10 +217,40 @@ public class MasterSecretCheckTests(DatabaseFixture fixture)
 
 		Secrets rotated = new(NewVersion(), old);
 		await CheckOf(rotated).EstablishAsync(db);
+		await CheckOf(rotated).EstablishOlderAsync(db);
 
 		Assert.True(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == old.CurrentVersion));
 		Assert.True(await CheckOf(rotated).IsRightSecretAsync(db, old.CurrentVersion));
 		Assert.False(await CheckOf(new Secrets(old.CurrentVersion)).IsRightSecretAsync(db, old.CurrentVersion));
+	}
+
+	[Fact]
+	public async Task ALaterStartWithTheSameCurrentSecret_EstablishesTheMissingOlderCheck()
+	{
+		using SecretDirectory directory = new();
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Secrets old = new(NewVersion());
+		await SendManyAsync(context, db, group, old, 1);
+
+		string current = NewVersion();
+		directory.Write(current);
+		await StartAsync();
+		Assert.True(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == current));
+		Assert.False(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == old.CurrentVersion));
+
+		directory.Write(old.CurrentVersion, old.GetKey(old.CurrentVersion));
+		await StartAsync();
+		Assert.True(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == old.CurrentVersion));
+
+		async Task StartAsync()
+		{
+			await using ServiceProvider provider = Provider(directory, current, () => fixture.CreateContext());
+			MasterSecretCheckHostedService service = provider.GetRequiredService<MasterSecretCheckHostedService>();
+			await service.StartAsync(CancellationToken.None);
+			await service.ExecuteTask!;
+		}
 	}
 
 	[Fact]
@@ -328,8 +358,8 @@ public class MasterSecretCheckTests(DatabaseFixture fixture)
 	{
 		public string Path { get; } = Directory.CreateTempSubdirectory("chatapp-membershiptests-").FullName;
 
-		public void Write(string version) =>
-			File.WriteAllBytes(System.IO.Path.Combine(Path, $"{version}.key"), RandomNumberGenerator.GetBytes(32));
+		public void Write(string version, byte[]? key = null) =>
+			File.WriteAllBytes(System.IO.Path.Combine(Path, $"{version}.key"), key ?? RandomNumberGenerator.GetBytes(32));
 
 		public void Dispose() => Directory.Delete(Path, recursive: true);
 	}

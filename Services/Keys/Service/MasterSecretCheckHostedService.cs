@@ -39,6 +39,7 @@ public sealed class MasterSecretCheckHostedService(
 				await Task.Delay(RetryInterval, clock, stoppingToken);
 				_established = await TryEstablishAsync(stoppingToken);
 			}
+			await EstablishOlderAsync(stoppingToken);
 		}
 		catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
 		{
@@ -48,6 +49,21 @@ public sealed class MasterSecretCheckHostedService(
 			logger.LogCritical(ex, "The current master secret cannot be used; this replica stops.");
 			Environment.ExitCode = 1;
 			lifetime.StopApplication();
+		}
+	}
+
+	/// <summary>Reads every key record, so it runs beside the replica's work and never holds the current secret closed.</summary>
+	private async Task EstablishOlderAsync(CancellationToken ct)
+	{
+		try
+		{
+			await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+			await new MasterSecretCheck(files, clock, checkLogger)
+				.EstablishOlderAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), ct);
+		}
+		catch (Exception ex) when (!ct.IsCancellationRequested)
+		{
+			logger.LogWarning(ex, "The older master secrets could not be recorded; the next start tries again.");
 		}
 	}
 

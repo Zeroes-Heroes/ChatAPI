@@ -37,7 +37,6 @@ public sealed class MasterSecretCheck(
 			await RecordAsync(db, current, ct);
 			check = await FindAsync(db, current, ct)
 				?? throw new InvalidOperationException("The master secret check record was not stored.");
-			await EstablishOlderAsync(db, current, ct);
 		}
 
 		if (!Opens(check))
@@ -70,13 +69,13 @@ public sealed class MasterSecretCheck(
 		return right;
 	}
 
-	/// <summary>Best effort: a version whose secret is missing or not proven keeps being judged by its records.</summary>
-	private async Task EstablishOlderAsync(AppDbContext db, string current, CancellationToken ct)
+	public async Task EstablishOlderAsync(AppDbContext db, CancellationToken ct = default)
 	{
+		string current = masterSecrets.CurrentVersion;
 		List<string> versions = await db.SyncMessageKeys.Select(k => k.KeyVersion)
 			.Union(db.SyncRecoveryEnvelopes.Select(e => e.MasterKeyVersion))
 			.Union(db.SyncAuthorKeyEscrows.Select(e => e.MasterKeyVersion))
-			.Where(v => v != current)
+			.Where(v => v != current && !db.SyncMasterKeyChecks.Any(c => c.Version == v))
 			.ToListAsync(ct);
 
 		foreach (string version in versions)

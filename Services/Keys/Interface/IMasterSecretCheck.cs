@@ -12,11 +12,18 @@ public interface IMasterSecretCheck
 {
 	/// <summary>
 	/// Verifies the current secret before anything is written with it, and records how to recognise it from
-	/// now on. Versions of older records are recorded with it while their secrets are mounted.
+	/// now on.
 	/// </summary>
 	/// <exception cref="MasterSecretMismatchException">The secret is not proven to be the right one.</exception>
 	/// <exception cref="MasterSecretUnavailableException">The current secret is not mounted or not readable.</exception>
 	Task EstablishAsync(AppDbContext db, CancellationToken ct = default);
+
+	/// <summary>
+	/// Records how to recognise the secret of each older version that still protects records and has no check
+	/// record. Call it only after <see cref="EstablishAsync"/>. Best effort: a version whose secret is missing or
+	/// not proven keeps being judged by its records.
+	/// </summary>
+	Task EstablishOlderAsync(AppDbContext db, CancellationToken ct = default);
 
 	/// <summary>
 	/// Whether a record of this version that failed authentication is itself damaged. <c>false</c>: the mounted
