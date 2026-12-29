@@ -237,15 +237,17 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	}
 
 	/// <summary>
-	/// Publishes committed status marks to the authors they belong to, strictly AFTER the write that
-	/// produced them (stage 10). Nothing here decides anything: the marks are what
-	/// <see cref="IMessageStatusService"/> actually committed, so a crash in between costs a live event
+	/// Publishes committed status marks only to authors still active in the chat after the commit.
+	/// <see cref="IMessageStatusService"/> has already committed the marks, so a crash costs a live event
 	/// and never a status - the next chat list / history read re-derives it from the committed rows.
 	/// </summary>
 	private async Task PublishStatusMarksAsync(
-		IAccountContextBoundary contextBoundary, int legacyChatId, IReadOnlyList<RecipientStatusMark> marks)
+		IAccountContextBoundary contextBoundary, IChatAccessAuthority accessAuthority,
+		int legacyChatId, IReadOnlyList<RecipientStatusMark> marks)
 	{
-		foreach (RecipientStatusMark mark in marks)
+		HashSet<int> activeAuthors = [.. await accessAuthority.ActiveLegacyRecipientsAsync(
+			legacyChatId, [.. marks.Select(m => m.AuthorLegacyUserId).Distinct()], Context.ConnectionAborted)];
+		foreach (RecipientStatusMark mark in marks.Where(m => activeAuthors.Contains(m.AuthorLegacyUserId)))
 		{
 			MessageStatusUpdateEvent statusUpdate = new(
 				legacyChatId, mark.RecipientLegacyUserId, mark.IsSeen ? MessageStatus.Seen : MessageStatus.Received,
@@ -330,7 +332,8 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		await PublishStatusMarksAsync(contextBoundary, batch.ChatId, result.Data.Marks);
+		await PublishStatusMarksAsync(
+			contextBoundary, serviceProvider.GetRequiredService<IChatAccessAuthority>(), batch.ChatId, result.Data.Marks);
 
 		// After the broadcast, like every other answer here: the outcomes describe committed state, and
 		// the caller learns them only once that state is really published.
@@ -448,6 +451,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		// The OwnSend marks describe committed state, so they are published only after the commit.
 		await PublishStatusMarksAsync(
 			serviceProvider.GetRequiredService<IAccountContextBoundary>(),
+			serviceProvider.GetRequiredService<IChatAccessAuthority>(),
 			LegacyChatIdOf(request!.Scope?.ChatId),
 			result.Data.OwnSendSeen);
 

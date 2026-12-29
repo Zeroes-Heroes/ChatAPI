@@ -432,8 +432,11 @@ internal sealed class RecordingHubContext : IHubContext<BaseHub>
 
 	public IGroupManager Groups => throw new NotSupportedException();
 
-	private sealed class RecordingClients(RecordingHubContext hub) : IHubClients
+	private sealed class RecordingClients(RecordingHubContext hub) : IHubClients, IHubCallerClients
 	{
+		public IClientProxy Caller => throw new NotSupportedException();
+		public IClientProxy Others => throw new NotSupportedException();
+		public IClientProxy OthersInGroup(string groupName) => throw new NotSupportedException();
 		public IClientProxy All => new RecordingProxy(hub, []);
 		public IClientProxy AllExcept(IReadOnlyList<string> excludedConnectionIds) => new RecordingProxy(hub, []);
 		public IClientProxy Client(string connectionId) => new RecordingProxy(hub, [connectionId]);

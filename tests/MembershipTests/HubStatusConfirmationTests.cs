@@ -3,6 +3,7 @@ using System.Text.Json;
 using Database.Context;
 using Database.Entities;
 using Database.Enums;
+using Database.Enums.Sync;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +13,7 @@ using Services.Extensions;
 using Services.Hubs;
 using Services.Hubs.Models;
 using Services.Keys.Interface;
+using Services.Membership.Models;
 using Services.Sync.Contracts;
 using Xunit;
 
@@ -47,6 +49,63 @@ public class HubStatusConfirmationTests(DatabaseFixture fixture)
 		Assert.True((await context.Membership(db).LeaveAsync(group.Founder.Principal, group.Chat.Id)).IsSuccess);
 		Assert.Equal(SyncErrorCode.RightsChanged, await Refusal(reference));
 		Assert.False(await db.SyncAuthorKeys.AnyAsync(k => k.AccountId == group.Founder.Account.Id));
+	}
+
+	[Fact]
+	public async Task Receipt_PublishesStatusOnlyToActiveAuthors()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+		MessageEntity active = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Founder.LegacyUserId, "a", now);
+		MessageEntity removed = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Second.LegacyUserId, "b", now);
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+
+		await OnHubAsync(context, group.Third, async hub =>
+		{
+			hub.Clients = (IHubCallerClients)context.Hub.Clients;
+			await hub.ReportMessageReceipts(new MessageReceiptBatch
+			{
+				ChatId = group.Chat.Id,
+				Receipts =
+				[
+					new() { MessageId = active.Id, Kind = (int)ReceiptKind.Received },
+					new() { MessageId = removed.Id, Kind = (int)ReceiptKind.Received },
+				],
+			});
+		});
+
+		Assert.True(await db.MessagesStatus.AnyAsync(s => s.MessageId == removed.Id
+			&& s.ReceiverId == group.Third.LegacyUserId && s.Status == MessageStatus.Received));
+		SentEvent status = Assert.Single(context.Hub.Sent, e => e.Event == "message-status-update");
+		Assert.Equal(group.Founder.LegacyUserId.ToString(), Assert.Single(status.Audience));
+		Assert.Equal(active.Id, Assert.Single(Assert.IsType<MessageStatusUpdateEvent>(status.Payload).MessageIds));
+	}
+
+	[Fact]
+	public async Task SharedHistory_PublishesSeenOnlyToActiveAuthors()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+		MessageEntity active = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Founder.LegacyUserId, "a", now);
+		MessageEntity removed = await MembershipTestContext.SendLegacyAsync(db, group.Chat, group.Second.LegacyUserId, "b", now);
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0))).IsSuccess);
+
+		Assert.True(await db.MessagesStatus.AnyAsync(s => s.MessageId == removed.Id
+			&& s.ReceiverId == group.Outsider.LegacyUserId && s.Status == MessageStatus.Seen));
+		SentEvent status = Assert.Single(context.Hub.Sent, e => e.Event == "message-status-update");
+		Assert.Equal(group.Founder.LegacyUserId.ToString(), Assert.Single(status.Audience));
+		Assert.Equal(active.Id, Assert.Single(Assert.IsType<MessageStatusUpdateEvent>(status.Payload).MessageIds));
 	}
 
 	[Fact]
