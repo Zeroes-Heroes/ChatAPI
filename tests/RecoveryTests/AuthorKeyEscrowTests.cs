@@ -2,9 +2,11 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using Database.Context;
 using Database.Entities.Sync;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Services.Crypto;
+using Services.Keys;
 using Services.Keys.Service;
 using Services.Recovery;
 using Services.Recovery.Interface;
@@ -63,7 +65,8 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 	{
 		using RecoveryTestContext ctx = new();
 		await using var db = fixture.CreateContext();
-		var (account, caller, service, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var (account, caller, _, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var (service, _) = await WithConfirmedMasterSecretAsync(db, ctx);
 		var good = Entry("1", new string('a', 128));
 		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [Entry("1", "damaged"), good]),
 			ctx.Clock.GetUtcNow().UtcDateTime);
@@ -72,7 +75,7 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 		Assert.Equal(good, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
 	}
 
-	private static async Task<(IRecoveryEnvelopeService Service, string Version)> WithConfirmedMasterSecretAsync(
+	internal static async Task<(IRecoveryEnvelopeService Service, string Version)> WithConfirmedMasterSecretAsync(
 		AppDbContext db, RecoveryTestContext ctx)
 	{
 		string version = Guid.NewGuid().ToString("N");
@@ -127,10 +130,58 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 			other.MasterSecrets.WriteVersion(version);
 		}
 		var (retry, _) = await WithConfirmedMasterSecretAsync(db, other);
-		Assert.Empty(await retry.GetAuthorKeyEscrowsAsync(db, account.Id));
+		await Assert.ThrowsAsync<MasterSecretUnavailableException>(() => retry.GetAuthorKeyEscrowsAsync(db, account.Id));
 		Assert.Equal(0, await retry.StoreAuthorKeyEscrowsAsync(db, caller,
 			new(SyncProtocol.Version, [Entry("1", "authkey-1")]), now));
 		Assert.Equal(original, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task UnavailableOrWrongEscrowSecret_RefusesBothReads(bool wrongSecret)
+	{
+		using RecoveryTestContext ctx = new();
+		using RecoveryTestContext other = new();
+		await using var db = fixture.CreateContext();
+		var (account, caller, service, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var (writer, version) = await WithConfirmedMasterSecretAsync(db, other);
+		await writer.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [Entry("1", "authkey-1")]),
+			ctx.Clock.GetUtcNow().UtcDateTime);
+		if (wrongSecret)
+		{
+			ctx.MasterSecrets.WriteVersion(version);
+		}
+		var controller = new Turbo.Controllers.Recovery.Controller.RecoveryController(db, service,
+			ctx.RecoveryEnrollment(db), ctx.Approvals, new SessionTrustChecker(db, ctx.Clock), ctx.Accounts, ctx.Clock)
+		{
+			ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = caller } }
+		};
+		var (spki, _) = TestData.NewDeviceKey();
+
+		var keys = await controller.GetAuthorKeyEscrows(default);
+		var challenge = await controller.RequestRecoveryChallenge(
+			new(TestData.NewId("dev"), new("key", Base64Url.Encode(spki)), TestData.NewId("inst")), default);
+
+		Assert.Equal(503, Assert.IsType<ContentResult>(keys.Result).StatusCode);
+		Assert.Equal(503, Assert.IsType<ContentResult>(challenge.Result).StatusCode);
+	}
+
+	[Fact]
+	public async Task UnknownMasterKeyVersion_SkipsOnlyTheDamagedEscrow()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, caller, service, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var good = Entry("1", "good");
+		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [Entry("1", "damaged"), good]),
+			ctx.Clock.GetUtcNow().UtcDateTime);
+		string unknown = Guid.NewGuid().ToString("N");
+		ctx.MasterSecrets.WriteVersion(unknown);
+		await db.SyncAuthorKeyEscrows.Where(e => e.AccountId == account.Id && e.AuthorKeyId == "damaged")
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, unknown));
+
+		Assert.Equal(good, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
 	}
 
 	[Fact]

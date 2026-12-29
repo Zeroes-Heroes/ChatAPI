@@ -53,9 +53,12 @@ Versions are monotonic and never renumbered server-side (the version is inside t
 - at most five unconfirmed uploads per account count in a rolling 24-hour window. An older version
   can still be recovered or confirmed. Versions keep their original numbers.
 
-Envelope and escrow reads omit damaged records. If an envelope's master secret is unavailable, the
-whole request returns HTTP 503 with the retryable `Unavailable` failure. Escrow reads still omit entries
-whose master secret is unavailable. The stored rows and the version counter are preserved.
+Envelope and escrow reads return HTTP 503 with the retryable `Unavailable` failure if a known master
+secret version is unavailable or its secret cannot be confirmed after an integrity failure. This applies
+to both the recovery challenge and `GET /recovery/author-keys`. A version is known if it is well formed
+and appears in `SyncMasterKeyChecks` or on another protected record. Reads skip records with malformed
+or unknown versions and damaged records under a confirmed secret. Stored rows and the version counter
+are preserved.
 
 ### Author-key escrow (the update path a frozen envelope cannot have)
 

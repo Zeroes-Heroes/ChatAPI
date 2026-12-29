@@ -37,6 +37,10 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 	/// <summary>Bounds one escrow upload; the client pages larger sets.</summary>
 	private const int MaxEscrowEntriesPerRequest = 100;
 
+	// A recovery challenge reads both envelopes and escrows in the same request scope.
+	private readonly Dictionary<string, bool> knownVersions = new(StringComparer.Ordinal);
+	private readonly HashSet<string> confirmedSecrets = new(StringComparer.Ordinal);
+
 	public async Task<WireContracts.RecoveryEnvelopeView> GetCurrentAsync(AppDbContext db, string accountId, CancellationToken ct = default)
 	{
 		IReadOnlyList<RecoveryCandidate> candidates = await GetRecoveryCandidatesAsync(db, accountId, ct);
@@ -66,7 +70,8 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			.OrderByDescending(e => e.RecoveryVersion)
 			.ToListAsync(ct);
 
-		return ReadAvailable(rows, row => new RecoveryCandidate(row.RecoveryVersion, ToPackage(accountId, row), row.VerificationSpki));
+		return await ReadAvailable(db, rows, row => row.MasterKeyVersion,
+			row => new RecoveryCandidate(row.RecoveryVersion, ToPackage(accountId, row), row.VerificationSpki), ct);
 	}
 
 	public async Task<WireContracts.RecoveryEnvelopeView> StoreAsync(
@@ -211,10 +216,11 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			.OrderByDescending(e => e.RecoveryVersion)
 			.ToListAsync(ct);
 
-		return ReadAvailable(rows, row => ToEntry(accountId, row));
+		return await ReadAvailable(db, rows, row => row.MasterKeyVersion, row => ToEntry(accountId, row), ct);
 	}
 
-	private List<TResult> ReadAvailable<TRow, TResult>(List<TRow> rows, Func<TRow, TResult> open)
+	private async Task<List<TResult>> ReadAvailable<TRow, TResult>(AppDbContext db, List<TRow> rows,
+		Func<TRow, string> versionOf, Func<TRow, TResult> open, CancellationToken ct)
 	{
 		List<TResult> available = [];
 		foreach (TRow row in rows)
@@ -223,15 +229,45 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			{
 				available.Add(open(row));
 			}
-			catch (Exception ex) when (ex is KeyProtectionIntegrityException or KeyContextMismatchException
-				or RecoveryEnvelopeInvalidException
-				|| (ex is MasterSecretUnavailableException && row is SyncAuthorKeyEscrowEntity))
+			catch (Exception ex) when (ex is KeyProtectionIntegrityException or MasterSecretUnavailableException
+				or KeyContextMismatchException or RecoveryEnvelopeInvalidException)
 			{
+				string version = versionOf(row);
+				if (ex is KeyProtectionIntegrityException or MasterSecretUnavailableException
+					&& await IsKnownVersionAsync(db, version, ct))
+				{
+					if (ex is MasterSecretUnavailableException)
+					{
+						throw;
+					}
+					if (!confirmedSecrets.Contains(version) && !await masterSecretCheck.IsRightSecretAsync(db, version, ct))
+					{
+						throw new MasterSecretUnavailableException($"Master secret version '{version}' is not proven to be the right one.", ex);
+					}
+					confirmedSecrets.Add(version);
+				}
 				logger.LogWarning("Skipped an unreadable {RecordType} during recovery ({Reason}).",
 					typeof(TRow).Name, ex.GetType().Name);
 			}
 		}
 		return available;
+	}
+
+	private async Task<bool> IsKnownVersionAsync(AppDbContext db, string version, CancellationToken ct)
+	{
+		if (!knownVersions.TryGetValue(version, out bool known))
+		{
+			// The unreadable row itself accounts for one occurrence.
+			known = MasterKeyVersion.IsWellFormed(version) &&
+				(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == version, ct) ||
+				 await db.SyncRecoveryEnvelopes.Select(e => e.MasterKeyVersion)
+					.Concat(db.SyncAuthorKeyEscrows.Select(e => e.MasterKeyVersion))
+					.Concat(db.SyncMessageKeys.Select(k => k.KeyVersion))
+					.Concat(db.SyncRefreshTokenRotations.Select(r => r.ProtectedReplayMasterKeyVersion))
+					.Where(v => v == version).Take(2).CountAsync(ct) == 2);
+			knownVersions[version] = known;
+		}
+		return known;
 	}
 
 	public async Task<int> StoreAuthorKeyEscrowsAsync(

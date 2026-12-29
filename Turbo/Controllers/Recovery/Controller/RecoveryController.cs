@@ -109,8 +109,17 @@ public class RecoveryController(
 	/// <summary>The author keys escrowed to this account context's recovery versions - sealed, so only a device that opened an envelope can read them.</summary>
 	[Authorize]
 	[HttpGet("author-keys")]
-	public async Task<ActionResult<IReadOnlyList<WireContracts.AuthorKeyEscrowEntry>>> GetAuthorKeyEscrows(CancellationToken ct) =>
-		Ok(await envelopeService.GetAuthorKeyEscrowsAsync(db, AccountContextId(), ct));
+	public async Task<ActionResult<IReadOnlyList<WireContracts.AuthorKeyEscrowEntry>>> GetAuthorKeyEscrows(CancellationToken ct)
+	{
+		try
+		{
+			return Ok(await envelopeService.GetAuthorKeyEscrowsAsync(db, AccountContextId(), ct));
+		}
+		catch (MasterSecretUnavailableException)
+		{
+			return Unavailable();
+		}
+	}
 
 	/// <summary>Keeps authorship created AFTER the one-time envelope snapshot recoverable. Retries can repair damaged entries under a verified master secret.</summary>
 	[Authorize]
