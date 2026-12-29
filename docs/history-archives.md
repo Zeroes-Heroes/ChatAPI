@@ -30,9 +30,10 @@ it and the change sequence of the `Added` event - "Изчислената гра
 A `None` selection writes no window at all, which is exactly stage 07's behaviour, so a client that does
 not send the field changes nothing.
 
-The same add marks the shared older messages logically **Seen** for the added member inside the same
-transaction (skipping its own messages and any Seen row an earlier stint already produced), and tells
-each author after the commit. They therefore produce no unread and no "new incoming" notification.
+The same transaction marks shared messages from other people logically **Seen** for the added member.
+For legacy messages, the new membership keeps the earliest Seen time across the person's memberships
+and `MessagesStatus`. Only a new public Seen is reported to the author after the commit.
+Shared messages produce no unread and no "new incoming" notification.
 Message rows and their keys are never touched.
 
 ## What a removal or a leave freezes
@@ -132,7 +133,7 @@ distinct (verified in SQL).
 ## Related services
 
 1. **Unread counts.** `SyncUnreadStates` stores counts per membership stint. A rejoin uses the new
-   stint's counter. Shared history is marked Seen with reason `HistoryShared` (see `docs/recipient-status.md`).
+   stint's counter. A first Seen from sharing history has reason `HistoryShared` (see `docs/recipient-status.md`).
 2. **Key grants.** Legacy history is plaintext. For v1 messages, live delivery and sync pages use
    the permitted sequence ranges described in `docs/membership-module.md`.
 3. **`SyncMembershipMessageStatusSnapshots`** captures sequence-space statuses alongside the legacy

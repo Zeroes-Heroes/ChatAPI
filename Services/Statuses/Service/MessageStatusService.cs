@@ -288,6 +288,16 @@ public sealed partial class MessageStatusService(
 		Dictionary<int, LegacyMessage> messages = await MessagesOfAsync(legacyChatId, [.. legacyMessageIds.Distinct()], ct);
 		List<AppliedMark> applied = [];
 
+		// Load both sources once so Local also includes marks awaiting this transaction's commit.
+		string chatId = SyncChatIdentity.IdOf(legacyChatId);
+		int[] ids = [.. messages.Keys];
+		await db.SyncLegacyMessageRecipientStates
+			.Where(s => s.ChatId == chatId && s.AccountId == accountId && ids.Contains(s.LegacyMessageId) && s.SeenAtUtc != null)
+			.LoadAsync(ct);
+		await db.MessagesStatus
+			.Where(s => s.ReceiverId == targetLegacyUserId && ids.Contains(s.MessageId) && s.Status == MessageStatus.Seen)
+			.LoadAsync(ct);
+
 		foreach (LegacyMessage message in messages.Values.OrderBy(m => m.Id))
 		{
 			if (message.SenderId == targetLegacyUserId)
@@ -297,23 +307,32 @@ public sealed partial class MessageStatusService(
 			}
 
 			SyncLegacyMessageRecipientStateEntity state = await RecipientStateAsync(
-				membershipId, accountId, SyncChatIdentity.IdOf(legacyChatId), message.Id, ct);
+				membershipId, accountId, chatId, message.Id, ct);
 
-			// An existing Seen - from an earlier stint whose archive overlaps this period - is left
-			// exactly as it is: the first accepted transition owns the time and the reason for good.
 			if (state.SeenAtUtc is not null)
 			{
 				continue;
 			}
 
-			ApplySeen(state, SyncSeenReason.HistoryShared, atUtc, clientReportedAtUtc: null);
+			SyncLegacyMessageRecipientStateEntity? first = db.SyncLegacyMessageRecipientStates.Local
+				.Where(s => s.LegacyMessageId == message.Id && s.AccountId == accountId && s.SeenAtUtc != null)
+				.MinBy(s => s.SeenAtUtc);
+			MessageStatusEntity? logged = db.MessagesStatus.Local.FirstOrDefault(s =>
+				s.MessageId == message.Id && s.ReceiverId == targetLegacyUserId && s.Status == MessageStatus.Seen);
+			if (logged is not null && logged.Timestamp < first?.SeenAtUtc)
+			{
+				first = null;
+			}
+
+			DateTime seenAt = first?.SeenAtUtc ?? logged?.Timestamp ?? atUtc;
+			ApplySeen(state, first?.SeenReason ?? SyncSeenReason.HistoryShared, seenAt, first?.SeenClientReportedAtUtc);
 
 			// Reported to the author only when the PUBLIC state actually changed. On a rejoin whose new
 			// period overlaps an older archive the person was already marked Seen once; the new stint gets
 			// its own logical row, but nobody is told a second time about a status that never moved.
-			if (await ProjectToLegacyLogAsync(message.Id, targetLegacyUserId, MessageStatus.Seen, atUtc, ct))
+			if (await ProjectToLegacyLogAsync(message.Id, targetLegacyUserId, MessageStatus.Seen, seenAt, ct) && first is null)
 			{
-				applied.Add(new AppliedMark(message.SenderId, targetLegacyUserId, IsSeen: true, atUtc, message.Id));
+				applied.Add(new AppliedMark(message.SenderId, targetLegacyUserId, IsSeen: true, seenAt, message.Id));
 			}
 		}
 
@@ -392,8 +411,6 @@ public sealed partial class MessageStatusService(
 			.Where(p => p.AccountContextId is not null)
 			.ToDictionary(p => p.AccountContextId!, p => p.LegacyUserId, StringComparer.Ordinal);
 
-		// The legacy log still answers for everything that happened before this stage; a logical row, once
-		// it exists, is the authority for that person and message.
 		List<MessageStatusEntity> legacy = await db.MessagesStatus.AsNoTracking()
 			.Where(s => ids.Contains(s.MessageId))
 			.ToListAsync(ct);
@@ -416,27 +433,28 @@ public sealed partial class MessageStatusService(
 						&& legacyUserOf.TryGetValue(s.AccountId, out int legacyUserId)
 						&& legacyUserId == recipient)
 					.OrderByDescending(s => s.SeenAtUtc is not null)
+					.ThenBy(s => s.SeenAtUtc)
 					.ThenByDescending(s => s.ReceivedAtUtc is not null)
 					.ThenByDescending(s => s.Version)
 					.FirstOrDefault();
 
-				if (state is not null)
+				MessageStatusEntity[] rows = [.. legacy.Where(s => s.MessageId == message.Id && s.ReceiverId == recipient)];
+				MessageStatusEntity? seen = rows.FirstOrDefault(s => s.Status == MessageStatus.Seen);
+				if (state is not null && (seen is null || state.SeenAtUtc <= seen.Timestamp))
 				{
 					statuses.Add(new RecipientStatus(recipient, state.ReceivedAtUtc, state.SeenAtUtc, Reason(state.SeenReason)));
 					continue;
 				}
 
-				MessageStatusEntity[] rows = [.. legacy.Where(s => s.MessageId == message.Id && s.ReceiverId == recipient)];
 				if (rows.Length == 0)
 				{
 					continue;
 				}
 
-				MessageStatusEntity? seen = rows.FirstOrDefault(s => s.Status == MessageStatus.Seen);
 				MessageStatusEntity? received = rows.FirstOrDefault(s => s.Status == MessageStatus.Received);
 				// A pre-stage-10 row carries no reason at all, and one is not invented here: the legacy
 				// log never recorded WHY something was seen.
-				statuses.Add(new RecipientStatus(recipient, received?.Timestamp, seen?.Timestamp, SeenReason: null));
+				statuses.Add(new RecipientStatus(recipient, state?.ReceivedAtUtc ?? received?.Timestamp, seen?.Timestamp, SeenReason: null));
 			}
 
 			result[message.Id] = new MessageStatusView(message.Id, entitled.Length, statuses);

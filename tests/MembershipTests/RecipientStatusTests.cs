@@ -322,6 +322,65 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task SharedHistory_AfterARejoin_KeepsTheFirstSeen()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		MessageEntity older = await SendThroughTheChatAsync(context, db, group, group.Founder, "older");
+		await context.Statuses(db).AcceptReceiptsAsync(
+			group.Second.Principal, group.Chat.Id, [new MessageReceipt(older.Id, ReceiptKind.Seen)]);
+		DateTime firstSeen = (await RecipientStateAsync(db, group, group.Second, older.Id)).SeenAtUtc!.Value;
+
+		context.Clock.Advance(TimeSpan.FromMinutes(10));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+		context.Clock.Advance(TimeSpan.FromMinutes(10));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Second.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0))).IsSuccess);
+
+		List<SyncLegacyMessageRecipientStateEntity> states = await db.SyncLegacyMessageRecipientStates.AsNoTracking()
+			.Where(s => s.LegacyMessageId == older.Id && s.AccountId == group.Second.Account.Id)
+			.ToListAsync();
+		Assert.Equal(2, states.Count);
+		Assert.All(states, s => Assert.Equal(firstSeen, s.SeenAtUtc));
+		Assert.All(states, s => Assert.Equal(SyncSeenReason.Observed, s.SeenReason));
+
+		RecipientStatus shown = Assert.Single(
+			(await context.Statuses(db).DescribeAsync(group.Chat.Id, [older.Id]))[older.Id].Recipients,
+			r => r.RecipientLegacyUserId == group.Second.LegacyUserId);
+		Assert.Equal(firstSeen, shown.SeenAtUtc);
+	}
+
+	[Fact]
+	public async Task SharedHistory_KeepsTheSeenTimeOfTheLegacyLog()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+
+		MessageEntity older = await SendThroughTheChatAsync(context, db, group, group.Founder, "older");
+		db.MessagesStatus.Add(new MessageStatusEntity(older.Id, group.Outsider.LegacyUserId, MessageStatus.Seen, older.CreatedAt.AddMinutes(1)));
+		await db.SaveChangesAsync();
+		db.ChangeTracker.Clear();
+		DateTime logged = (await db.MessagesStatus.AsNoTracking()
+			.SingleAsync(s => s.MessageId == older.Id && s.ReceiverId == group.Outsider.LegacyUserId)).Timestamp;
+
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+			new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0))).IsSuccess);
+
+		Assert.Equal(logged, (await RecipientStateAsync(db, group, group.Outsider, older.Id)).SeenAtUtc);
+		RecipientStatus shown = Assert.Single(
+			(await context.Statuses(db).DescribeAsync(group.Chat.Id, [older.Id]))[older.Id].Recipients,
+			r => r.RecipientLegacyUserId == group.Outsider.LegacyUserId);
+		Assert.Equal(logged, shown.SeenAtUtc);
+	}
+
+	[Fact]
 	public async Task Proportions_CountThePeopleEntitledToThatExactMessage_WithTheAuthorExcluded()
 	{
 		MembershipTestContext context = new(fixture);
@@ -485,6 +544,8 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 			reader.Principal, chat.Id,
 			[new MessageReceipt(first.Id, ReceiptKind.Seen), new MessageReceipt(second.Id, ReceiptKind.Seen)]);
 		Assert.True(observed.IsSuccess);
+		Assert.Equal([first.Id, second.Id], Assert.Single(observed.Data.Marks).LegacyMessageIds);
+		Assert.Equal(2, observed.Data.Outcomes.Count);
 		Assert.All(observed.Data.Marks, mark => Assert.True(mark.IsSeen));
 		Assert.All(observed.Data.Outcomes, outcome => Assert.Equal(2L, outcome.StateVersion!.Value));
 

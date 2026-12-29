@@ -229,6 +229,27 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task DifferentPackage_SameOperationIdentity_ConflictsAfterAcceptanceEvenForAnUnknownChat()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id);
+
+		AuthorKeyReference reference = sender.Reference with { ChatId = int.MaxValue.ToString() };
+		MessageBinding binding = sender.Binding with { ChatId = reference.ChatId, AuthorKey = reference };
+		(string otherPackage, byte[] otherKey) = sender.Key.Build(binding, "hello");
+		MembershipScope scope = sender.Request.Scope with { ChatId = reference.ChatId };
+		SendMessageRequest conflicting = Request(int.MaxValue, scope, otherPackage, otherKey);
+
+		Assert.Equal(OperationErrorCode.Forbidden,
+			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, conflicting)));
+		AcceptedOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, sender.Request));
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, conflicting)));
+	}
+
+	[Fact]
 	public async Task AcceptedOperation_IsStillRecognized_AfterTheSenderIsRemovedFromTheChat()
 	{
 		MembershipTestContext context = new(fixture);
