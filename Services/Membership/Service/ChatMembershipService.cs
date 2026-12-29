@@ -431,7 +431,9 @@ public sealed class ChatMembershipService(
 		long? startedAt = null;
 		foreach (int target in targets)
 		{
-			SyncAccountEntity account = await accounts.GetOrCreateActiveAccountAsync(db, target, context.Now, ct);
+			await accounts.GetOrCreateActiveAccountAsync(db, target, context.Now, ct);
+			// A new account has no membership here, so its fresh start never waits for this chat's counter.
+			SyncAccountEntity account = (await LockActiveAccountsAsync([target], ct))[target];
 
 			// Fresh start (stage 06): this phone's CURRENT context is excluded from this legacy chat, so
 			// granting it a stint here would hand the successor context rights over a chat its own

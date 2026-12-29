@@ -106,9 +106,10 @@ accounts' `SyncAccountCatalogCounters` rows, in ascending legacy user id**. Ever
 inside `TrustedMutation`, so a concurrent revoke of the caller serializes against the write and the
 broadcast only ever runs after a successful commit.
 
-- **Memberships and fresh starts.** Creation, addition and first projection lock the participants
-  receiving memberships with `FOR SHARE` in account ID order before the device, session and chat counter.
-  Only current accounts qualify. A fresh start takes `FOR NO KEY UPDATE` on the account, so it waits for
+- **Memberships and fresh starts.** Creation, addition and first projection lock participants' existing
+  active accounts with `FOR SHARE` in account ID order before the device, session and chat counter.
+  An addition also locks each target's active account after provisioning to cover accounts created
+  since the initial locks. A fresh start takes `FOR NO KEY UPDATE` on the account, so it waits for
   the membership and legacy chat link to commit before recording positions and exclusions. This lock
   still allows a writer holding a chat counter to check its foreign keys.
 

@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Database.Context;
+using Database.Entities;
 using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -71,6 +72,60 @@ public class AccountLockOrderTests(DatabaseFixture fixture)
 		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(
 			m => m.ChatId == sent.Message.ChatId && m.AccountId == group.Outsider.Account.Id);
 		Assert.Equal(long.Parse(sent.Message.MessageSequence), stint.LastMessageSequenceAtAccountEnd);
+	}
+
+	[Fact]
+	public async Task AFreshStart_WaitsForAnAddition_WhenTheAccountAppearsAfterTheInitialLocks()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		var sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "before the addition");
+		UserEntity target = new($"Test {Guid.NewGuid():N}", MembershipTestContext.NewPhone());
+		db.Users.Add(target);
+		await db.SaveChangesAsync();
+		await MembershipTestContext.BefriendAsync(db, group.Founder.LegacyUserId, target.Id);
+		var credential = await fixture.BootstrapAsync(target.Id);
+		await using AppDbContext starter = context.CreateContext();
+		SyncAccountProvisioningService accounts = new();
+		SyncAccountEntity? account = null;
+		Task<SyncAccountEntity>? start = null;
+		await using AppDbContext writer = fixture.CreateContext(new BeforeChatLock(async () =>
+		{
+			account = await accounts.GetOrCreateActiveAccountAsync(db, target.Id, context.Clock.GetUtcNow().UtcDateTime);
+		}), new BeforeCommit(async holder =>
+		{
+			Assert.NotNull(account);
+			start = accounts.StartNewAccountContextAsync(
+				starter, credential, $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
+			await WaitUntilBlockedByAsync(holder);
+		}));
+
+		var add = await context.Membership(writer).AddMembersAsync(group.Founder.Principal, group.Chat.Id, [target.Id]);
+		Assert.True(add.IsSuccess);
+		SyncAccountEntity fresh = await start!;
+
+		Assert.True(await db.SyncLegacyContextExclusions.AnyAsync(e => e.AccountId == fresh.Id && e.LegacyChatId == group.Chat.Id));
+		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(
+			m => m.ChatId == sent.Message.ChatId && m.AccountId == account!.Id);
+		Assert.Equal(long.Parse(sent.Message.MessageSequence), stint.LastMessageSequenceAtAccountEnd);
+	}
+
+	private sealed class BeforeChatLock(Func<Task> action) : DbCommandInterceptor
+	{
+		private bool _done;
+
+		public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+			DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+		{
+			if (!_done && command.CommandText.Contains("FROM \"SyncChatSequenceCounters\"") && command.CommandText.Contains("FOR UPDATE"))
+			{
+				_done = true;
+				await action();
+			}
+
+			return result;
+		}
 	}
 
 	private sealed class BeforeCommit(Func<AppDbContext, Task> action) : DbTransactionInterceptor
