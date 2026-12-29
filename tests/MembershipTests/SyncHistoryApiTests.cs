@@ -334,6 +334,8 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 
 		if (corrupt)
 		{
+			// Establish the secret while the key still opens, even on an otherwise empty database.
+			await MasterSecretCheckTests.CheckOf(context.MasterSecrets).EstablishAsync(db);
 			SyncMessageKeyEntity key = await db.SyncMessageKeys.SingleAsync(k => k.MessageId == sent.Message.MessageId);
 			byte[] tag = key.Tag.ToArray();
 			tag[0] ^= 0x80;
@@ -584,6 +586,7 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Equal(MembershipState.Frozen, membership.Membership!.State);
 		// "Resolve archive metadata/status at the named snapshot, not today's state."
 		Assert.Equal(boundary.Scope!.MembershipId, membership.Membership.MetadataSnapshotId);
+		Assert.NotEmpty(membership.Membership.AllowedRanges);
 		Assert.All(membership.Membership.AllowedRanges, range => Assert.NotNull(range.FrozenAtChangeSequence));
 
 		// The removed subject learns that it was removed, never by whom.
@@ -794,9 +797,11 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public async Task AMessageWhoseKeyWaitsForItsMasterSecret_HoldsThePage_AndArrivesOnTheSameRequestLater(bool delta)
+	[InlineData(false, false)]
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public async Task AMessageWhoseKeyWaitsForItsMasterSecret_HoldsThePage_AndArrivesOnTheSameRequestLater(bool delta, bool hasCheck)
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -827,7 +832,14 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.False(opening.Value!.Complete);
 		Assert.Equal([first.Message.MessageId], MessagesOf(opening.Value));
 
-		await SetKeyVersionAsync("v2");
+		string missingVersion = Guid.NewGuid().ToString("N");
+		if (hasCheck)
+		{
+			db.SyncMasterKeyChecks.Add(new SyncMasterKeyCheckEntity(missingVersion, new byte[30], new byte[12], new byte[16], DateTime.UtcNow));
+			await db.SaveChangesAsync();
+		}
+
+		await SetKeyVersionAsync(missingVersion);
 		SyncResult<SyncPage> held = await ReadAsync(opening.Value.NextCursor, 50);
 		Assert.Equal(SyncErrorCode.Unavailable, held.Failure?.Code);
 
@@ -838,15 +850,14 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Equal([waiting.Message.MessageId], MessagesOf(arrived.Value));
 
 		// A retry of an already answered page is held the same way instead of coming back without the message.
-		await SetKeyVersionAsync("v2");
+		await SetKeyVersionAsync(missingVersion);
 		Assert.Equal(SyncErrorCode.Unavailable, (await ReadAsync(opening.Value.NextCursor, 50)).Failure?.Code);
 
 		static string[] MessagesOf(SyncPage page) =>
 			[.. page.Changes.Where(c => c.Kind == ChangeKind.Message).Select(c => c.Message!.Message.MessageId)];
 
-		// Two records carry the version, as after a rotation; the first of them is not asked for again.
 		Task SetKeyVersionAsync(string version) => db.SyncMessageKeys
-			.Where(k => k.MessageId == waiting.Message.MessageId || k.MessageId == first.Message.MessageId)
+			.Where(k => k.MessageId == waiting.Message.MessageId || (!hasCheck && k.MessageId == first.Message.MessageId))
 			.ExecuteUpdateAsync(set => set.SetProperty(k => k.KeyVersion, version));
 	}
 

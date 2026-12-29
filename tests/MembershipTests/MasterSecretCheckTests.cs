@@ -290,7 +290,7 @@ public class MasterSecretCheckTests(DatabaseFixture fixture)
 
 	private static string NewVersion() => Guid.NewGuid().ToString("N");
 
-	private static MasterSecretCheck CheckOf(IMasterSecretProvider secrets) =>
+	internal static MasterSecretCheck CheckOf(IMasterSecretProvider secrets) =>
 		new(secrets, TimeProvider.System, NullLogger<MasterSecretCheck>.Instance);
 
 	private static ServiceProvider Provider(SecretDirectory directory, string version, Func<AppDbContext> database)
