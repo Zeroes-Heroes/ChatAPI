@@ -255,3 +255,8 @@ tables. Downgrade requires all stored values to fit the former 100-character col
 `20261229104354_WidenOutboxSecondaryId` widens `SyncOutbox.SecondaryId` from 100 to 150 characters,
 so it holds a full 128-character local instance ID. Apply it before the replicas that rely on it.
 Downgrade requires all stored values to fit 100 characters.
+
+`20261229110004_RecordMembershipPositionAtAccountEnd` adds the nullable
+`SyncMemberships.LastMessageSequenceAtAccountEnd`. A fresh start fills it for each open membership of the
+context it ends. Apply it before any replica that reads or writes the column. Existing rows stay null and
+keep the answer by time.

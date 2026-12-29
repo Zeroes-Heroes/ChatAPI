@@ -224,11 +224,10 @@ public sealed class ChatAccessAuthority(
 				.Where(w => w.FromUtc is null || w.FromUtc <= ended)
 				.Select(w => w with { ThroughUtc = w.ThroughUtc is DateTime through && through < ended ? through : ended, IsFrozen = true })];
 
-			// A fresh start ends the account, not its stints, so it records no position in this chat: the
-			// last message accepted by that moment stands in for one.
-			long lastSequence = await db.SyncMessages.AsNoTracking()
-				.Where(m => m.ChatId == chatId && m.CreatedAtUtc <= ended)
-				.MaxAsync(m => (long?)m.MessageSequence, ct) ?? 0;
+			long lastSequence = byAccount.Max(s => s.Stint.LastMessageSequenceAtAccountEnd)
+				?? await db.SyncMessages.AsNoTracking()
+					.Where(m => m.ChatId == chatId && m.CreatedAtUtc <= ended)
+					.MaxAsync(m => (long?)m.MessageSequence, ct) ?? 0;
 			MessageSequenceRange[] ranges = [.. access.Ranges
 				.Where(r => r.From <= lastSequence)
 				.Select(r => r with { Through = Math.Min(r.Through ?? lastSequence, lastSequence), IsFrozen = true })];

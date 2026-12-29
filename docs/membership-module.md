@@ -4,7 +4,7 @@ Stage 07 only (plan/07-membership.md). Adds `Services/Membership/` - the single 
 chat/membership model and the single shared access check behind every reachable surface - and wires it
 into the entrypoints that exist today: `POST /chat/create-chat`, the new `POST /chat/add-members`,
 `POST /chat/remove-member`, `POST /chat/leave`, `GET /chat/get-chats`, the hub's
-`chat-entered` and its reconnect sweep, and the push fan-out. Key grants are stages 11-13.
+`chat-entered`, and the push fan-out.
 
 > Stage 08 extends this module: `POST /chat/add-members` now carries the shared period, `FreezeAsync`
 > captures the archive's metadata/status snapshots, and `ChatAccess.Windows` folds in the shared windows.
@@ -71,17 +71,16 @@ A v1 message is never ordered against a membership change by time: replicas have
 changes can carry the same time. Acceptance, addition, removal and departure all take their positions under
 the chat's counter row, so a message accepted after a removal lies beyond the removed member's range
 whatever either was stamped with. Live delivery, push, unread, recipient sets, shared history and the freeze
-all ask `PermitsSequence`/`RangeAt`. A superseded context (fresh start) has no position of its own end, so
-its ranges are cut at the last message accepted by that moment; that answer only counts recipients.
+all ask `PermitsSequence`/`RangeAt`. A fresh start records the last accepted message sequence on each open
+membership under the chat's counter lock. Recipient counts use that sequence to cap the superseded
+context's ranges. Only when the sequence is null do they use the last message dated at or before the
+context ended.
 
 Every write that orders a legacy message or a membership change by time reads the clock after taking the
 chat's counter row, so waiting for a competing write cannot leave the later one with the earlier time.
 
-**Message keys**: the same answer is the gate a key grant must pass. Stage 07 has no key-delivery path
-at all (`IMessageKeyProvisioningService.UnwrapForAuthorizedDelivery` still has no production caller), so
-this stage deliberately stubs nothing: stages 11-13 must call `GetForAccountAsync`/`GetAsync` and check
-`PermitsSequence` before unwrapping a key. That is a recorded obligation, not a protection this stage
-claims to provide.
+**Message keys.** Live delivery and sync pages use the permitted message ranges when delivering
+keys through `IMessageKeyProvisioningService.UnwrapForAuthorizedDelivery`.
 
 ## Why a removed participant keeps its legacy row
 
@@ -96,7 +95,6 @@ rights list any more - which is exactly why every surface now goes through the a
 | `sync-send-message` | - | active stint, re-checked **inside** the write transaction under the chat lock |
 | live recipients | legacy participants | `ActiveLegacyRecipientsAsync` (current contexts with an active stint) |
 | push | legacy participants | the participants whose open stint covers the message, decided when the push task is due (docs/push.md) |
-| reconnect sweep | every undelivered message | only messages this membership's windows permit |
 | `chat-entered` | marks everything Seen | registers presence only, and none in a frozen archive |
 | `message-status-update-received` | every status row of any chat | the status updates of the caller's own messages, and only with an active stint |
 

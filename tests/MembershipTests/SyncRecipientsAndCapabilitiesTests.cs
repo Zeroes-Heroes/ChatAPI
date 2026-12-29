@@ -220,6 +220,39 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task AFreshStart_KeepsTheRecipientOfAMessageAcceptedBeforeIt_WithALaterTimestamp()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime ended = context.Clock.GetUtcNow().UtcDateTime;
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "before the fresh start");
+
+		await new SyncAccountProvisioningService().StartNewAccountContextAsync(
+			db, await fixture.BootstrapAsync(group.Third.LegacyUserId), $"fresh-{Guid.NewGuid():N}", ended);
+
+		MessageDelivery delivery = await HistoryDeliveryAsync(context, db, group.Founder, group.Chat.Id, sent, "conn-before-start");
+		Assert.Equal(Sorted(group.Second, group.Third), delivery.RecipientAccountContextIds);
+	}
+
+	[Fact]
+	public async Task AFreshStart_ExcludesTheOldContextFromAMessageAcceptedAfterIt_WithAnEarlierTimestamp()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime ended = context.Clock.GetUtcNow().UtcDateTime.AddMinutes(1);
+		await new SyncAccountProvisioningService().StartNewAccountContextAsync(
+			db, await fixture.BootstrapAsync(group.Third.LegacyUserId), $"fresh-{Guid.NewGuid():N}", ended);
+
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "after the fresh start");
+
+		MessageDelivery delivery = await HistoryDeliveryAsync(context, db, group.Founder, group.Chat.Id, sent, "conn-after-start");
+		Assert.Equal(Sorted(group.Second), delivery.RecipientAccountContextIds);
+	}
+
+	[Fact]
 	public async Task AFreshContextsState_NamesTheSupersededContext_OnlyToTheAuthor_AndReplacesItInTheSetAndStates()
 	{
 		MembershipTestContext context = new(fixture);

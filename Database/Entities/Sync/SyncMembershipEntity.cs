@@ -35,6 +35,8 @@ public class SyncMembershipEntity
 
 	public DateTime? EndedAtUtc { get; set; }
 
+	public long? LastMessageSequenceAtAccountEnd { get; set; }
+
 	public SyncMembershipEndReason? EndReason { get; set; }
 
 	/// <summary>Who removed this member; null when the member left on their own or the stint is still active.</summary>

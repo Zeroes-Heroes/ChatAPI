@@ -1202,6 +1202,9 @@ namespace Database.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<long?>("LastMessageSequenceAtAccountEnd")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime?>("LegacyHistoryFromUtc")
                         .HasColumnType("timestamp with time zone");
 

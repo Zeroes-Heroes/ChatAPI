@@ -78,13 +78,10 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 			throw new SessionNotTrustedException("No active account context exists for this identity.");
 		}
 
-		// Same account row lock, same order, as every other trust mutation (see
-		// DeviceTrustService.RevokeDeviceAsync's own doc comment) - a concurrent enrollment/revocation
-		// for the context being ended serializes against this instead of interleaving with it. It is
-		// also what serializes two concurrent retries of the SAME operation: the loser only looks for
-		// the operation's outcome below after the winner has committed it.
+		// NO KEY UPDATE serialises trust changes and retries but lets a writer holding a chat
+		// counter check its foreign keys to this account while we wait for that counter.
 		await db.SyncAccounts
-			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {currentId} FOR UPDATE""")
+			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {currentId} FOR NO KEY UPDATE""")
 			.AsNoTracking()
 			.SingleAsync(ct);
 		await credential.RequireCurrentAsync(db, null, ct);
@@ -142,6 +139,22 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 		{
 			throw new SessionNotTrustedException("The account context was concurrently superseded.");
 		}
+
+		// Acceptance holds the counter while resolving recipients. Lock counters in chat id order
+		// before touching memberships so concurrent fresh starts in shared chats take the same order.
+		await db.Database.ExecuteSqlInterpolatedAsync($"""
+			WITH locked AS (
+				SELECT m."Id", c."NextMessageSequence"
+				FROM "SyncChatSequenceCounters" c
+				JOIN "SyncMemberships" m ON m."ChatId" = c."ChatId"
+				WHERE m."AccountId" = {currentId} AND m."EndedAtUtc" IS NULL
+				ORDER BY c."ChatId" COLLATE "C" FOR UPDATE OF c
+			)
+			UPDATE "SyncMemberships" m
+			SET "LastMessageSequenceAtAccountEnd" = locked."NextMessageSequence" - 1
+			FROM locked
+			WHERE m."Id" = locked."Id" AND m."EndedAtUtc" IS NULL
+			""", ct);
 
 		SyncAccountEntity fresh = new(Base64Url.Encode(RandomNumberGenerator.GetBytes(AccountIdLength)), legacyUserId, now)
 		{
