@@ -237,17 +237,15 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 	}
 
 	/// <summary>
-	/// Publishes committed status marks only to authors still active in the chat after the commit.
+	/// Publishes committed status marks only for messages whose authors see live statuses in history.
 	/// <see cref="IMessageStatusService"/> has already committed the marks, so a crash costs a live event
 	/// and never a status - the next chat list / history read re-derives it from the committed rows.
 	/// </summary>
 	private async Task PublishStatusMarksAsync(
-		IAccountContextBoundary contextBoundary, IChatAccessAuthority accessAuthority,
+		IAccountContextBoundary contextBoundary, IMessageStatusService statusService,
 		int legacyChatId, IReadOnlyList<RecipientStatusMark> marks)
 	{
-		HashSet<int> activeAuthors = [.. await accessAuthority.ActiveLegacyRecipientsAsync(
-			legacyChatId, [.. marks.Select(m => m.AuthorLegacyUserId).Distinct()], Context.ConnectionAborted)];
-		foreach (RecipientStatusMark mark in marks.Where(m => activeAuthors.Contains(m.AuthorLegacyUserId)))
+		foreach (RecipientStatusMark mark in await statusService.FilterLiveMarksAsync(legacyChatId, marks, Context.ConnectionAborted))
 		{
 			MessageStatusUpdateEvent statusUpdate = new(
 				legacyChatId, mark.RecipientLegacyUserId, mark.IsSeen ? MessageStatus.Seen : MessageStatus.Received,
@@ -332,8 +330,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return null;
 		}
 
-		await PublishStatusMarksAsync(
-			contextBoundary, serviceProvider.GetRequiredService<IChatAccessAuthority>(), batch.ChatId, result.Data.Marks);
+		await PublishStatusMarksAsync(contextBoundary, statusService, batch.ChatId, result.Data.Marks);
 
 		// After the broadcast, like every other answer here: the outcomes describe committed state, and
 		// the caller learns them only once that state is really published.
@@ -451,7 +448,7 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		// The OwnSend marks describe committed state, so they are published only after the commit.
 		await PublishStatusMarksAsync(
 			serviceProvider.GetRequiredService<IAccountContextBoundary>(),
-			serviceProvider.GetRequiredService<IChatAccessAuthority>(),
+			serviceProvider.GetRequiredService<IMessageStatusService>(),
 			LegacyChatIdOf(request!.Scope?.ChatId),
 			result.Data.OwnSendSeen);
 

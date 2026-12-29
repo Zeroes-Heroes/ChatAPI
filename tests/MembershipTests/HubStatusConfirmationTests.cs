@@ -108,6 +108,57 @@ public class HubStatusConfirmationTests(DatabaseFixture fixture)
 		Assert.Equal(active.Id, Assert.Single(Assert.IsType<MessageStatusUpdateEvent>(status.Payload).MessageIds));
 	}
 
+	[Theory]
+	[InlineData(MessageStatus.Received)]
+	[InlineData(MessageStatus.Seen)]
+	public async Task RejoinWithoutHistory_PublishesOnlyStatusesOfNewMessages(MessageStatus status)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		MessageEntity archived = await MembershipTestContext.SendLegacyAsync(
+			db, group.Chat, group.Second.LegacyUserId, "before", context.Clock.GetUtcNow().UtcDateTime);
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Second.LegacyUserId])).IsSuccess);
+		MessageEntity current = await MembershipTestContext.SendLegacyAsync(
+			db, group.Chat, group.Second.LegacyUserId, "after", context.Clock.GetUtcNow().UtcDateTime);
+
+		context.Clock.Advance(TimeSpan.FromHours(1));
+		if (status == MessageStatus.Received)
+		{
+			await OnHubAsync(context, group.Third, async hub =>
+			{
+				hub.Clients = (IHubCallerClients)context.Hub.Clients;
+				await hub.ReportMessageReceipts(new MessageReceiptBatch
+				{
+					ChatId = group.Chat.Id,
+					Receipts =
+					[
+						new() { MessageId = archived.Id, Kind = (int)ReceiptKind.Received },
+						new() { MessageId = current.Id, Kind = (int)ReceiptKind.Received },
+					],
+				});
+			});
+		}
+		else
+		{
+			Assert.True((await context.Membership(db).AddMembersAsync(
+				group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId],
+				new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0))).IsSuccess);
+		}
+
+		int recipient = status == MessageStatus.Received ? group.Third.LegacyUserId : group.Outsider.LegacyUserId;
+		Assert.True(await db.MessagesStatus.AnyAsync(s => s.MessageId == archived.Id
+			&& s.ReceiverId == recipient && s.Status == status));
+		SentEvent sent = Assert.Single(context.Hub.Sent, e => e.Event == "message-status-update");
+		Assert.Equal(group.Second.LegacyUserId.ToString(), Assert.Single(sent.Audience));
+		Assert.Equal(current.Id, Assert.Single(Assert.IsType<MessageStatusUpdateEvent>(sent.Payload).MessageIds));
+	}
+
 	[Fact]
 	public async Task OnlyTheAuthor_ConfirmsTheStatusUpdatesOfItsOwnMessages()
 	{

@@ -1091,16 +1091,14 @@ public sealed class ChatMembershipService(
 	}
 
 	/// <summary>
-	/// Tells each active author that the just-added member counts as having Seen their shared older messages
+	/// Reports the added member's Seen marks only for shared messages whose authors see live statuses
 	/// (MESSAGE_SYNC_ANALYSIS.md: "Тази промяна се отразява в разрешените статуси при останалите
 	/// участници"). Strictly after the commit, exactly like every other broadcast here, so a rolled-back
 	/// add publishes nothing.
 	/// </summary>
 	private async Task BroadcastSharedHistorySeenAsync(int legacyChatId, IReadOnlyList<RecipientStatusMark> marks, CancellationToken ct)
 	{
-		HashSet<int> activeAuthors = [.. await accessAuthority.ActiveLegacyRecipientsAsync(
-			legacyChatId, [.. marks.Select(m => m.AuthorLegacyUserId).Distinct()], ct)];
-		foreach (RecipientStatusMark mark in marks.Where(m => activeAuthors.Contains(m.AuthorLegacyUserId)))
+		foreach (RecipientStatusMark mark in await statuses.FilterLiveMarksAsync(legacyChatId, marks, ct))
 		{
 			Hubs.Models.MessageStatusUpdateEvent statusUpdate = new(
 				legacyChatId, mark.RecipientLegacyUserId, MessageStatus.Seen, mark.AtUtc, [.. mark.LegacyMessageIds]);

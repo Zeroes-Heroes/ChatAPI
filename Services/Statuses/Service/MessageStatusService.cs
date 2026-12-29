@@ -274,6 +274,39 @@ public sealed partial class MessageStatusService(
 		return state;
 	}
 
+	public async Task<IReadOnlyList<RecipientStatusMark>> FilterLiveMarksAsync(
+		int legacyChatId, IReadOnlyList<RecipientStatusMark> marks, CancellationToken ct = default)
+	{
+		string chatId = SyncChatIdentity.IdOf(legacyChatId);
+		if (marks.Count == 0 || !await db.SyncChats.AsNoTracking().AnyAsync(c => c.Id == chatId, ct))
+		{
+			return marks;
+		}
+
+		Dictionary<int, LegacyMessage> messages = await MessagesOfAsync(
+			legacyChatId, [.. marks.SelectMany(m => m.LegacyMessageIds).Distinct()], ct);
+		Dictionary<int, ChatAccess> authors = (await accessAuthority.DescribeParticipantsAsync(legacyChatId, ct))
+			.ToDictionary(p => p.LegacyUserId, p => p.Access);
+
+		List<RecipientStatusMark> live = [];
+		foreach (RecipientStatusMark mark in marks)
+		{
+			if (!authors.TryGetValue(mark.AuthorLegacyUserId, out ChatAccess? access))
+			{
+				continue;
+			}
+
+			int[] ids = [.. mark.LegacyMessageIds.Where(id => messages.TryGetValue(id, out LegacyMessage? message)
+				&& access.WindowAt(message.CreatedAt) is { IsFrozen: false })];
+			if (ids.Length > 0)
+			{
+				live.Add(mark with { LegacyMessageIds = ids });
+			}
+		}
+
+		return live;
+	}
+
 	public async Task<IReadOnlyList<RecipientStatusMark>> MarkHistorySharedSeenAsync(
 		string membershipId, string accountId, int legacyChatId, int targetLegacyUserId, DateTime atUtc,
 		IReadOnlyCollection<int> legacyMessageIds, CancellationToken ct = default)

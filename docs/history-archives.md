@@ -33,7 +33,7 @@ not send the field changes nothing.
 The same transaction marks shared messages from other people logically **Seen** for the added member.
 For legacy messages, the new membership keeps the earliest Seen time across the person's memberships
 and `MessagesStatus`. After the commit, the server sends `message-status-update` for a new public Seen
-only if the author is still an active member of the chat.
+only for messages covered by a non-frozen history window of the author.
 Shared messages produce no unread and no "new incoming" notification.
 Message rows and their keys are never touched.
 

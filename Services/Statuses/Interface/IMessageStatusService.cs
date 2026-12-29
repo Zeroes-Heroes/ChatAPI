@@ -79,6 +79,10 @@ public interface IMessageStatusService
 	Task<Result<ReceiptBatchResult>> AcceptReceiptsAsync(
 		ClaimsPrincipal caller, int legacyChatId, IReadOnlyCollection<MessageReceipt> receipts, CancellationToken ct = default);
 
+	/// <summary>After commit, keep only messages whose authors see live statuses in history.</summary>
+	Task<IReadOnlyList<RecipientStatusMark>> FilterLiveMarksAsync(
+		int legacyChatId, IReadOnlyList<RecipientStatusMark> marks, CancellationToken ct = default);
+
 	/// <summary>
 	/// The status half of accepting a new message, called INSIDE the sender's own write transaction
 	/// (which already holds the chat row): it increments every eligible recipient's unread and marks the
