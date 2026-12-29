@@ -1,9 +1,11 @@
+using System.Data.Common;
 using System.Security.Claims;
 using Database.Context;
 using Database.Entities;
 using Database.Entities.Sync;
 using Database.Enums;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Contacts.Interface;
 using Services.Contacts.Models;
@@ -306,6 +308,73 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		Assert.False((await MembershipTestContext.Relations(db).BlocksBetweenAsync(blocked.LegacyUserId, blocker.LegacyUserId)).AnyBlock);
 		Assert.Equal(FriendshipStatus.Rejected, (await db.Friendships.AsNoTracking()
 			.SingleAsync(f => f.SenderUserId == blocked.LegacyUserId && f.TargetUserId == blocker.LegacyUserId)).Status);
+	}
+
+	private sealed class AfterFirstRead(Func<Task> action) : DbCommandInterceptor
+	{
+		public int Reads { get; private set; }
+
+		public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+			DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+		{
+			if (++Reads == 1)
+			{
+				await action();
+			}
+
+			return result;
+		}
+	}
+
+	[Fact]
+	public async Task RemovalThenUnblock_DuringTheCorrespondenceCheck_KeepsCorrespondenceSuspended()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember blocker = await context.CreateMemberAsync(db);
+		TestMember blocked = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, blocked.LegacyUserId, blocker.LegacyUserId);
+		IPersonalRelationService relations = context.PersonalRelations(db);
+		Assert.True((await relations.BlockAsync(blocker.Principal, blocked.LegacyUserId)).IsSuccess);
+
+		AfterFirstRead change = new(async () =>
+		{
+			Assert.True((await relations.RemoveContactAsync(blocked.Principal, blocker.LegacyUserId)).IsSuccess);
+			Assert.True((await relations.UnblockAsync(blocker.Principal, blocked.LegacyUserId)).IsSuccess);
+		});
+		await using AppDbContext read = fixture.CreateContext(change);
+		IReadOnlySet<int> suspended = await MembershipTestContext.Relations(read)
+			.SuspendedCorrespondentsAsync(blocked.LegacyUserId, [blocker.LegacyUserId]);
+
+		Assert.Contains(blocker.LegacyUserId, suspended);
+		Assert.Equal(1, change.Reads);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task RemovingALegacyBlockedContact_DuringABlockRead_PreservesTheBlock(bool allBlocks)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember blocker = await context.CreateMemberAsync(db);
+		TestMember blocked = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BlockAsync(db, blocker.LegacyUserId, blocked.LegacyUserId);
+
+		AfterFirstRead change = new(async () =>
+		{
+			Assert.True((await context.PersonalRelations(db).RemoveContactAsync(blocked.Principal, blocker.LegacyUserId)).IsSuccess);
+		});
+		await using AppDbContext read = fixture.CreateContext(change);
+		IPersonalRelationDirectory directory = MembershipTestContext.Relations(read);
+		IReadOnlyDictionary<int, PersonalBlockPair> blocks = allBlocks
+			? await directory.AllBlocksAsync(blocked.LegacyUserId)
+			: await directory.BlocksBetweenAsync(blocked.LegacyUserId, [blocker.LegacyUserId]);
+
+		Assert.True(blocks.TryGetValue(blocker.LegacyUserId, out PersonalBlockPair pair));
+		Assert.True(pair.SubjectBlockedViewer);
+		Assert.False(pair.ViewerBlockedSubject);
+		Assert.Equal(1, change.Reads);
 	}
 
 	[Fact]

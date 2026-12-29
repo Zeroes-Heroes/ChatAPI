@@ -41,8 +41,8 @@ public interface IPersonalRelationDirectory
 	/// Of <paramref name="candidateLegacyUserIds"/>, the ones that may NOT exchange new personal
 	/// correspondence with <paramref name="viewerLegacyUserId"/>: someone either side has blocked, or
 	/// someone who is not a current (accepted) contact at all - "Блокиране или премахване на контакт
-	/// прекратява новата лична кореспонденция". Answered for the whole set in two queries, because the
-	/// chat-list surface asks it for every personal chat at once.
+	/// прекратява новата лична кореспонденция". One statement checks accepted friendships and both
+	/// block sources for the whole set.
 	///
 	/// This is about PERSONAL chats only. A group is never gated by it ("Личното блокиране запазва
 	/// активното участие и кореспонденцията в общи групи"), which is why the chat's own kind - not this

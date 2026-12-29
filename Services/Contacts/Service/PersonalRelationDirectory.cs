@@ -9,6 +9,26 @@ namespace Services.Contacts.Service;
 /// <summary>See <see cref="IPersonalRelationDirectory"/> for the two sources this unions and why.</summary>
 public sealed class PersonalRelationDirectory(AppDbContext db) : IPersonalRelationDirectory
 {
+	private sealed class Block
+	{
+		public int BlockerUserId { get; init; }
+		public int SubjectUserId { get; init; }
+	}
+
+	// Only the target could block a legacy request. Removal can transfer that block to
+	// SyncPersonalBlocks in one commit, so both sources must share a statement snapshot.
+	private IQueryable<Block> ActiveBlocks() =>
+		db.Friendships.AsNoTracking()
+			.Where(f => f.Status == FriendshipStatus.Blocked)
+			.Select(f => new Block { BlockerUserId = f.TargetUserId, SubjectUserId = f.SenderUserId })
+			.Concat(db.SyncPersonalBlocks.AsNoTracking()
+				.Where(b => b.LiftedAtUtc == null)
+				.Select(b => new Block { BlockerUserId = b.BlockerUserId, SubjectUserId = b.SubjectUserId }));
+
+	private IQueryable<Block> BlocksBetween(int viewerLegacyUserId, int[] candidates) =>
+		ActiveBlocks().Where(b => (b.BlockerUserId == viewerLegacyUserId && candidates.Contains(b.SubjectUserId))
+			|| (b.SubjectUserId == viewerLegacyUserId && candidates.Contains(b.BlockerUserId)));
+
 	public async Task<IReadOnlyDictionary<int, PersonalBlockPair>> BlocksBetweenAsync(
 		int viewerLegacyUserId, IReadOnlyCollection<int> candidateLegacyUserIds, CancellationToken ct = default)
 	{
@@ -25,55 +45,7 @@ public sealed class PersonalRelationDirectory(AppDbContext db) : IPersonalRelati
 			return result;
 		}
 
-		HashSet<int> blockedByViewer = [];
-		HashSet<int> blockedViewer = [];
-
-		var rows = await db.SyncPersonalBlocks.AsNoTracking()
-			.Where(b => b.LiftedAtUtc == null
-				&& ((b.BlockerUserId == viewerLegacyUserId && candidates.Contains(b.SubjectUserId))
-					|| (b.SubjectUserId == viewerLegacyUserId && candidates.Contains(b.BlockerUserId))))
-			.Select(b => new { b.BlockerUserId, b.SubjectUserId })
-			.ToListAsync(ct);
-
-		foreach (var row in rows)
-		{
-			if (row.BlockerUserId == viewerLegacyUserId)
-			{
-				blockedByViewer.Add(row.SubjectUserId);
-			}
-			else
-			{
-				blockedViewer.Add(row.BlockerUserId);
-			}
-		}
-
-		// Legacy rows that reached Blocked before this stage: the blocker is the row's TargetUserId,
-		// because that status could only ever be set by the request's target (see the interface's own doc
-		// comment). No backfill is needed precisely because they are read here.
-		var legacy = await db.Friendships.AsNoTracking()
-			.Where(f => f.Status == FriendshipStatus.Blocked
-				&& ((f.SenderUserId == viewerLegacyUserId && candidates.Contains(f.TargetUserId))
-					|| (f.TargetUserId == viewerLegacyUserId && candidates.Contains(f.SenderUserId))))
-			.Select(f => new { f.SenderUserId, f.TargetUserId })
-			.ToListAsync(ct);
-
-		foreach (var row in legacy)
-		{
-			if (row.TargetUserId == viewerLegacyUserId)
-			{
-				blockedByViewer.Add(row.SenderUserId);
-			}
-			else
-			{
-				blockedViewer.Add(row.TargetUserId);
-			}
-		}
-
-		foreach (int id in candidates)
-		{
-			result[id] = new PersonalBlockPair(blockedByViewer.Contains(id), blockedViewer.Contains(id));
-		}
-
+		AddBlocks(result, viewerLegacyUserId, await BlocksBetween(viewerLegacyUserId, candidates).ToListAsync(ct));
 		return result;
 	}
 
@@ -85,19 +57,23 @@ public sealed class PersonalRelationDirectory(AppDbContext db) : IPersonalRelati
 
 	public async Task<IReadOnlyDictionary<int, PersonalBlockPair>> AllBlocksAsync(int viewerLegacyUserId, CancellationToken ct = default)
 	{
-		List<int> partners = await db.SyncPersonalBlocks.AsNoTracking()
-			.Where(b => b.LiftedAtUtc == null && (b.BlockerUserId == viewerLegacyUserId || b.SubjectUserId == viewerLegacyUserId))
-			.Select(b => b.BlockerUserId == viewerLegacyUserId ? b.SubjectUserId : b.BlockerUserId)
+		Dictionary<int, PersonalBlockPair> result = [];
+		List<Block> rows = await ActiveBlocks()
+			.Where(b => b.BlockerUserId == viewerLegacyUserId || b.SubjectUserId == viewerLegacyUserId)
 			.ToListAsync(ct);
+		AddBlocks(result, viewerLegacyUserId, rows);
+		return result;
+	}
 
-		// Same union as everywhere else in this type: a pre-stage-09 legacy Blocked row is a block too.
-		partners.AddRange(await db.Friendships.AsNoTracking()
-			.Where(f => f.Status == FriendshipStatus.Blocked
-				&& (f.SenderUserId == viewerLegacyUserId || f.TargetUserId == viewerLegacyUserId))
-			.Select(f => f.SenderUserId == viewerLegacyUserId ? f.TargetUserId : f.SenderUserId)
-			.ToListAsync(ct));
-
-		return await BlocksBetweenAsync(viewerLegacyUserId, [.. partners.Distinct()], ct);
+	private static void AddBlocks(Dictionary<int, PersonalBlockPair> result, int viewerLegacyUserId, List<Block> rows)
+	{
+		foreach (Block row in rows)
+		{
+			bool byViewer = row.BlockerUserId == viewerLegacyUserId;
+			int id = byViewer ? row.SubjectUserId : row.BlockerUserId;
+			PersonalBlockPair pair = result.GetValueOrDefault(id);
+			result[id] = byViewer ? pair with { ViewerBlockedSubject = true } : pair with { SubjectBlockedViewer = true };
+		}
 	}
 
 	public async Task<IReadOnlySet<int>> SuspendedCorrespondentsAsync(
@@ -115,19 +91,19 @@ public sealed class PersonalRelationDirectory(AppDbContext db) : IPersonalRelati
 		// AddFriend already treats as re-addable), so the gate is "currently accepted contact" rather than
 		// "no block". A pair with no row at all is likewise suspended; a personal chat can only have been
 		// created between accepted friends in the first place.
+		IQueryable<int> blocked = BlocksBetween(viewerLegacyUserId, candidates)
+			.Select(b => b.BlockerUserId == viewerLegacyUserId ? b.SubjectUserId : b.BlockerUserId);
 		HashSet<int> accepted = [.. await db.Friendships.AsNoTracking()
 			.Where(f => f.Status == FriendshipStatus.Accepted
 				&& ((f.SenderUserId == viewerLegacyUserId && candidates.Contains(f.TargetUserId))
 					|| (f.TargetUserId == viewerLegacyUserId && candidates.Contains(f.SenderUserId))))
 			.Select(f => f.SenderUserId == viewerLegacyUserId ? f.TargetUserId : f.SenderUserId)
+			.Except(blocked)
 			.ToListAsync(ct)];
-
-		IReadOnlyDictionary<int, PersonalBlockPair> blocks = await BlocksBetweenAsync(viewerLegacyUserId, candidates, ct);
 
 		foreach (int id in candidates)
 		{
-			bool blocked = blocks.TryGetValue(id, out PersonalBlockPair pair) && pair.AnyBlock;
-			if (blocked || !accepted.Contains(id))
+			if (!accepted.Contains(id))
 			{
 				suspended.Add(id);
 			}
