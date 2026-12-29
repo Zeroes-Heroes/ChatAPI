@@ -115,8 +115,9 @@ swallows an increment made on the other row.
 Both readers use it: `SyncProjection.RecipientStatesAsync` (live scopes — it emits one record per
 *person*, not per row) and `ChatMembershipService`'s frozen capture, so an archive freezes exactly the
 state the chat was showing. Frozen snapshots themselves stay immutable: nothing here ever writes to
-`SyncMembershipMessageStatusSnapshots`, and a frozen scope reads its own rows, which are already one
-per (membership, message, recipient) and need no fold.
+`SyncMembershipMessageStatusSnapshots`, and a frozen scope reads its own rows. For a missing version,
+the projection uses the current fold's version for the same message and person if the received time,
+seen time and seen reason all match the snapshot. Otherwise it reports `0` for that missing version.
 
 Consequences that are enforced structurally rather than by convention:
 

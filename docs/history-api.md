@@ -71,9 +71,10 @@ once, so subsequent syncs wait for every chat when the person has fewer than ten
 * The **membership snapshot** states an open grant with `SyncProtocol.OpenRangeEnd`, so messages accepted
   after the handshake are inside it; closed and frozen grants keep their own end.
 * A **frozen** scope resolves its metadata from `SyncMembershipMetadataSnapshot*` and its statuses from
-  `SyncMembershipMessageStatusSnapshots`, at its own snapshot - never at today's state. Stage 08 captured
-  that archive in legacy space; stage 13 needed the sequence-space half, so the freeze now writes both
-  (`ChatMembershipService.CaptureSequenceSpaceArchiveAsync`).
+  `SyncMembershipMessageStatusSnapshots`. If a status has no stored version, the page uses the current
+  folded version for that message and person only when the received time, seen time and seen reason
+  all match the snapshot. Otherwise the missing version is reported as `0`. The freeze captures both
+  legacy and sequence-space statuses (`ChatMembershipService.CaptureSequenceSpaceArchiveAsync`).
 * A **new grant for old history** moves the account's catalog position, so the fixed view is no longer
   current: the next page answers `RightsChanged`, the next handshake fixes a set that contains the newly
   permitted ranges, and the history surface downloads them from their start - "независимо от текущия

@@ -127,9 +127,10 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public async Task FrozenHistoryPage_ReturnsTheRecipientStatusVersionAtRemovalOrZeroIfMissing(bool missingVersion)
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public async Task FrozenHistoryPage_ReturnsTheRecipientStatusVersionAtRemovalOrZeroIfMissing(bool missingVersion, bool receivedLater)
 	{
 		MembershipTestContext context = new(fixture);
 		await using var db = context.CreateContext();
@@ -156,6 +157,16 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 				.Where(s => s.MembershipId == boundary.Scope!.MembershipId && s.MessageId == messageId && s.RecipientAccountId == recipientId)
 				.ExecuteUpdateAsync(set => set.SetProperty(s => s.Version, (long?)null)));
 		}
+		if (receivedLater)
+		{
+			context.Clock.Advance(TimeSpan.FromMinutes(1));
+			DateTime received = context.Clock.GetUtcNow().UtcDateTime;
+			Assert.Equal(1, await db.SyncMessageRecipientStates
+				.Where(s => s.MessageId == messageId && s.AccountId == recipientId)
+				.ExecuteUpdateAsync(set => set
+					.SetProperty(s => s.ReceivedAtUtc, received)
+					.SetProperty(s => s.Version, s => s.Version + 1)));
+		}
 
 		var page = await context.SyncPages(db).ReadHistoryAsync(
 			group.Second.Principal, new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
@@ -163,7 +174,8 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 		Assert.Null(page.Failure);
 		var change = Assert.Single(page.Value!.Changes, c => c.RecipientState is { } state
 			&& state.MessageId == messageId && state.RecipientAccountContextId == recipientId);
-		Assert.Equal(missingVersion ? "0" : version.ToString(), change.RecipientState!.Version);
+		Assert.Equal(missingVersion && receivedLater ? "0" : version.ToString(), change.RecipientState!.Version);
+		Assert.Null(change.RecipientState.ReceivedAtUtc);
 	}
 
 	[Fact]

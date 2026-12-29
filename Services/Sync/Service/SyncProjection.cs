@@ -271,9 +271,9 @@ public sealed class SyncProjection(
 	///
 	/// Exactly ONE record per (message, person) either way. The stored rows are per STINT, and a rejoined
 	/// person legitimately holds more than one of them for the same message, so the live branch folds them
-	/// through <see cref="PublicRecipientState"/> - the same fold the frozen capture uses. The frozen
-	/// branch needs no fold: a snapshot is keyed by (membership, message, recipient) and the scope names
-	/// one membership.
+	/// through <see cref="PublicRecipientState"/> - the same fold the frozen capture uses. A frozen
+	/// status can use the current fold's version only if its own version is missing and all public
+	/// values still match.
 	///
 	/// Part 4d adds ONE record beside that fold rather than changing it:
 	/// <see cref="MessageRecipientState.ScopeSeen"/>, what the SCOPE's own stint row says. It is the
@@ -290,12 +290,32 @@ public sealed class SyncProjection(
 				.Select(s => new { s.MessageId, s.RecipientAccountId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason })
 				.ToListAsync(ct);
 
+			string[] missing = [.. frozen.Where(s => s.Version is null).Select(s => s.MessageId).Distinct(StringComparer.Ordinal)];
+			Dictionary<(string, string), PublicRecipientState> current = [];
+			if (missing.Length > 0)
+			{
+				var statuses = await db.SyncMessageRecipientStates.AsNoTracking()
+					.Where(s => s.ChatId == scope.ChatId && missing.Contains(s.MessageId))
+					.Select(s => new
+					{
+						s.MessageId,
+						s.AccountId,
+						State = new PublicRecipientState(s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason, s.SeenAcceptedSequence),
+					})
+					.ToListAsync(ct);
+				current = statuses.GroupBy(s => (s.MessageId, s.AccountId), s => s.State)
+					.ToDictionary(g => g.Key, g => PublicRecipientState.Fold(g));
+			}
+
 			return frozen.ToLookup(
 				s => s.MessageId,
 				s => new MessageRecipientState(
 					s.MessageId,
 					s.RecipientAccountId,
-					Seq(s.Version ?? 0),
+					Seq(s.Version ?? (current.TryGetValue((s.MessageId, s.RecipientAccountId), out var state)
+						&& state.ReceivedAtUtc == s.ReceivedAtUtc
+						&& state.SeenAtUtc == s.SeenAtUtc
+						&& state.SeenReason == s.SeenReason ? state.Version : 0)),
 					s.ReceivedAtUtc is DateTime received ? RfcTimestamp.Format(received) : null,
 					Seen(s.SeenAtUtc, s.SeenReason)),
 				StringComparer.Ordinal);
