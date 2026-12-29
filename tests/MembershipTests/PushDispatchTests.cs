@@ -778,6 +778,63 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 	}
 
 	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task ARecipientWhoReadTheMessageOrWasRemovedDuringTheFirstSend_GetsNoPushOnTheSecondDevice(bool read)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember secondPhone = await context.AddDeviceAsync(db, group.Second);
+		await RegisterAsync(context, db, group.Second);
+		await RegisterAsync(context, db, secondPhone);
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		_sender.AfterSend = async () =>
+		{
+			_sender.AfterSend = null;
+			await using AppDbContext change = context.CreateContext();
+			if (read)
+			{
+				await SendAsync(context, change, group.Second, group.Chat.Id);
+			}
+			else
+			{
+				Assert.True((await context.Membership(change).RemoveMemberAsync(group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+			}
+		};
+
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Single(_sender.Sent);
+		Assert.Equal(SyncPushOutcome.Sent, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+	}
+
+	[Theory]
+	[InlineData(PresenceState.Unavailable, 2)]
+	[InlineData(PresenceState.Online, 1)]
+	public async Task PresenceChangedDuringTheFirstSend_StopsTheSecondDeviceOnlyWhenOnline(PresenceState state, int expected)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await RegisterAsync(context, db, group.Second);
+		await RegisterAsync(context, db, await context.AddDeviceAsync(db, group.Second));
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		_sender.AfterSend = () =>
+		{
+			_presence.States[group.Second.LegacyUserId] = state;
+			return Task.CompletedTask;
+		};
+
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Equal(expected, _sender.Sent.Count);
+		Assert.Equal(SyncPushOutcome.Sent, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+	}
+
+	[Theory]
 	[InlineData(SyncPushOutcome.Seen)]
 	[InlineData(SyncPushOutcome.NoRights)]
 	public async Task ARecipientWhoReadTheMessageOrWasRemovedMidDispatch_GetsNothing(SyncPushOutcome expected)

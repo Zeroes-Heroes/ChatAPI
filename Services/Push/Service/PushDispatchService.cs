@@ -123,28 +123,7 @@ public sealed class PushDispatchService(
 					continue;
 				}
 
-				IReadOnlyDictionary<int, PresenceState> states = await presence.GetRecipientPresenceAsync([userId], task.SubjectUserId);
-				DateTime now = timeProvider.GetUtcNow().UtcDateTime;
-				PresenceState state = states.TryGetValue(userId, out PresenceState s) ? s : PresenceState.Unavailable;
-				if (state == PresenceState.Online)
-				{
-					// Before one presence lifetime has passed, the last renewal may predate the event.
-					if (now < task.CreatedAtUtc.AddSeconds(presenceOptions.Value.TtlSeconds))
-					{
-						deferred = true;
-						continue;
-					}
-					Decide(userId, SyncPushOutcome.Online);
-					continue;
-				}
-
-				if (state == PresenceState.Unavailable)
-				{
-					deferred = true;
-					continue;
-				}
-
-				(bool anySent, string? error, bool leaseLost) = await SendToDevicesAsync(claim, task, userId, remaining, now, ct);
+				(SyncPushOutcome? result, string? error, bool leaseLost) = await SendToDevicesAsync(claim, task, rights, userId, remaining, ct);
 				if (leaseLost)
 				{
 					return PushDispatchOutcome.LeaseLost;
@@ -153,14 +132,19 @@ public sealed class PushDispatchService(
 				if (error is not null)
 				{
 					failure = error;
-					if (!anySent)
-					{
-						continue;
-					}
 				}
 
-				Decide(userId, error is not null ? SyncPushOutcome.SentToSome
-					: anySent ? SyncPushOutcome.Sent : SyncPushOutcome.NoEnabledDevice);
+				if (result is null)
+				{
+					deferred |= error is null;
+					continue;
+				}
+
+				Decide(userId, result.Value);
+				if (result is SyncPushOutcome.Online or SyncPushOutcome.Seen or SyncPushOutcome.NoRights)
+				{
+					continue;
+				}
 
 				// Recorded before the next person: a later failure of this task must not forget who already saw it.
 				if (!await SaveDecisionsAsync(claim, ct))
@@ -396,21 +380,39 @@ public sealed class PushDispatchService(
 	/// already showed. The lease is renewed before every send, so no other dispatcher can claim the task while
 	/// this one is still sending; once it is lost, nothing more is sent.
 	/// </summary>
-	private async Task<(bool AnySent, string? Error, bool LeaseLost)> SendToDevicesAsync(
-		PushTaskClaim claim, SyncPushTaskEntity task, int userId, IEnumerable<Device> devices, DateTime now, CancellationToken ct)
+	private async Task<(SyncPushOutcome? Outcome, string? Error, bool LeaseLost)> SendToDevicesAsync(
+		PushTaskClaim claim, SyncPushTaskEntity task, MessageRights? rights, int userId, List<Device> devices, CancellationToken ct)
 	{
 		bool anySent = false;
 		string? error = null;
-		string title = await TitleAsync(task, userId, ct);
+		string? title = null;
 
-		foreach (Device device in devices)
+		for (int i = 0; i < devices.Count; i++)
 		{
+			if (i > 0 && await RecheckAsync(task, rights, userId, [], ct) is SyncPushOutcome skipped)
+			{
+				return (anySent ? SyncPushOutcome.Sent : skipped, null, false);
+			}
+
+			IReadOnlyDictionary<int, PresenceState> states = await presence.GetRecipientPresenceAsync([userId], task.SubjectUserId);
+			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+			PresenceState state = states.TryGetValue(userId, out PresenceState s) ? s : PresenceState.Unavailable;
+			// Without an answer between two devices the Offline that started the sends still stands.
+			if (state != PresenceState.Offline && (i == 0 || state != PresenceState.Unavailable))
+			{
+				// Before one presence lifetime has passed, the last renewal may predate the event.
+				bool online = state == PresenceState.Online && now >= task.CreatedAtUtc.AddSeconds(presenceOptions.Value.TtlSeconds);
+				return (anySent ? SyncPushOutcome.Sent : online ? SyncPushOutcome.Online : null, null, false);
+			}
+
+			Device device = devices[i];
+			title ??= await TitleAsync(task, userId, ct);
 			PushMessage message = new(
 				title, PrivateBody, RouteOf(task.Kind), task.LegacyChatId?.ToString(CultureInfo.InvariantCulture), device.AccountId, $"push-{task.Id}");
 
 			if (!await store.RenewAsync(claim, ct))
 			{
-				return (anySent, error, true);
+				return (null, error, true);
 			}
 
 			var binding = await EnabledBindings()
@@ -445,7 +447,12 @@ public sealed class PushDispatchService(
 			}
 		}
 
-		return (anySent, error, false);
+		if (error is not null)
+		{
+			return (anySent ? SyncPushOutcome.SentToSome : null, error, false);
+		}
+
+		return (anySent ? SyncPushOutcome.Sent : SyncPushOutcome.NoEnabledDevice, null, false);
 	}
 
 	private async Task<string> TitleAsync(SyncPushTaskEntity task, int recipientUserId, CancellationToken ct) => task.Kind switch
