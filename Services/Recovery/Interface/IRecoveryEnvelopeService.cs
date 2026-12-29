@@ -54,8 +54,8 @@ public interface IRecoveryEnvelopeService
 
 	/// <summary>
 	/// Adds author keys to the escrow of a stored recovery version, which is what keeps authorship
-	/// created AFTER the one-time envelope snapshot recoverable. Append-only and idempotent; same
-	/// locks/trust rule as <see cref="StoreAsync"/>.
+	/// created AFTER the one-time envelope snapshot recoverable. Retries repair only damaged entries
+	/// under a verified master secret. Uses the same locks/trust rule as <see cref="StoreAsync"/>.
 	/// </summary>
 	/// <exception cref="RecoveryEnvelopeInvalidException">Malformed entry, or a version this account context does not have.</exception>
 	Task<int> StoreAuthorKeyEscrowsAsync(

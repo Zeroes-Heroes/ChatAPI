@@ -24,7 +24,7 @@ namespace Services.Recovery.Service;
 /// trust checker for commit-time authority.
 /// </summary>
 public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISessionTrustChecker trustChecker,
-	ILogger<RecoveryEnvelopeService> logger) : IRecoveryEnvelopeService
+	IMasterSecretCheck masterSecretCheck, ILogger<RecoveryEnvelopeService> logger) : IRecoveryEnvelopeService
 {
 	/// <summary>Canonical layout inside <see cref="SyncRecoveryEnvelopeEntity.ProtectedEnvelope"/>: nonce(12) || ciphertext || tag(16).</summary>
 	private const int ClientNonceLength = 12;
@@ -265,40 +265,82 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 		string[] requestedKeys = [.. parsed.Select(p => p.Entry.AuthorKeyId).Distinct()];
 		var alreadyEscrowed = await db.SyncAuthorKeyEscrows.AsNoTracking()
 			.Where(e => e.AccountId == accountId && requestedKeys.Contains(e.AuthorKeyId))
-			.Select(e => new { e.RecoveryVersion, e.AuthorKeyId, e.ChatId, e.AuthorKeyVersion })
-			.ToDictionaryAsync(e => (e.RecoveryVersion, e.AuthorKeyId), e => (e.ChatId, e.AuthorKeyVersion), ct);
+			.ToDictionaryAsync(e => (e.RecoveryVersion, e.AuthorKeyId), ct);
 
 		List<SyncAuthorKeyEscrowEntity> additions = [];
+		int repaired = 0;
 		foreach ((WireContracts.AuthorKeyEscrowEntry entry, long version, byte[] ephemeral, byte[] sealedPayload) in parsed)
 		{
 			if (!storedVersions.Contains(version))
 			{
 				throw new RecoveryEnvelopeInvalidException("Escrow entry names a recovery version this account context does not have.");
 			}
-			// Idempotent: a retry after a lost response must not rewrite an entry a recovering device
-			// may already be able to open.
 			var key = (version, entry.AuthorKeyId);
-			var binding = (entry.ChatId, entry.AuthorKeyVersion);
-			if (!alreadyEscrowed.TryAdd(key, binding))
+			if (alreadyEscrowed.TryGetValue(key, out var existing))
 			{
-				if (alreadyEscrowed[key] != binding)
+				if ((existing.ChatId, existing.AuthorKeyVersion) != (entry.ChatId, entry.AuthorKeyVersion))
 				{
 					throw new RecoveryEnvelopeInvalidException("Escrow entry conflicts with the stored chat or author key version.");
 				}
-				continue;
+				if (!await CanRepairAsync(db, existing, ct))
+				{
+					continue;
+				}
 			}
 
 			ProtectedKeyMaterial wrapped = protector.Protect(sealedPayload, EscrowContextFor(accountId, version, entry.AuthorKeyId));
-			additions.Add(new SyncAuthorKeyEscrowEntity(
+			var row = new SyncAuthorKeyEscrowEntity(
 				accountId, version, entry.AuthorKeyId, entry.ChatId, entry.AuthorKeyVersion,
 				KeyProtectionFormatVersions.V1, ephemeral, wrapped.MasterKeyVersion, wrapped.Nonce,
-				wrapped.Ciphertext, wrapped.Tag, deviceRegistrationId, now));
+				wrapped.Ciphertext, wrapped.Tag, deviceRegistrationId, now);
+			alreadyEscrowed[key] = row;
+			if (existing is null)
+			{
+				additions.Add(row);
+				continue;
+			}
+
+			repaired += await db.SyncAuthorKeyEscrows
+				.Where(e => e.AccountId == accountId && e.RecoveryVersion == version && e.AuthorKeyId == entry.AuthorKeyId)
+				.ExecuteUpdateAsync(u => u
+					.SetProperty(e => e.FormatVersion, row.FormatVersion)
+					.SetProperty(e => e.EphemeralSpki, row.EphemeralSpki)
+					.SetProperty(e => e.MasterKeyVersion, row.MasterKeyVersion)
+					.SetProperty(e => e.Nonce, row.Nonce)
+					.SetProperty(e => e.ProtectedPayload, row.ProtectedPayload)
+					.SetProperty(e => e.Tag, row.Tag)
+					.SetProperty(e => e.CreatedByDeviceRegistrationId, row.CreatedByDeviceRegistrationId)
+					.SetProperty(e => e.CreatedAtUtc, row.CreatedAtUtc), ct);
 		}
 
 		db.SyncAuthorKeyEscrows.AddRange(additions);
 		await db.SaveChangesAsync(ct);
 		await tx.CommitAsync(ct);
-		return additions.Count;
+		return additions.Count + repaired;
+	}
+
+	private async Task<bool> CanRepairAsync(AppDbContext db, SyncAuthorKeyEscrowEntity row, CancellationToken ct)
+	{
+		try
+		{
+			_ = ToEntry(row.AccountId, row);
+			return false;
+		}
+		catch (MasterSecretUnavailableException)
+		{
+			return false;
+		}
+		catch (Exception ex) when (ex is KeyProtectionIntegrityException or KeyContextMismatchException or RecoveryEnvelopeInvalidException)
+		{
+			try
+			{
+				return await masterSecretCheck.IsRightSecretAsync(db, row.MasterKeyVersion, ct);
+			}
+			catch (MasterSecretUnavailableException)
+			{
+				return false;
+			}
+		}
 	}
 
 	private static (WireContracts.AuthorKeyEscrowEntry, long, byte[], byte[]) ParseEscrowEntry(WireContracts.AuthorKeyEscrowEntry entry)

@@ -15,8 +15,7 @@ internal class SyncAuthorKeyEscrowConfiguration : IEntityTypeConfiguration<SyncA
 			tb.HasCheckConstraint("CK_SyncAuthorKeyEscrows_RecoveryVersionPositive", "\"RecoveryVersion\" >= 1");
 		});
 
-		// One entry per author key per recovery version: re-uploading the same key is a no-op, not a
-		// second copy with different bytes.
+		// A repair replaces the damaged entry in place.
 		builder.HasKey(e => new { e.AccountId, e.RecoveryVersion, e.AuthorKeyId });
 
 		builder.Property(e => e.AccountId).HasMaxLength(100);

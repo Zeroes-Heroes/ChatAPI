@@ -5,7 +5,7 @@ namespace Database.Entities.Sync;
 /// snapshot (its plaintext can only be re-sealed by someone holding the secret), so authorship created
 /// AFTER setup would otherwise never be recoverable. A device needs no secret to add to this set: it
 /// seals to the public <see cref="SyncRecoveryEnvelopeEntity.VerificationSpki"/> of that version, whose
-/// private half lives inside the envelope. Append-only and idempotent per (account, version, author key).
+/// private half lives inside the envelope. A retry can repair a damaged row under a verified master secret.
 /// Protected at rest under the mounted master secret, exactly like the envelope itself.
 /// </summary>
 public class SyncAuthorKeyEscrowEntity

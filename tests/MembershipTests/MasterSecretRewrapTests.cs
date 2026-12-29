@@ -55,7 +55,8 @@ public class MasterSecretRewrapTests(RewrapDatabaseFixture fixture)
 			Assert.Equal(rawKeys[i], newKeys.UnwrapForAuthorizedDelivery(row, new MessageKeyAccessContext(row.MessageId, row.ChatId)));
 		}
 
-		AesGcmMessageKeyProtector newOnly = new(new Secrets("v2"));
+		Secrets secrets = new("v2");
+		AesGcmMessageKeyProtector newOnly = new(secrets);
 		string accountId = group.Founder.Account.Id;
 		SyncRecoveryEnvelopeEntity envelopeRow = await db.SyncRecoveryEnvelopes.AsNoTracking().SingleAsync(e => e.AccountId == accountId);
 		Assert.Equal(envelope, newOnly.Unprotect(
@@ -65,6 +66,7 @@ public class MasterSecretRewrapTests(RewrapDatabaseFixture fixture)
 			new ProtectedKeyMaterial(escrowRow.MasterKeyVersion, escrowRow.Nonce, escrowRow.ProtectedPayload, escrowRow.Tag), EscrowContext(accountId)));
 
 		IRecoveryEnvelopeService recovery = new RecoveryEnvelopeService(newOnly, new SessionTrustChecker(db, context.Clock),
+			MasterSecretCheckTests.CheckOf(secrets),
 			Microsoft.Extensions.Logging.Abstractions.NullLogger<RecoveryEnvelopeService>.Instance);
 		Assert.Single((await recovery.GetCurrentAsync(db, accountId)).Candidates);
 		Assert.Single(await recovery.GetAuthorKeyEscrowsAsync(db, accountId));

@@ -63,7 +63,7 @@ The envelope's plaintext can only be re-sealed by someone holding the secret, an
 the user's password manager - so an account whose recovery was set up last month would otherwise
 recover none of the authorship created since. `SyncAuthorKeyEscrows` closes that gap:
 
-- one append-only row per (account context, recovery version, author key), sealed on-device to the
+- one row per (account context, recovery version, author key), sealed on-device to the
   version's PUBLIC `VerificationSpki` (ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM, AAD
   `chat-authorkey-escrow-v1` binding account/version/author key/chat/author key version) and wrapped
   again at rest under the master secret (purpose `authorkey-escrow`);
@@ -76,8 +76,10 @@ recover none of the authorship created since. `SyncAuthorKeyEscrows` closes that
   key from inside the envelope, so the server still cannot read a single author key;
 - `StoreAuthorKeyEscrowsAsync` takes the same account -> device -> session locks and the same
   commit-time trust rule as the envelope writes, validates every entry before the transaction, and is
-  idempotent per author key. A retry rewrites nothing. Reusing the same recovery version and author key id
-  with a different chat or author key version refuses the upload.
+  idempotent per author key. A retry replaces a damaged row only when `IMasterSecretCheck` confirms
+  the master secret for the stored version. Readable rows and rows whose secret is unavailable or
+  unconfirmed stay unchanged. Reusing the same recovery version and author key id with a different
+  chat or author key version refuses the upload.
 - `GetRecoveryCandidatesAsync`'s callers hand the entries to the recovering device alongside the
   envelope (`RecoveryBootstrapChallenge.Escrows`, `GET /recovery/author-keys`).
 

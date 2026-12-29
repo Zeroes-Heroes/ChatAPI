@@ -36,6 +36,7 @@ internal sealed class RecoveryTestContext : IDisposable
 	public DeviceApprovalService Approvals { get; }
 	public SyncAccountProvisioningService Accounts { get; } = new();
 	public IMessageKeyProtector Protector { get; }
+	private readonly MasterSecretCheck masterSecretCheck;
 
 	public RecoveryTestContext(DateTimeOffset? now = null)
 	{
@@ -43,11 +44,13 @@ internal sealed class RecoveryTestContext : IDisposable
 		MasterSecrets.WriteVersion("v1");
 		Challenges = new DeviceChallengeService(Clock);
 		Approvals = new DeviceApprovalService(Proofs);
-		Protector = new AesGcmMessageKeyProtector(new FileMasterSecretProvider(MasterSecrets.OptionsFor("v1")));
+		var secrets = new FileMasterSecretProvider(MasterSecrets.OptionsFor("v1"));
+		Protector = new AesGcmMessageKeyProtector(secrets);
+		masterSecretCheck = new MasterSecretCheck(secrets, Clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<MasterSecretCheck>.Instance);
 	}
 
 	public IRecoveryEnvelopeService Envelopes(AppDbContext db) =>
-		new RecoveryEnvelopeService(Protector, new SessionTrustChecker(db, Clock),
+		new RecoveryEnvelopeService(Protector, new SessionTrustChecker(db, Clock), masterSecretCheck,
 			Microsoft.Extensions.Logging.Abstractions.NullLogger<RecoveryEnvelopeService>.Instance);
 
 	public IRecoveryEnrollmentCoordinator RecoveryEnrollment(AppDbContext db)

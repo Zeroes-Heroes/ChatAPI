@@ -112,7 +112,7 @@ public class RecoveryController(
 	public async Task<ActionResult<IReadOnlyList<WireContracts.AuthorKeyEscrowEntry>>> GetAuthorKeyEscrows(CancellationToken ct) =>
 		Ok(await envelopeService.GetAuthorKeyEscrowsAsync(db, AccountContextId(), ct));
 
-	/// <summary>Keeps authorship created AFTER the one-time envelope snapshot recoverable. Append-only and idempotent.</summary>
+	/// <summary>Keeps authorship created AFTER the one-time envelope snapshot recoverable. Retries can repair damaged entries under a verified master secret.</summary>
 	[Authorize]
 	[HttpPost("author-keys")]
 	public async Task<ActionResult> StoreAuthorKeyEscrows(

@@ -3,10 +3,14 @@ using System.Security.Cryptography;
 using Database.Context;
 using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Services.Crypto;
+using Services.Keys.Service;
 using Services.Recovery;
 using Services.Recovery.Interface;
+using Services.Recovery.Service;
 using Services.Sessions;
+using Services.Sessions.Service;
 using Services.Sync.Contracts;
 using Xunit;
 
@@ -66,6 +70,67 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 		await db.SyncAuthorKeyEscrows.Where(e => e.AccountId == account.Id && e.AuthorKeyId == "damaged")
 			.ExecuteUpdateAsync(u => u.SetProperty(e => e.Tag, new byte[16]));
 		Assert.Equal(good, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+	}
+
+	private static async Task<(IRecoveryEnvelopeService Service, string Version)> WithConfirmedMasterSecretAsync(
+		AppDbContext db, RecoveryTestContext ctx)
+	{
+		string version = Guid.NewGuid().ToString("N");
+		ctx.MasterSecrets.WriteVersion(version);
+		var secrets = new FileMasterSecretProvider(ctx.MasterSecrets.OptionsFor(version));
+		var check = new MasterSecretCheck(secrets, ctx.Clock, NullLogger<MasterSecretCheck>.Instance);
+		await check.EstablishAsync(db);
+		var service = new RecoveryEnvelopeService(new AesGcmMessageKeyProtector(secrets),
+			new SessionTrustChecker(db, ctx.Clock), check, NullLogger<RecoveryEnvelopeService>.Instance);
+		return (service, version);
+	}
+
+	[Fact]
+	public async Task DamagedEscrow_ReUploadRepairsOnlyTheDamagedEntry()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, caller, _, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var (service, _) = await WithConfirmedMasterSecretAsync(db, ctx);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		var good = Entry("1", "good");
+		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [Entry("1", "damaged"), good]), now);
+		await db.SyncAuthorKeyEscrows.Where(e => e.AccountId == account.Id && e.AuthorKeyId == "damaged")
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.Tag, new byte[16]));
+		Assert.Equal(good, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+
+		var replacement = Entry("1", "damaged");
+		Assert.Equal(1, await service.StoreAuthorKeyEscrowsAsync(db, caller,
+			new(SyncProtocol.Version, [replacement, Entry("1", "good")]), now));
+
+		var entries = await service.GetAuthorKeyEscrowsAsync(db, account.Id);
+		Assert.Contains(replacement, entries);
+		Assert.Contains(good, entries);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task DamagedEscrow_UnavailableOrWrongSecretLeavesTheOriginalIntact(bool wrongSecret)
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, caller, _, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		var (service, version) = await WithConfirmedMasterSecretAsync(db, ctx);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		var original = Entry("1", "authkey-1");
+		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [original]), now);
+
+		using RecoveryTestContext other = new();
+		if (wrongSecret)
+		{
+			other.MasterSecrets.WriteVersion(version);
+		}
+		var (retry, _) = await WithConfirmedMasterSecretAsync(db, other);
+		Assert.Empty(await retry.GetAuthorKeyEscrowsAsync(db, account.Id));
+		Assert.Equal(0, await retry.StoreAuthorKeyEscrowsAsync(db, caller,
+			new(SyncProtocol.Version, [Entry("1", "authkey-1")]), now));
+		Assert.Equal(original, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
 	}
 
 	[Fact]
