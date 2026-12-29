@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Services.Sync.Contracts;
 
 public sealed record StreamPosition(
@@ -104,13 +106,20 @@ public sealed record SyncPositionBatch(
 	IReadOnlyList<StreamPosition> Positions,
 	bool Final);
 
+public sealed record SyncCheckGap(
+	string ChatId,
+	string MembershipId,
+	bool? MembershipOnly);
+
 public sealed record SyncPositionBatchResult(
 	string ExchangeId,
 	PositionExchangeKind Kind,
 	int BatchIndex,
 	bool Complete,
 	IReadOnlyList<StreamPosition> ServerPositions,
-	IReadOnlyList<MembershipScope> DataReadyScopes);
+	IReadOnlyList<MembershipScope> DataReadyScopes,
+	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	IReadOnlyList<SyncCheckGap>? CheckGaps = null);
 
 public sealed record SyncBoundaryPageRequest(
 	int ProtocolVersion,

@@ -150,7 +150,9 @@ whole batch, so two racing batches of one exchange cannot both decide they are n
   reports the scopes that have reached their bound as `DataReadyScopes`.
 * **Check** records nothing and answers the CURRENT committed position, which is how a device learns it
   is behind; it then reads a delta with `AppliedThroughSequence`. When nothing after the submitted
-  position of an open chat scope is for that scope, the answer is the submitted position.
+  position of an open chat scope is for that scope, the answer is the submitted position. For each
+  chat scope where the server is ahead, `checkGaps` reports whether only Chat, Membership or
+  MembershipEvent changes apply to that scope, or null if the journal was pruned in that range.
 
 `LiveReady` requires the completed resume set, the catalog acknowledged to its bound and every fixed
 scope acknowledged to its own - never one page's doing - and only on the connection the session was

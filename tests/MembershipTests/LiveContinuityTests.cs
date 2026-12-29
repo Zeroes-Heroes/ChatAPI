@@ -130,6 +130,51 @@ public class LiveContinuityTests(DatabaseFixture fixture)
 		}
 	}
 
+	[Theory]
+	[InlineData(false, false, JsonValueKind.True)]
+	[InlineData(true, false, JsonValueKind.False)]
+	[InlineData(true, true, JsonValueKind.Null)]
+	public async Task Check_ReportsWhetherOnlyMembershipChanged(bool sendMessage, bool prune, JsonValueKind expected)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		string chatId = group.Chat.Id.ToString();
+		string connection = $"conn-{Guid.NewGuid():N}";
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, connection);
+		StreamPosition submitted = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Second, handshake), b => b.Scope!.ChatId == chatId).Through;
+
+		if (sendMessage)
+		{
+			Accepted message = await SendAsync(context, db, group.Second, group.Chat.Id, "before removal");
+			if (prune)
+			{
+				long through = long.Parse(message.Message.ChangeSequence);
+				await db.SyncChatChanges.Where(e => e.ChatId == chatId && e.ChangeSequence <= through).ExecuteDeleteAsync();
+				await db.SyncChatSequenceCounters.Where(c => c.ChatId == chatId)
+					.ExecuteUpdateAsync(u => u.SetProperty(c => c.PrunedThroughChangeSequence, through));
+			}
+		}
+
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Third.LegacyUserId)).IsSuccess);
+
+		SyncResult<SyncPositionBatchResult> check = await context.SyncSessions(db).ExchangePositionsAsync(
+			group.Second.Principal, connection,
+			new SyncPositionBatch(
+				SyncProtocol.Version, handshake.SyncSessionId, connection, handshake.RightsVersion,
+				"exchange-check", PositionExchangeKind.Check, 0, [submitted], true));
+		Assert.Null(check.Failure);
+		Assert.True(long.Parse(Assert.Single(check.Value!.ServerPositions).Sequence) > long.Parse(submitted.Sequence));
+		JsonElement result = JsonSerializer.SerializeToElement(check.Value, SyncJson);
+		Assert.True(result.TryGetProperty("checkGaps", out JsonElement gaps));
+		JsonElement gap = Assert.Single(gaps.EnumerateArray());
+		Assert.Equal(chatId, gap.GetProperty("chatId").GetString());
+		Assert.Equal(submitted.MembershipId, gap.GetProperty("membershipId").GetString());
+		Assert.Equal(expected, gap.GetProperty("membershipOnly").ValueKind);
+	}
+
 	[Fact]
 	public async Task AReadOnOneDevice_MovesTheCounterOnThatPersonsDevices_AndOnNobodyElses()
 	{

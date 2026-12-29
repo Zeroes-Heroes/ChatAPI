@@ -615,7 +615,8 @@ public sealed class SyncSessionService(
 			}
 
 			SyncPositionBatchResult result = new(
-				batch.ExchangeId, batch.Kind, batch.BatchIndex, complete, application.ServerPositions, application.DataReadyScopes);
+				batch.ExchangeId, batch.Kind, batch.BatchIndex, complete, application.ServerPositions, application.DataReadyScopes,
+				application.CheckGaps);
 
 			db.SyncPositionExchanges.Add(new SyncPositionExchangeEntity(
 				session.Id, batch.ExchangeId, batch.BatchIndex, (SyncPositionExchangeKind)batch.Kind,
@@ -648,7 +649,8 @@ public sealed class SyncSessionService(
 	}
 
 	private sealed record ExchangeApplication(
-		IReadOnlyList<StreamPosition> ServerPositions, IReadOnlyList<MembershipScope> DataReadyScopes, SyncErrorCode? Failure);
+		IReadOnlyList<StreamPosition> ServerPositions, IReadOnlyList<MembershipScope> DataReadyScopes, SyncErrorCode? Failure,
+		IReadOnlyList<SyncCheckGap>? CheckGaps = null);
 
 	/// <summary>
 	/// Records what this batch means for its kind, and answers the server's own positions for exactly the
@@ -664,6 +666,7 @@ public sealed class SyncSessionService(
 
 		List<StreamPosition> serverPositions = [];
 		List<MembershipScope> dataReady = [];
+		List<SyncCheckGap>? checkGaps = batch.Kind == PositionExchangeKind.Check ? [] : null;
 
 		foreach (StreamPosition position in batch.Positions)
 		{
@@ -705,6 +708,7 @@ public sealed class SyncSessionService(
 				return new ExchangeApplication([], [], SyncErrorCode.InvalidRequest);
 			}
 
+			long serverSequence = boundary.ThroughChangeSequence;
 			switch (batch.Kind)
 			{
 				case PositionExchangeKind.Resume:
@@ -732,20 +736,19 @@ public sealed class SyncSessionService(
 					break;
 
 				case PositionExchangeKind.Check:
-				default:
-					// Comparison only: nothing is recorded, and a difference is the device's signal to catch up.
+					(serverSequence, bool? membershipOnly) = await CheckedChatPositionAsync(boundary, submitted, ct);
+					if (serverSequence > submitted)
+					{
+						checkGaps!.Add(new SyncCheckGap(boundary.ChatId, boundary.MembershipId, membershipOnly));
+					}
+
 					break;
 			}
 
-			serverPositions.Add(ChatPosition(
-				boundary.ChatId,
-				boundary.MembershipId,
-				batch.Kind == PositionExchangeKind.Check
-					? await CheckedChatPositionAsync(boundary, submitted, ct)
-					: boundary.ThroughChangeSequence));
+			serverPositions.Add(ChatPosition(boundary.ChatId, boundary.MembershipId, serverSequence));
 		}
 
-		return new ExchangeApplication(serverPositions, dataReady, null);
+		return new ExchangeApplication(serverPositions, dataReady, null, checkGaps);
 	}
 
 	private static void ApplyCatalog(SyncSessionEntity session, PositionExchangeKind kind, long submitted)
@@ -776,16 +779,34 @@ public sealed class SyncSessionService(
 	/// The submitted position itself when nothing after it is for this scope: another member's unread at the
 	/// end of the chat is not a difference worth a catch-up.
 	/// </summary>
-	private async Task<long> CheckedChatPositionAsync(SyncSessionBoundaryEntity boundary, long submitted, CancellationToken ct)
+	private async Task<(long Position, bool? MembershipOnly)> CheckedChatPositionAsync(
+		SyncSessionBoundaryEntity boundary, long submitted, CancellationToken ct)
 	{
 		long current = await CurrentChatPositionAsync(boundary, ct);
-		if (boundary.IsFrozen || submitted >= current)
+		if (submitted >= current)
 		{
-			return current;
+			return (current, null);
 		}
 
-		long last = await SyncStreamContinuity.LastChangeBeforeAsync(db, boundary.ChatId, boundary.MembershipId, current + 1, ct);
-		return last <= submitted ? submitted : current;
+		var changes = SyncStreamContinuity.ChangesForScope(db, boundary.ChatId, boundary.MembershipId)
+			.Where(e => e.ChangeSequence > submitted && e.ChangeSequence <= current);
+		var gap = await db.SyncChatSequenceCounters.AsNoTracking()
+			.Where(c => c.ChatId == boundary.ChatId)
+			.Select(c => new
+			{
+				Pruned = c.PrunedThroughChangeSequence > submitted,
+				HasChanges = changes.Any(),
+				MembershipOnly = !changes.Any(e => e.Kind != SyncChangeKind.Chat
+					&& e.Kind != SyncChangeKind.Membership && e.Kind != SyncChangeKind.MembershipEvent),
+			})
+			.FirstOrDefaultAsync(ct);
+
+		if (gap is null || gap.Pruned)
+		{
+			return (current, null);
+		}
+
+		return (boundary.IsFrozen || gap.HasChanges ? current : submitted, gap.MembershipOnly);
 	}
 
 	/// <summary>A frozen scope's authoritative position is its own frozen bound - its archive cannot grow - while an active one's is the chat's current end.</summary>
