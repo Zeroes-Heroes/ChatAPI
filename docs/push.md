@@ -15,10 +15,11 @@ mutation (`IDeviceNotificationConfig`).
 | `PUT /notification` | `{ "isNotificationEnabled": bool }` | `200`, idempotent. The only call that changes the setting. `404` when the registration has no active binding. |
 | `GET /notification` | – | `200 { "isNotificationEnabled": bool }`, or `404` when the registration has no active binding. |
 
-`401` when the session is not currently trusted. Logout (`POST /device-session/logout`, see
+Authentication failure returns `401`. An authenticated token for an ended session fails authorization
+with `403` and `X-Session-Trust-Rejected: revoked`, including on a repeated logout. Logout (`POST /device-session/logout`, see
 [recovery-module.md](recovery-module.md#logout)) ends the binding together with the device's sessions in one
 transaction; the setting is kept. A `POST /notification` in flight at that moment either commits first and
-is ended by the logout, or waits for it and then gets `401`. The binding also stops receiving pushes when the device
+is ended by the logout, or loses trust after authorization and gets `401` at the write check. The binding also stops receiving pushes when the device
 is revoked, no session has a valid refresh token, its account context is superseded, or the
 provider reports the token as unregistered (APNs `410` / `BadDeviceToken`, FCM `Unregistered` / `SenderIdMismatch`; the binding is ended).
 
@@ -44,7 +45,8 @@ more. Each provider call is bounded by `SendTimeoutSeconds`. For every undecided
 
 1. message kinds: an open (not frozen) stint that covers the message (a v1 message by its sequence, a
    legacy one by its time), and no suspended personal correspondence; otherwise `NoRights`. The author is never a recipient;
-2. chat kinds: the fresh-start boundary (`NotifiableLegacyUserIdsAsync`); otherwise `NoRights`;
+2. chat kinds: the fresh-start boundary (`NotifiableLegacyUserIdsAsync`); otherwise `NoRights`. Contact kinds:
+   the request, acceptance, rejection or block that the push announces still holds; otherwise `NoRights`;
 3. message kinds: a Seen state of any of the person's contexts; then `Seen`;
 4. active bindings with the setting on, of trusted registrations of the current context with a live
    session; none: `NoEnabledDevice`;

@@ -10,6 +10,8 @@ using Microsoft.Extensions.Options;
 using Services.Presence;
 using Services.Constants;
 using Services.Contacts.Interface;
+using Services.Contacts.Models;
+using Services.Contacts.Service;
 using Services.Membership;
 using Services.Membership.Interface;
 using Services.Membership.Models;
@@ -333,6 +335,12 @@ public sealed class PushDispatchService(
 			return SyncPushOutcome.NoRights;
 		}
 
+		if (task.Kind is SyncPushKind.FriendRequest or SyncPushKind.FriendAccepted or SyncPushKind.FriendRejected or SyncPushKind.Blocked
+			&& !await RelationStillMatchesAsync(task, userId, ct))
+		{
+			return SyncPushOutcome.NoRights;
+		}
+
 		// An open group stint keeps its grants. A rejoin may grant different history, and personal correspondence can be suspended independently.
 		if (rights is not null && !current.StillActive)
 		{
@@ -350,6 +358,29 @@ public sealed class PushDispatchService(
 
 		devices.RemoveAll(d => !current.Bindings.Contains(d));
 		return devices.Count == 0 ? SyncPushOutcome.NoEnabledDevice : null;
+	}
+
+	private async Task<bool> RelationStillMatchesAsync(SyncPushTaskEntity task, int userId, CancellationToken ct)
+	{
+		int actorId = task.SubjectUserId;
+		PersonalBlockPair blocks = await new PersonalRelationDirectory(db).BlocksBetweenAsync(actorId, userId, ct);
+		if (task.Kind == SyncPushKind.Blocked)
+		{
+			return blocks.ViewerBlockedSubject;
+		}
+
+		if (blocks.AnyBlock)
+		{
+			return false;
+		}
+
+		(int senderId, int targetId, FriendshipStatus announced) = task.Kind switch
+		{
+			SyncPushKind.FriendRequest => (actorId, userId, FriendshipStatus.Pending),
+			SyncPushKind.FriendAccepted => (userId, actorId, FriendshipStatus.Accepted),
+			_ => (userId, actorId, FriendshipStatus.Rejected),
+		};
+		return await db.Friendships.AnyAsync(f => f.SenderUserId == senderId && f.TargetUserId == targetId && f.Status == announced, ct);
 	}
 
 	/// <summary>

@@ -870,6 +870,71 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		Assert.Equal(SyncPushOutcome.NoRights, OutcomeOf(await TaskAsync(context, task.Id), group.Outsider));
 	}
 
+	[Theory]
+	[InlineData(SyncPushKind.FriendRequest, true)]
+	[InlineData(SyncPushKind.FriendAccepted, true)]
+	[InlineData(SyncPushKind.FriendRejected, true)]
+	[InlineData(SyncPushKind.Blocked, true)]
+	[InlineData(SyncPushKind.FriendRequest, false)]
+	[InlineData(SyncPushKind.FriendAccepted, false)]
+	[InlineData(SyncPushKind.FriendRejected, false)]
+	[InlineData(SyncPushKind.Blocked, false)]
+	public async Task ARelationPush_IsSentOnlyWhileTheAnnouncedRelationStillHolds(SyncPushKind kind, bool removed)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember actor = await context.CreateMemberAsync(db);
+		TestMember recipient = await context.CreateMemberAsync(db);
+		string token = await RegisterAsync(context, db, recipient);
+		if (kind is SyncPushKind.FriendRequest)
+		{
+			db.Friendships.Add(new FriendshipEntity(actor.LegacyUserId, recipient.LegacyUserId));
+			context.PushQueue(db).StageFriendRequest(recipient.LegacyUserId, actor.LegacyUserId);
+			await db.SaveChangesAsync();
+		}
+		else if (kind is SyncPushKind.FriendAccepted)
+		{
+			await MembershipTestContext.BefriendAsync(db, recipient.LegacyUserId, actor.LegacyUserId);
+			context.PushQueue(db).StageFriendAccepted(recipient.LegacyUserId, actor.LegacyUserId);
+			await db.SaveChangesAsync();
+		}
+		else if (kind is SyncPushKind.FriendRejected)
+		{
+			db.Friendships.Add(new FriendshipEntity(recipient.LegacyUserId, actor.LegacyUserId) { Status = FriendshipStatus.Rejected });
+			context.PushQueue(db).StageFriendRejected(recipient.LegacyUserId, actor.LegacyUserId);
+			await db.SaveChangesAsync();
+		}
+		else
+		{
+			await MembershipTestContext.BefriendAsync(db, recipient.LegacyUserId, actor.LegacyUserId);
+			Assert.True((await context.PersonalRelations(db).BlockAsync(actor.Principal, recipient.LegacyUserId)).IsSuccess);
+		}
+
+		SyncPushTaskEntity task = await db.SyncPushTasks.AsNoTracking()
+			.SingleAsync(t => t.SubjectUserId == actor.LegacyUserId && t.Kind == kind);
+		if (removed)
+		{
+			if (kind is SyncPushKind.Blocked)
+			{
+				Assert.True((await context.PersonalRelations(db).UnblockAsync(actor.Principal, recipient.LegacyUserId)).IsSuccess);
+			}
+			else if (kind is SyncPushKind.FriendRejected)
+			{
+				await db.Friendships.Where(f => f.SenderUserId == recipient.LegacyUserId && f.TargetUserId == actor.LegacyUserId)
+					.ExecuteUpdateAsync(u => u.SetProperty(f => f.Status, FriendshipStatus.Pending));
+			}
+			else
+			{
+				Assert.True((await context.PersonalRelations(db).RemoveContactAsync(actor.Principal, recipient.LegacyUserId)).IsSuccess);
+			}
+		}
+
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Equal(removed ? 0 : 1, _sender.To(token).Length);
+		Assert.Equal(removed ? SyncPushOutcome.NoRights : SyncPushOutcome.Sent, OutcomeOf(await TaskAsync(context, task.Id), recipient));
+	}
+
 	[Fact]
 	public async Task NonMessageEvents_GoThroughTheSameDelayedTask_WithAPrivateBody()
 	{
@@ -880,6 +945,9 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 		string second = await RegisterAsync(context, db, group.Second);
 		string outsider = await RegisterAsync(context, db, group.Outsider);
 
+		FriendshipEntity requestRow = await db.Friendships.SingleAsync(f =>
+			f.SenderUserId == group.Founder.LegacyUserId && f.TargetUserId == group.Outsider.LegacyUserId);
+		requestRow.Status = FriendshipStatus.Pending;
 		context.PushQueue(db).StageNewChat(
 			[group.Founder.LegacyUserId, group.Second.LegacyUserId, group.Founder.LegacyUserId], group.Founder.LegacyUserId, group.Chat.Id);
 		context.PushQueue(db).StageFriendRequest(group.Outsider.LegacyUserId, group.Founder.LegacyUserId);

@@ -1,4 +1,5 @@
 using Database.Context;
+using Database.Entities;
 using Database.Entities.Sync;
 using Database.Enums;
 using Database.Enums.Sync;
@@ -98,6 +99,7 @@ public class NotificationDispatchPresenceTests(DatabaseFixture fixture)
 		string token = await RegisteredRecipientAsync(db, recipient);
 		_presence.States[recipient.LegacyUserId] = state;
 
+		db.Friendships.Add(new FriendshipEntity(requester.LegacyUserId, recipient.LegacyUserId));
 		new NotificationDispatchService(db, _options, _clock).StageFriendRequest(recipient.LegacyUserId, requester.LegacyUserId);
 		await db.SaveChangesAsync();
 		SyncPushTaskEntity task = await db.SyncPushTasks.AsNoTracking()
