@@ -1,10 +1,12 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Database.Context;
 using Database.Entities.Sync;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Services.Extensions;
+using Services.Keys;
 using Services.Recovery;
 using Services.Recovery.Interface;
 using Services.Sessions;
@@ -36,8 +38,17 @@ public class RecoveryController(
 {
 	[Authorize]
 	[HttpGet("envelope")]
-	public async Task<ActionResult<WireContracts.RecoveryEnvelopeView>> GetEnvelope(CancellationToken ct) =>
-		await envelopeService.GetCurrentAsync(db, AccountContextId(), ct);
+	public async Task<ActionResult<WireContracts.RecoveryEnvelopeView>> GetEnvelope(CancellationToken ct)
+	{
+		try
+		{
+			return await envelopeService.GetCurrentAsync(db, AccountContextId(), ct);
+		}
+		catch (MasterSecretUnavailableException)
+		{
+			return Unavailable();
+		}
+	}
 
 	[Authorize]
 	[HttpPost("envelope")]
@@ -49,6 +60,10 @@ public class RecoveryController(
 			// Commits its own transaction after re-checking trust under account -> device -> session
 			// locks; no SaveChangesAsync belongs here.
 			return await envelopeService.StoreAsync(db, User, request, timeProvider.GetUtcNow().UtcDateTime, ct);
+		}
+		catch (MasterSecretUnavailableException)
+		{
+			return Unavailable();
 		}
 		catch (RecoveryAlreadySetUpException)
 		{
@@ -72,6 +87,10 @@ public class RecoveryController(
 		try
 		{
 			return await envelopeService.ConfirmAsync(db, User, request.Version, timeProvider.GetUtcNow().UtcDateTime, ct);
+		}
+		catch (MasterSecretUnavailableException)
+		{
+			return Unavailable();
 		}
 		catch (RecoveryAlreadySetUpException)
 		{
@@ -133,6 +152,10 @@ public class RecoveryController(
 			return await recoveryEnrollment.RequestRecoveryChallengeAsync(
 				db, User.Id(), request.DeviceRegistrationId, request.PublicKey.KeyId, spki, request.LocalInstanceId, ct);
 		}
+		catch (MasterSecretUnavailableException)
+		{
+			return Unavailable();
+		}
 		catch (RecoveryEnvelopeInvalidException)
 		{
 			return NotFound();
@@ -172,6 +195,10 @@ public class RecoveryController(
 		try
 		{
 			return await recoveryEnrollment.RegisterWithRecoveryAsync(db, BootstrapCredential.From(User), request, ct);
+		}
+		catch (MasterSecretUnavailableException)
+		{
+			return Unavailable();
 		}
 		catch (SmsVerificationRequiredException)
 		{
@@ -317,6 +344,15 @@ public class RecoveryController(
 			return Conflict();
 		}
 	}
+
+	private static ContentResult Unavailable() =>
+		new()
+		{
+			StatusCode = StatusCodes.Status503ServiceUnavailable,
+			ContentType = "application/json",
+			Content = JsonSerializer.Serialize(new WireContracts.SyncFailure(WireContracts.SyncErrorCode.Unavailable, null),
+				WireContracts.SyncProtocol.CreateJsonOptions()),
+		};
 
 	// AppSessionRequirement guarantees these claims on every [Authorize] action here.
 	private string AccountContextId() =>

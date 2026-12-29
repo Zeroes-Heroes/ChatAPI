@@ -1,9 +1,12 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Database.Context;
 using Database.Entities.Sync;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Services.Crypto;
+using Services.Keys;
 using Services.Recovery;
 using Services.Recovery.Interface;
 using Services.Recovery.Models;
@@ -40,16 +43,59 @@ public class RecoveryEnvelopeServiceTests(DatabaseFixture fixture)
 		await using var db = fixture.CreateContext();
 		var (account, _, _, caller) = await SeedTrustedCallerAsync(db, ctx);
 		var service = ctx.Envelopes(db);
-		foreach (string version in new[] { "1", "2", "3" })
+		foreach (string version in new[] { "1", "2" })
 			await service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, version).Request, ctx.Clock.GetUtcNow().UtcDateTime);
 
 		await db.SyncRecoveryEnvelopes.Where(e => e.AccountId == account.Id && e.RecoveryVersion == 2)
 			.ExecuteUpdateAsync(u => u.SetProperty(e => e.Tag, new byte[16]));
-		await db.SyncRecoveryEnvelopes.Where(e => e.AccountId == account.Id && e.RecoveryVersion == 3)
-			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, "unmounted"));
 		var view = await service.GetCurrentAsync(db, account.Id);
 		Assert.Equal("1", Assert.Single(view.Candidates).Version);
-		Assert.Equal("4", view.NextVersion);
+		Assert.Equal("3", view.NextVersion);
+	}
+
+	[Fact]
+	public async Task GetCurrent_UnavailableMasterSecret_PreventsAPartialCandidateList()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, _, _, caller) = await SeedTrustedCallerAsync(db, ctx);
+		var service = ctx.Envelopes(db);
+		foreach (string version in new[] { "1", "2" })
+			await service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, version).Request, ctx.Clock.GetUtcNow().UtcDateTime);
+
+		await db.SyncRecoveryEnvelopes.Where(e => e.AccountId == account.Id && e.RecoveryVersion == 1)
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, "unmounted"));
+
+		await Assert.ThrowsAsync<MasterSecretUnavailableException>(() => service.GetCurrentAsync(db, account.Id));
+		await Assert.ThrowsAsync<MasterSecretUnavailableException>(() => service.StoreAsync(
+			db, caller, RecoveryTestContext.BuildEnvelope(account.Id, "3").Request, ctx.Clock.GetUtcNow().UtcDateTime));
+		Assert.Equal(2, await db.SyncRecoveryEnvelopes.CountAsync(e => e.AccountId == account.Id));
+	}
+
+	[Fact]
+	public async Task RecoveryChallenge_UnavailableMasterSecret_ReturnsServiceUnavailable()
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, _, _, caller) = await SeedTrustedCallerAsync(db, ctx);
+		var service = ctx.Envelopes(db);
+		await service.StoreAsync(db, caller, RecoveryTestContext.BuildEnvelope(account.Id, "1").Request, ctx.Clock.GetUtcNow().UtcDateTime);
+		await db.SyncRecoveryEnvelopes.Where(e => e.AccountId == account.Id)
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, "unmounted"));
+		var controller = new Turbo.Controllers.Recovery.Controller.RecoveryController(db, service,
+			ctx.RecoveryEnrollment(db), ctx.Approvals, new Services.Sessions.Service.SessionTrustChecker(db, ctx.Clock), ctx.Accounts, ctx.Clock)
+		{
+			ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = caller } }
+		};
+		var (spki, _) = TestData.NewDeviceKey();
+
+		var result = await controller.RequestRecoveryChallenge(
+			new(TestData.NewId("dev"), new("key", Base64Url.Encode(spki)), TestData.NewId("inst")), default);
+
+		var failure = Assert.IsType<ContentResult>(result.Result);
+		Assert.Equal(503, failure.StatusCode);
+		Assert.Equal(new SyncFailure(SyncErrorCode.Unavailable, null),
+			JsonSerializer.Deserialize<SyncFailure>(failure.Content!, SyncProtocol.CreateJsonOptions()));
 	}
 
 	[Fact]

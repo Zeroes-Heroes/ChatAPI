@@ -155,8 +155,10 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			verificationSpki, deviceRegistrationId, now));
 		await db.SaveChangesAsync(ct);
 
+		// Read before the commit: an unavailable master secret must leave nothing stored behind its refusal.
+		WireContracts.RecoveryEnvelopeView view = await GetCurrentAsync(db, accountId, ct);
 		await tx.CommitAsync(ct);
-		return await GetCurrentAsync(db, accountId, ct);
+		return view;
 	}
 
 	public async Task<WireContracts.RecoveryEnvelopeView> ConfirmAsync(
@@ -196,8 +198,9 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 			WHERE "AccountId" = {accountId} AND "RecoveryVersion" = {confirmedVersion} AND "ConfirmedAtUtc" IS NULL
 			""", ct);
 
+		WireContracts.RecoveryEnvelopeView view = await GetCurrentAsync(db, accountId, ct);
 		await tx.CommitAsync(ct);
-		return await GetCurrentAsync(db, accountId, ct);
+		return view;
 	}
 
 	public async Task<IReadOnlyList<WireContracts.AuthorKeyEscrowEntry>> GetAuthorKeyEscrowsAsync(
@@ -221,7 +224,8 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 				available.Add(open(row));
 			}
 			catch (Exception ex) when (ex is KeyProtectionIntegrityException or KeyContextMismatchException
-				or MasterSecretUnavailableException or RecoveryEnvelopeInvalidException)
+				or RecoveryEnvelopeInvalidException
+				|| (ex is MasterSecretUnavailableException && row is SyncAuthorKeyEscrowEntity))
 			{
 				logger.LogWarning("Skipped an unreadable {RecordType} during recovery ({Reason}).",
 					typeof(TRow).Name, ex.GetType().Name);

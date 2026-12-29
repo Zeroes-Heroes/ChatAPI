@@ -53,8 +53,9 @@ Versions are monotonic and never renumbered server-side (the version is inside t
 - at most five unconfirmed uploads per account count in a rolling 24-hour window. An older version
   can still be recovered or confirmed. Versions keep their original numbers.
 
-Envelope and escrow reads omit individual records that fail validation or cannot be opened, including
-records whose master key is unavailable. The stored rows and the version counter are preserved.
+Envelope and escrow reads omit damaged records. If an envelope's master secret is unavailable, the
+whole request returns HTTP 503 with the retryable `Unavailable` failure. Escrow reads still omit entries
+whose master secret is unavailable. The stored rows and the version counter are preserved.
 
 ### Author-key escrow (the update path a frozen envelope cannot have)
 
@@ -123,7 +124,7 @@ or blocks and fails its own commit-time trust check against the now-ended contex
 The legacy chat/message tables have no account context and no creation timestamp, so the boundary is
 recorded as data: `SyncLegacyContextExclusions` lists the legacy chats that existed for that phone at the
 moment of the fresh start. `IAccountContextBoundary` applies it at the surfaces that actually serve them:
-`ChatService.GetChats`, `BaseHub`'s connect-time undelivered scan, `ChatEntered`, the v1 message acceptance, and -
+`ChatService.GetChats`, `ChatEntered`, v1 message acceptance, and -
 because SignalR addresses users by legacy id - recipient-side delivery (`ResolveLegacyRecipientsAsync`
 switches an affected phone to per-connection targeting). Push is the same problem without a connection
 to target: the push dispatcher addresses a person's CURRENT context only, and `NotifiableLegacyUserIdsAsync`
@@ -176,8 +177,9 @@ account → device → sessions:
 
 Logout is not revocation: the registration stays `Trusted` at the same `TrustVersion` and the sticky barrier
 is not set. After commit the ended sessions' connections are aborted with a `SessionControl` notice of reason
-`Expired` (the contract has no logout reason). Answers: `204`, or `401` when the caller's session is no longer
-live (a repeated logout included). A device that logs out and signs in again presents a new registration
+`Expired` (the contract has no logout reason). Success returns `204`. An authenticated token for an ended session, including a repeated
+logout, fails authorization with `403` and `X-Session-Trust-Rejected: revoked`. Authentication failure
+or loss of trust after authorization but before the write returns `401`. A device that logs out and signs in again presents a new registration
 (the client wipes its device key), so the account's trust rules apply: approval or the recovery secret while
 the barrier is down, never `Blocked` because of a logout.
 
