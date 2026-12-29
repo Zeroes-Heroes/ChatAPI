@@ -93,7 +93,7 @@ verification parser itself still enforces the package limit.
 | --- | --- | --- |
 | first acceptance | `Accepted` | yes |
 | same package, same identity | the **original** `Accepted`, re-read from the message | - |
-| different package, same identity, also when the new one names an unknown chat | `Rejected(OperationConflict)`; the stored result is untouched | no |
+| different package, same identity, even when the new package names an unknown chat or one excluded by Start over | `Rejected(OperationConflict)`; the stored result is untouched | no |
 | signature/binding/structure fails against the named key | `Rejected(InvalidPackage)` | **yes** - the same bytes can never verify |
 | unsupported version, oversize, foreign device, malformed key | `Rejected(UnsupportedVersion/PayloadTooLarge/Forbidden/InvalidPackage)` | no - deterministic without a row |
 | the author key reference is not bound | `Rejected(InvalidPackage)` | no - registering it and retrying the same package works |

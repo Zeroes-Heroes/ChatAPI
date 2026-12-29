@@ -251,6 +251,43 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, conflicting)));
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task DifferentPackage_SameOperationIdentity_ConflictsAfterAcceptanceOrCancellationEvenForAnExcludedChat(bool cancel)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		ChatEntity excluded = await MembershipTestContext.CreateLegacyChatAsync(
+			db, null, group.Founder.LegacyUserId, group.Second.LegacyUserId);
+		db.SyncLegacyContextExclusions.Add(
+			new SyncLegacyContextExclusionEntity(group.Founder.Account.Id, excluded.Id, context.Clock.GetUtcNow().UtcDateTime));
+		await db.SaveChangesAsync();
+		using Sender sender = await PrepareAsync(context, db, group.Founder, group.Chat.Id);
+
+		AuthorKeyReference reference = sender.Reference with { ChatId = excluded.Id.ToString() };
+		MessageBinding binding = sender.Binding with { ChatId = reference.ChatId, AuthorKey = reference };
+		(string otherPackage, byte[] otherKey) = sender.Key.Build(binding, "hello");
+		MembershipScope scope = sender.Request.Scope with { ChatId = reference.ChatId };
+		SendMessageRequest conflicting = Request(excluded.Id, scope, otherPackage, otherKey);
+
+		Assert.Equal(OperationErrorCode.Forbidden,
+			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, conflicting)));
+		if (cancel)
+		{
+			Assert.Equal(OperationErrorCode.OperationConflict,
+				RejectedCodeOf(await context.Acceptance(db).CancelAsync(group.Founder.Principal, Naming(sender))));
+		}
+		else
+		{
+			AcceptedOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, sender.Request));
+		}
+
+		Assert.Equal(OperationErrorCode.OperationConflict,
+			RejectedCodeOf(await context.Acceptance(db).AcceptAsync(group.Founder.Principal, conflicting)));
+	}
+
 	[Fact]
 	public async Task AcceptedOperation_IsStillRecognized_AfterTheSenderIsRemovedFromTheChat()
 	{

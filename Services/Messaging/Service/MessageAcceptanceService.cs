@@ -120,16 +120,13 @@ public sealed class MessageAcceptanceService(
 
 		if (!int.TryParse(claimed.ChatId, NumberStyles.None, CultureInfo.InvariantCulture, out int legacyChatId))
 		{
-			// Such a package never gets a stored result, so one under this identity belongs to another package or a cancel.
-			return Terminal(identity, await FindResultAsync(identity, ct) is null
-				? OperationErrorCode.Forbidden
-				: OperationErrorCode.OperationConflict);
+			return await RefuseChatAsync(identity, ct);
 		}
 
 		// Fresh start (plan/06): a new account context may never publish into the old context's chats.
 		if (await boundary.IsLegacyChatExcludedAsync(caller, legacyChatId, ct))
 		{
-			return Terminal(identity, OperationErrorCode.Forbidden);
+			return await RefuseChatAsync(identity, ct);
 		}
 
 		try
@@ -479,6 +476,14 @@ public sealed class MessageAcceptanceService(
 			MessageId = messageId,
 			ErrorCode = errorCode,
 		});
+
+	private async Task<Result<AcceptanceOutcome>> RefuseChatAsync(OperationIdentity identity, CancellationToken ct)
+	{
+		// An unparseable or excluded chat cannot have a stored result, so any result belongs to another package or a cancellation.
+		return Terminal(identity, await FindResultAsync(identity, ct) is null
+			? OperationErrorCode.Forbidden
+			: OperationErrorCode.OperationConflict);
+	}
 
 	private Task<SyncOperationResultEntity?> FindResultAsync(OperationIdentity identity, CancellationToken ct) =>
 		db.SyncOperationResults.AsNoTracking().FirstOrDefaultAsync(
