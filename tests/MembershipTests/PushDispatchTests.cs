@@ -718,6 +718,70 @@ public class PushDispatchTests(PushDatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task ADeviceRevokedMidDispatch_IsSkippedAfterTheFirstDeviceOfTheSamePerson()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember secondPhone = await context.AddDeviceAsync(db, group.Second);
+		string token = await RegisterAsync(context, db, group.Second);
+		await RegisterAsync(context, db, secondPhone);
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		_sender.AfterSend = async () =>
+		{
+			_sender.AfterSend = null;
+			TestMember other = _sender.Sent[0].Token == token ? secondPhone : group.Second;
+			DateTime now = context.Clock.GetUtcNow().UtcDateTime;
+			await using AppDbContext revoke = context.CreateContext();
+			await revoke.SyncDeviceRegistrations.Where(d => d.Id == other.Device.Id).ExecuteUpdateAsync(u => u
+				.SetProperty(d => d.TrustState, DeviceTrustState.Revoked)
+				.SetProperty(d => d.RevokedAtUtc, now));
+		};
+
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Single(_sender.Sent);
+		Assert.Equal(SyncPushOutcome.Sent, OutcomeOf(await TaskAsync(context, task.Id), group.Second));
+	}
+
+	[Theory]
+	[InlineData(SyncPushOutcome.Seen)]
+	[InlineData(SyncPushOutcome.NoRights)]
+	public async Task ARecipientWhoReadTheMessageOrWasRemovedMidDispatch_GetsNothing(SyncPushOutcome expected)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		string second = await RegisterAsync(context, db, group.Second);
+		await RegisterAsync(context, db, group.Third);
+
+		SyncPushTaskEntity task = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		context.Clock.Advance(TimeSpan.FromSeconds(5));
+		TestMember? other = null;
+		_sender.AfterSend = async () =>
+		{
+			_sender.AfterSend = null;
+			other = _sender.Sent[0].Token == second ? group.Third : group.Second;
+			await using AppDbContext change = context.CreateContext();
+			if (expected == SyncPushOutcome.Seen)
+			{
+				// The recipient's own send marks the earlier incoming message Seen.
+				await SendAsync(context, change, other, group.Chat.Id);
+			}
+			else
+			{
+				Assert.True((await context.Membership(change).RemoveMemberAsync(group.Founder.Principal, group.Chat.Id, other.LegacyUserId)).IsSuccess);
+			}
+		};
+
+		Assert.Equal(PushDispatchOutcome.Completed, await DispatchAsync(context, task.Id));
+		Assert.Single(_sender.Sent);
+		Assert.NotNull(other);
+		Assert.Equal(expected, OutcomeOf(await TaskAsync(context, task.Id), other));
+	}
+
+	[Fact]
 	public async Task TheRetryBackoff_StaysAtItsMaximum_AfterAnyNumberOfFailures()
 	{
 		MembershipTestContext context = new(fixture);

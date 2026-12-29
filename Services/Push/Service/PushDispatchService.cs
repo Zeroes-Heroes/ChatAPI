@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using Services.Presence;
 using Services.Constants;
 using Services.Contacts.Interface;
+using Services.Membership;
 using Services.Membership.Interface;
 using Services.Membership.Models;
 using Services.Presence.Interface;
@@ -37,6 +38,9 @@ public sealed class PushDispatchService(
 
 	private sealed record Device(int UserId, string AccountId, string DeviceRegistrationId, OperatingSystemType Platform, string Token);
 
+	private sealed record MessageRights(
+		Dictionary<int, string?> Memberships, Func<ChatAccess, (bool Open, string? MembershipId)> Cover);
+
 	public async Task<PushDispatchOutcome> DispatchAsync(PushTaskClaim claim, CancellationToken ct = default)
 	{
 		SyncPushTaskEntity? task = await db.SyncPushTasks
@@ -47,7 +51,6 @@ public sealed class PushDispatchService(
 			return PushDispatchOutcome.LeaseLost;
 		}
 
-		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 		Dictionary<int, SyncPushTaskRecipientEntity> rows = task.Recipients.ToDictionary(r => r.RecipientUserId);
 
 		void Decide(int userId, SyncPushOutcome outcome)
@@ -60,21 +63,22 @@ public sealed class PushDispatchService(
 			}
 
 			row.Outcome = outcome;
-			row.DecidedAtUtc = now;
+			row.DecidedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
 		}
 
 		bool isMessage = task.Kind is SyncPushKind.Message or SyncPushKind.LegacyMessage;
+		MessageRights? rights = null;
 		List<int> candidates;
 		if (isMessage)
 		{
-			IReadOnlyList<int>? permitted = await PermittedMessageRecipientsAsync(task, rows, Decide, ct);
-			if (permitted is null)
+			rights = await PermittedMessageRecipientsAsync(task, rows, Decide, ct);
+			if (rights is null)
 			{
 				logger.LogWarning("Push task {TaskId} names a message that does not exist; nothing is sent.", task.Id);
 				return await CompleteAsync(claim, ct);
 			}
 
-			candidates = [.. permitted];
+			candidates = [.. rights.Memberships.Keys];
 		}
 		else
 		{
@@ -115,9 +119,18 @@ public sealed class PushDispatchService(
 		string? failure = null;
 		if (candidates.Count > 0)
 		{
-			IReadOnlyDictionary<int, PresenceState> states = await presence.GetRecipientPresenceAsync(candidates, task.SubjectUserId);
 			foreach (int userId in candidates)
 			{
+				List<Device> remaining = [.. devices[userId]];
+				SyncPushOutcome? skipped = await RecheckAsync(task, rights, userId, remaining, ct);
+				if (skipped is SyncPushOutcome outcome)
+				{
+					Decide(userId, outcome);
+					continue;
+				}
+
+				IReadOnlyDictionary<int, PresenceState> states = await presence.GetRecipientPresenceAsync([userId], task.SubjectUserId);
+				DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 				PresenceState state = states.TryGetValue(userId, out PresenceState s) ? s : PresenceState.Unavailable;
 				if (state == PresenceState.Online)
 				{
@@ -137,7 +150,7 @@ public sealed class PushDispatchService(
 					continue;
 				}
 
-				(bool anySent, string? error, bool leaseLost) = await SendToDevicesAsync(claim, task, userId, devices[userId], now, ct);
+				(bool anySent, string? error, bool leaseLost) = await SendToDevicesAsync(claim, task, userId, remaining, now, ct);
 				if (leaseLost)
 				{
 					return PushDispatchOutcome.LeaseLost;
@@ -209,7 +222,7 @@ public sealed class PushDispatchService(
 	/// contains the message, and a personal chat whose correspondence is not suspended. Everyone else is
 	/// decided <see cref="SyncPushOutcome.NoRights"/>. Null when the message does not exist.
 	/// </summary>
-	private async Task<IReadOnlyList<int>?> PermittedMessageRecipientsAsync(
+	private async Task<MessageRights?> PermittedMessageRecipientsAsync(
 		SyncPushTaskEntity task, Dictionary<int, SyncPushTaskRecipientEntity> rows, Action<int, SyncPushOutcome> decide, CancellationToken ct)
 	{
 		if (task.LegacyChatId is not int chatId)
@@ -217,7 +230,7 @@ public sealed class PushDispatchService(
 			return null;
 		}
 
-		Func<ChatAccess, bool> coveredByOpenStint;
+		Func<ChatAccess, (bool Open, string? MembershipId)> coveredByOpenStint;
 		if (task.Kind == SyncPushKind.Message)
 		{
 			long? messageSequence = await db.SyncMessages.AsNoTracking()
@@ -229,7 +242,7 @@ public sealed class PushDispatchService(
 				return null;
 			}
 
-			coveredByOpenStint = access => access.RangeAt(sequence) is { IsFrozen: false };
+			coveredByOpenStint = access => access.RangeAt(sequence) is { IsFrozen: false } range ? (true, range.MembershipId) : default;
 		}
 		else
 		{
@@ -242,10 +255,12 @@ public sealed class PushDispatchService(
 				return null;
 			}
 
-			coveredByOpenStint = access => access.WindowAt(createdAt) is { IsFrozen: false };
+			coveredByOpenStint = access => access.WindowAt(createdAt) is { IsFrozen: false } window ? (true, window.MembershipId) : default;
 		}
 
-		List<int> permitted = [];
+		string syncChatId = SyncChatIdentity.IdOf(chatId);
+		bool group = await db.SyncChats.AnyAsync(c => c.Id == syncChatId && c.Kind == SyncChatKind.Group, ct);
+		Dictionary<int, string?> permitted = [];
 		foreach (ChatParticipantAccess participant in await authority.DescribeParticipantsAsync(chatId, ct))
 		{
 			if (participant.LegacyUserId == task.SubjectUserId
@@ -255,13 +270,14 @@ public sealed class PushDispatchService(
 			}
 
 			// The participant answer leaves out the personal-correspondence gate; the account's own answer has it.
-			ChatAccess access = participant.AccountContextId is string accountId
+			ChatAccess access = !group && participant.AccountContextId is string accountId
 				? await authority.GetForAccountAsync(accountId, chatId, ct)
 				: participant.Access;
 
-			if (coveredByOpenStint(access) && !access.PersonalCorrespondenceSuspended)
+			(bool open, string? membershipId) = coveredByOpenStint(access);
+			if (open && !access.PersonalCorrespondenceSuspended)
 			{
-				permitted.Add(participant.LegacyUserId);
+				permitted.Add(participant.LegacyUserId, group ? membershipId : null);
 			}
 			else
 			{
@@ -269,37 +285,93 @@ public sealed class PushDispatchService(
 			}
 		}
 
-		return permitted;
+		return new MessageRights(permitted, coveredByOpenStint);
 	}
 
-	private async Task<List<int>> SeenByAsync(SyncPushTaskEntity task, List<int> userIds, CancellationToken ct)
+	private Task<List<int>> SeenByAsync(SyncPushTaskEntity task, List<int> userIds, CancellationToken ct) =>
+		SeenBy(task).Where(id => userIds.Contains(id)).ToListAsync(ct);
+
+	private IQueryable<int> SeenBy(SyncPushTaskEntity task)
 	{
 		IQueryable<string> seenAccounts = task.Kind == SyncPushKind.Message
 			? db.SyncMessageRecipientStates.Where(s => s.MessageId == task.SyncMessageId && s.SeenAtUtc != null).Select(s => s.AccountId)
 			: db.SyncLegacyMessageRecipientStates.Where(s => s.LegacyMessageId == task.LegacyMessageId && s.SeenAtUtc != null).Select(s => s.AccountId);
 
-		return await db.SyncAccounts.AsNoTracking()
-			.Where(a => seenAccounts.Contains(a.Id) && userIds.Contains(a.LegacyUserId))
+		return db.SyncAccounts.AsNoTracking()
+			.Where(a => seenAccounts.Contains(a.Id))
 			.Select(a => a.LegacyUserId)
-			.Distinct()
-			.ToListAsync(ct);
+			.Distinct();
+	}
+
+	private async Task<SyncPushOutcome?> RecheckAsync(
+		SyncPushTaskEntity task, MessageRights? rights, int userId, List<Device> devices, CancellationToken ct)
+	{
+		string? membershipId = rights?.Memberships[userId];
+		IQueryable<int> seenBy = SeenBy(task);
+		IQueryable<SyncPushRegistrationEntity> enabled = EnabledBindings();
+		var current = await db.SyncAccounts.AsNoTracking()
+			.Where(a => a.LegacyUserId == userId && a.EndedAtUtc == null)
+			.Select(a => new
+			{
+				a.Id,
+				Excluded = db.SyncLegacyContextExclusions.Any(e => e.AccountId == a.Id && e.LegacyChatId == task.LegacyChatId),
+				StillActive = a.Memberships.Any(m => m.Id == membershipId && m.State == SyncMembershipState.Active),
+				Seen = rights != null && seenBy.Contains(a.LegacyUserId),
+				Bindings = enabled.Where(r => r.DeviceRegistration.AccountId == a.Id)
+					.Select(r => new Device(r.DeviceRegistration.Account.LegacyUserId, r.DeviceRegistration.AccountId,
+						r.DeviceRegistrationId, r.Platform, r.Token)).ToList(),
+			})
+			.SingleOrDefaultAsync(ct);
+
+		if (current is null)
+		{
+			return SyncPushOutcome.NoEnabledDevice;
+		}
+
+		if (current.Excluded)
+		{
+			return SyncPushOutcome.NoRights;
+		}
+
+		// An open group stint keeps its grants. A rejoin may grant different history, and personal correspondence can be suspended independently.
+		if (rights is not null && !current.StillActive)
+		{
+			ChatAccess access = await authority.GetForAccountAsync(current.Id, task.LegacyChatId!.Value, ct);
+			if (!rights.Cover(access).Open || access.PersonalCorrespondenceSuspended)
+			{
+				return SyncPushOutcome.NoRights;
+			}
+		}
+
+		if (current.Seen)
+		{
+			return SyncPushOutcome.Seen;
+		}
+
+		devices.RemoveAll(d => !current.Bindings.Contains(d));
+		return devices.Count == 0 ? SyncPushOutcome.NoEnabledDevice : null;
 	}
 
 	/// <summary>
 	/// Active bindings with the setting on, of trusted registrations of each person's current account
 	/// context that still have a live session.
 	/// </summary>
-	private async Task<ILookup<int, Device>> EnabledDevicesAsync(List<int> userIds, CancellationToken ct)
+	private IQueryable<SyncPushRegistrationEntity> EnabledBindings()
 	{
 		DateTime now = timeProvider.GetUtcNow().UtcDateTime;
-		List<Device> devices = await db.SyncPushRegistrations.AsNoTracking()
+		return db.SyncPushRegistrations.AsNoTracking()
 			.Where(r => r.EndedAtUtc == null
 				&& r.NotificationsEnabled
 				&& r.DeviceRegistration.TrustState == DeviceTrustState.Trusted
 				&& r.DeviceRegistration.Account.EndedAtUtc == null
-				&& userIds.Contains(r.DeviceRegistration.Account.LegacyUserId)
 				&& db.SyncDeviceSessions.Any(s => s.DeviceRegistrationId == r.DeviceRegistrationId
-					&& s.EndedAtUtc == null && s.RefreshTokenExpiresAtUtc > now))
+					&& s.EndedAtUtc == null && s.RefreshTokenExpiresAtUtc > now));
+	}
+
+	private async Task<ILookup<int, Device>> EnabledDevicesAsync(List<int> userIds, CancellationToken ct)
+	{
+		List<Device> devices = await EnabledBindings()
+			.Where(r => userIds.Contains(r.DeviceRegistration.Account.LegacyUserId))
 			.Select(r => new Device(
 				r.DeviceRegistration.Account.LegacyUserId, r.DeviceRegistration.AccountId, r.DeviceRegistrationId, r.Platform, r.Token))
 			.ToListAsync(ct);
@@ -328,6 +400,13 @@ public sealed class PushDispatchService(
 			if (!await store.RenewAsync(claim, ct))
 			{
 				return (anySent, error, true);
+			}
+
+			if (!await EnabledBindings().AnyAsync(r => r.DeviceRegistrationId == device.DeviceRegistrationId
+				&& r.DeviceRegistration.AccountId == device.AccountId && r.DeviceRegistration.Account.LegacyUserId == userId
+				&& r.Platform == device.Platform && r.Token == device.Token, ct))
+			{
+				continue;
 			}
 
 			PushSendResult result = await sender.SendAsync(device.Platform, device.Token, message, ct);
