@@ -252,6 +252,11 @@ public sealed class SyncPageService(
 
 			if (Fits(context, replay, cursor.UpperBoundSequence))
 			{
+				if (await SyncSessionGate.CurrentCatalogPositionAsync(db, session.AccountId, ct) != session.RightsVersion)
+				{
+					return SyncResult<SyncPage>.Fail(SyncErrorCode.RightsChanged);
+				}
+
 				return SyncResult<SyncPage>.Ok(Page(
 					context, replay.Changes, Through(replay, cursor.UpperBoundSequence), cursor.IsTerminal, cursor.NextCursorId));
 			}
@@ -261,6 +266,11 @@ public sealed class SyncPageService(
 		if (loaded is null)
 		{
 			return SyncResult<SyncPage>.Fail(SyncErrorCode.Unavailable);
+		}
+
+		if (await SyncSessionGate.CurrentCatalogPositionAsync(db, session.AccountId, ct) != session.RightsVersion)
+		{
+			return SyncResult<SyncPage>.Fail(SyncErrorCode.RightsChanged);
 		}
 
 		PageCut page = Fit(loaded.Value.Groups, loaded.Value.AtEnd);

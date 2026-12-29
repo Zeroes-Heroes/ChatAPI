@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -216,6 +217,7 @@ public sealed class LiveDeliveryService(
 			return DeliveryOutcome.Unprocessable("A recipient-state task carries no subject account.");
 		}
 
+		await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
 		IReadOnlyList<Audience> audience = await AuthorizedAudienceAsync(
 			message, legacyChatId, Sequence(row.ChangeSequence), includeFrozen: false, ct);
 		if (audience.Count == 0)
@@ -226,7 +228,7 @@ public sealed class LiveDeliveryService(
 		ILookup<string, string> sessionsOf = await LiveSessionsAsync([.. audience.Select(a => a.AccountContextId)], ct);
 		IReadOnlyDictionary<string, long> unreadBehind = await UnreadBehindAsync(message.ChatId, row.ChangeSequence, ct);
 
-		int sends = 0;
+		List<(Audience Recipient, string Payload)> deliveries = [];
 		foreach (Audience recipient in audience)
 		{
 			// The ONE projection every surface uses, so a live event and a catch-up page describe the same
@@ -243,7 +245,14 @@ public sealed class LiveDeliveryService(
 				recipient,
 				await ContinuesFromAsync(recipient.Scope, row.ChangeSequence, ct),
 				SyncChangeFactory.RecipientState(recipient.Scope, state, row.ChangeSequence));
+			deliveries.Add((recipient, payload));
+		}
 
+		await transaction.CommitAsync(ct);
+
+		int sends = 0;
+		foreach ((Audience recipient, string payload) in deliveries)
+		{
 			sends += await SendToSessionsAsync(sessionsOf[recipient.AccountContextId], payload, ct);
 			await SendUnreadBehindAsync(recipient, unreadBehind, sessionsOf[recipient.AccountContextId], ct);
 		}

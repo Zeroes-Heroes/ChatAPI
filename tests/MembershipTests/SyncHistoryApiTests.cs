@@ -798,6 +798,38 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Null(after.Failure);
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task Page_WhenTheCallerIsRemovedDuringTheStatusRead_AnswersRightsChanged(bool replay)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		await SendAsync(context, db, group.Founder, group.Chat.Id, "first");
+		await SendAsync(context, db, group.Founder, group.Chat.Id, "second");
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Third, "conn-removal");
+		SyncBoundary boundary = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Third, handshake), b => b.Scope!.ChatId == group.Chat.Id.ToString());
+		SyncPageRequest request = new(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 1);
+		SyncResult<SyncPage> first = await context.SyncPages(db).ReadHistoryAsync(group.Third.Principal, request);
+		Assert.Null(first.Failure);
+		Assert.NotNull(first.Value!.NextCursor);
+		request = request with { Cursor = first.Value.NextCursor };
+		if (replay)
+		{
+			Assert.Null((await context.SyncPages(db).ReadHistoryAsync(group.Third.Principal, request)).Failure);
+		}
+
+		await using AppDbContext reader = fixture.CreateContext(
+			new SyncReceiptTests.RemoveBeforeReadingRecipientStates(context, db, group));
+		SyncResult<SyncPage> page = await context.SyncPages(reader).ReadHistoryAsync(group.Third.Principal, request);
+
+		Assert.Equal(SyncErrorCode.RightsChanged, page.Failure?.Code);
+		Assert.Null(page.Value);
+	}
+
 	[Fact]
 	public async Task Page_WithAnUnknownOrForeignCursor_AnswersCursorInvalid()
 	{

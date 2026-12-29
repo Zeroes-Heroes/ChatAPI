@@ -192,7 +192,7 @@ the task's chat/message/change-sequence match it, and then switches on the persi
 | Kind | `SecondaryId` | Audience |
 | --- | --- | --- |
 | `Message` | null | unchanged: every reauthorized account's live sessions on trusted devices, with the key grant |
-| `RecipientState` | the subject account context | every account whose rights to **this message** are current right now, **excluding frozen stints** |
+| `RecipientState` | the subject account context | every account entitled to **this message**, **excluding frozen stints**. Delivery reads the audience and all recipient states in the same `RepeatableRead` snapshot. |
 | `DeviceState` | the reporting **local instance** | that one SQLite copy, via `sync-instance:{localInstanceId}` — **nothing at all** when the reporting stint is frozen |
 
 - `SecondaryId` holds exactly ONE id because a pointer at the row that changed needs one reference, not

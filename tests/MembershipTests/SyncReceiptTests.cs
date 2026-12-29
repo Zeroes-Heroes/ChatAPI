@@ -1,8 +1,10 @@
+using System.Data.Common;
 using System.Text.Json;
 using Database.Context;
 using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Services.Crypto;
 using Services.Delivery;
 using Services.Delivery.Models;
@@ -591,6 +593,52 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		Assert.Equal(
 			$"{accepted.Message.ChatId}:recipientState:{accepted.Message.MessageId}:{group.Second.Account.Id}:{state.Version}",
 			live.Change.EventId);
+	}
+
+	internal sealed class RemoveBeforeReadingRecipientStates(
+		MembershipTestContext context, AppDbContext db, SharedHistoryTests.Group group) : DbCommandInterceptor
+	{
+		private bool _done;
+
+		public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+			DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+		{
+			if (!_done && command.CommandText.Contains("FROM \"SyncMessageRecipientStates\""))
+			{
+				_done = true;
+				Assert.True((await context.Membership(db).RemoveMemberAsync(
+					group.Founder.Principal, group.Chat.Id, group.Third.LegacyUserId)).IsSuccess);
+				await SendAsync(context, db, group.Second, group.Chat.Id, "own-send-after-removal");
+			}
+
+			return result;
+		}
+	}
+
+	[Fact]
+	public async Task PublicStatusDelivery_RemovalDuringDelivery_ExcludesSeenRecordedAfterRemoval()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+		string messageId = accepted.Message.MessageId;
+		SyncMembershipEntity stint = await StintAsync(
+			db, accepted.Message.ChatId, group.Second.Account.Id, SyncMembershipState.Active);
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(
+			group.Second.Principal, Receipt(group.Second, stint, messageId, ReceiptKind.Received))).IsSuccess);
+		SyncOutboxEntity row = Assert.Single(await OutboxAsync(db, messageId, SyncChangeKind.RecipientState));
+
+		context.Hub.Sent.Clear();
+		await using AppDbContext consumer = fixture.CreateContext(new RemoveBeforeReadingRecipientStates(context, db, group));
+		DeliveryOutcome outcome = await context.Delivery(consumer).DeliverAsync(TaskFor(row));
+
+		Assert.False(outcome.IsUnprocessable);
+		Assert.NotNull(Assert.Single(await RecipientStatesAsync(db, messageId, group.Second)).SeenAtUtc);
+		SentEvent sent = Assert.Single(context.Hub.Sent, s => s.Event == "sync-change" && s.Audience.Contains($"session:{group.Third.Session.Id}"));
+		MessageRecipientState state = Assert.IsType<MessageRecipientState>(EventOf(sent).Change.RecipientState);
+		Assert.NotNull(state.ReceivedAtUtc);
+		Assert.Null(state.Seen);
 	}
 
 	[Fact]

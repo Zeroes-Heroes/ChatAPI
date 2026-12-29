@@ -86,9 +86,11 @@ then decide each message. This is the sequence-space authority stage 12 recorded
 ## Cursors
 
 Opaque 256-bit random tokens over `SyncCursors` rows: session, account, registration, local instance,
-surface, stream, scope, rights version, snapshot, direction, fixed upper bound and next position. They
-are **not** authority - every page revalidates the session, the device and the current rights before the
-row is even consulted. A cursor records the issued range and continuation. A retry rebuilds the range
+surface, stream, scope, rights version, snapshot, direction, fixed upper bound and next position. Every
+page revalidates the session, device and rights before consulting the cursor. After loading a catalogue,
+history or delta page, including a retry, the server checks the account's catalogue position again and
+returns `RightsChanged` if it differs from the session's rights version.
+A cursor records the issued range and continuation. A retry rebuilds the range
 from current data and reuses the continuation if the page still fits. Otherwise the server issues a
 smaller page with a new continuation. The next page starts after the last position returned.
 
