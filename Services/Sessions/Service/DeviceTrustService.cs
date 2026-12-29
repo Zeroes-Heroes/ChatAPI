@@ -323,6 +323,13 @@ public sealed class DeviceTrustService : IDeviceTrustService
 			return false;
 		}
 
+		// Clean-up locks each challenge before its delete cascades to the grant.
+		await db.Database.ExecuteSqlInterpolatedAsync(
+			$"""
+			SELECT 1 FROM "SyncDeviceChallenges" WHERE "Id" = ANY({challengeIds})
+			ORDER BY "ExpiresAtUtc", "Id" FOR UPDATE
+			""", ct);
+
 		// Another replica's clock, or an approval this call waited for, can put the creation after `now`,
 		// and the schema refuses an end before it.
 		await db.SyncDeviceApprovalGrants

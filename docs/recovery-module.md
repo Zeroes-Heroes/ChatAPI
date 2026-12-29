@@ -117,7 +117,8 @@ for an unknown id or one of another account, so a repeated withdrawal answers 40
 The device's next registration attempt answers 401, and it can ask for a new approval, which works as the first
 one did. Registration locks the account before it uses the request and the grant, as approval and revocation
 do, so one of a concurrent register and revoke completes first: either the approval is gone, or the device is
-trusted and is then revoked with its session.
+trusted and is then revoked with its session. Withdrawal locks the challenges by expiry time and then ID
+before updating the grants. It continues if clean-up deletes a challenge while it waits.
 
 ## Fresh start and the legacy boundary
 

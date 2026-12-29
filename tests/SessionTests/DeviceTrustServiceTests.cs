@@ -1,9 +1,16 @@
+using System.Data.Common;
+using System.Security.Cryptography;
 using Database.Context;
+using Database.Entities.Sync;
 using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Services.Sessions;
 using Services.Sessions.Models;
 using Services.Sessions.Service;
+using Services.Sync.Service;
 using Xunit;
 
 namespace SessionTests;
@@ -202,6 +209,69 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 		// The tokens from before the revocation stay invalid.
 		Assert.Equal(trustVersion + 1, reloaded.TrustVersion);
 		Assert.True((await verifyDb.SyncAccounts.SingleAsync(a => a.Id == account.Id)).RevocationBarrierActive);
+	}
+
+	[Fact]
+	public async Task RevokeDevice_WithdrawsApprovalWhilePurgeFinishedWorkDeletesItsChallenge()
+	{
+		await using AppDbContext db = fixture.CreateContext();
+		var account = await TestData.CreateAccountAsync(db);
+		var (spki, _) = TestData.NewDeviceKey();
+		var approver = await TestData.CreateTrustedDeviceAsync(db, account, spki, "key-1");
+		var instance = await TestData.CreateLocalInstanceAsync(db, approver);
+		var session = await TestData.CreateSessionAsync(db, account, approver, instance, TestData.NewId("raw"));
+		var pending = await TestData.CreatePendingDeviceAsync(db, account, spki, "key-2");
+		string challengeId = TestData.NewId("challenge");
+		string localInstanceId = TestData.NewId("inst");
+		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
+		DateTime now = clock.GetUtcNow().UtcDateTime;
+		db.SyncDeviceChallenges.Add(new SyncDeviceChallengeEntity(
+			challengeId, ChallengePurpose.DeviceApproval, account.Id, pending.Id, pending.KeyId, spki,
+			RandomNumberGenerator.GetBytes(32), now, now.AddMinutes(-5), null, null, localInstanceId));
+		db.SyncDeviceApprovalGrants.Add(new SyncDeviceApprovalGrantEntity(
+			challengeId, account.Id, pending.Id, pending.KeyId, spki, localInstanceId,
+			approver.Id, session.Id, new byte[64], now, now.AddMinutes(-4)));
+		await db.SaveChangesAsync();
+
+		await using AppDbContext revokeDb = fixture.CreateContext();
+		await revokeDb.Database.OpenConnectionAsync();
+		int revokePid = ((NpgsqlConnection)revokeDb.Database.GetDbConnection()).ProcessID;
+		Task<IReadOnlyList<string>>? withdrawal = null;
+		bool blocked = false;
+		BeforeChallengeDelete pause = new(async cleanupPid =>
+		{
+			withdrawal = _service.RevokeDeviceAsync(revokeDb, account.Id, approver.Id, approver.TrustVersion, pending.Id, now, session.Id);
+			for (int attempt = 0; attempt < 200 && !withdrawal.IsCompleted; attempt++)
+			{
+				blocked = await db.Database.SqlQuery<bool>(
+					$"""SELECT {cleanupPid} = ANY(pg_blocking_pids({revokePid})) AS "Value" """).SingleAsync();
+				if (blocked) break;
+				await Task.Delay(TimeSpan.FromMilliseconds(50));
+			}
+		});
+		await using AppDbContext cleanupDb = new(new DbContextOptionsBuilder<AppDbContext>()
+			.UseNpgsql(fixture.ConnectionString).AddInterceptors(pause).Options);
+		SyncRetentionService retention = new(cleanupDb, clock, NullLogger<SyncRetentionService>.Instance);
+		await retention.PurgeFinishedWorkAsync();
+
+		Assert.NotNull(withdrawal);
+		Assert.Empty(await withdrawal);
+		Assert.True(blocked);
+		Assert.False(await db.SyncDeviceChallenges.AnyAsync(c => c.Id == challengeId));
+		Assert.False(await db.SyncDeviceApprovalGrants.AnyAsync(g => g.ChallengeId == challengeId));
+	}
+
+	private sealed class BeforeChallengeDelete(Func<int, Task> action) : DbCommandInterceptor
+	{
+		public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+			DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+		{
+			if (command.CommandText.Contains("DELETE FROM \"SyncDeviceChallenges\""))
+			{
+				await action(((NpgsqlConnection)command.Connection!).ProcessID);
+			}
+			return result;
+		}
 	}
 
 	[Fact]
