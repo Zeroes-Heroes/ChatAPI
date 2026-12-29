@@ -310,15 +310,16 @@ public sealed class SyncSessionService(
 
 		HashSet<string> chosen = [.. priority];
 
-		List<string> activeChats = await db.SyncMemberships.AsNoTracking()
+		HashSet<string> activeChats = [.. await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.AccountId == accountId && m.State == SyncMembershipState.Active && chatIds.Contains(m.ChatId))
 			.Select(m => m.ChatId)
 			.Distinct()
-			.ToListAsync(ct);
+			.ToListAsync(ct)];
 
-		priority.AddRange(activeChats
+		priority.AddRange(chatIds
 			.Where(id => !chosen.Contains(id))
-			.OrderByDescending(id => activity.TryGetValue(id, out DateTime at) ? at : DateTime.MinValue)
+			.OrderByDescending(id => activeChats.Contains(id))
+			.ThenByDescending(id => activity.TryGetValue(id, out DateTime at) ? at : DateTime.MinValue)
 			.ThenBy(id => id, StringComparer.Ordinal)
 			.Take(SyncProtocol.MaxPriorityChats - priority.Count));
 

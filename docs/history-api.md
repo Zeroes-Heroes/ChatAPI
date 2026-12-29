@@ -47,7 +47,9 @@ and is cleared only by a new local instance (a new SQLite copy).
 
 **Priority** ranks up to ten chats by the latest creation time among all *incoming logically unread*
 messages in each current active stint (`SyncUnreadStates.LatestUnreadCreatedAtUtc`, then the message id),
-regardless of message sequence. The most recently active chats fill any remaining places without repetition.
+regardless of message sequence. Remaining places go first to chats with an active membership, then to
+chats the person has only as archives, most recent activity first within each group. Each chat counts
+once, so subsequent syncs wait for every chat when the person has fewer than ten.
 
 ## Full, delta and archives
 

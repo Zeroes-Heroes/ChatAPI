@@ -230,6 +230,31 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task PrioritySet_IncludesArchiveOnlyChatsAfterActiveChatsWhenThereIsRoom()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		ChatEntity active = await MembershipTestContext.CreateLegacyChatAsync(
+			db, "Active", group.Founder.LegacyUserId, group.Second.LegacyUserId, group.Third.LegacyUserId);
+		await using (Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx = await db.Database.BeginTransactionAsync())
+		{
+			await context.Membership(db).ProjectCreatedChatAsync(
+				active.Id, active.Name, [group.Founder.LegacyUserId, group.Second.LegacyUserId, group.Third.LegacyUserId]);
+			await tx.CommitAsync();
+		}
+
+		await SendAsync(context, db, group.Founder, group.Chat.Id, "archived message");
+		Result<ChatMembershipChange> removed = await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId);
+		Assert.True(removed.IsSuccess);
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, "conn-priority-archive");
+
+		Assert.Equal([active.Id.ToString(), group.Chat.Id.ToString()], handshake.PriorityChatIds);
+	}
+
+	[Fact]
 	public async Task PrioritySet_UsesTheNewestUnreadTimeWhenTheClockMovesBackwards_BeforeAndAfterSeen()
 	{
 		MembershipTestContext context = new(fixture);
