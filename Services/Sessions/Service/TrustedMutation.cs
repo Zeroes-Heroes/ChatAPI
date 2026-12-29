@@ -21,10 +21,16 @@ namespace Services.Sessions.Service;
 /// </summary>
 public static class TrustedMutation
 {
+	public static Task<TrustCheckResult> RunAsync(
+		AppDbContext db, ISessionTrustChecker trustChecker, ClaimsPrincipal principal, Func<Task> mutateAndSave, CancellationToken ct = default) =>
+		RunAsync(db, trustChecker, principal, () => Task.CompletedTask, mutateAndSave, ct);
+
 	public static async Task<TrustCheckResult> RunAsync(
-		AppDbContext db, ISessionTrustChecker trustChecker, ClaimsPrincipal principal, Func<Task> mutateAndSave, CancellationToken ct = default)
+		AppDbContext db, ISessionTrustChecker trustChecker, ClaimsPrincipal principal,
+		Func<Task> lockAccounts, Func<Task> mutateAndSave, CancellationToken ct = default)
 	{
 		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
+		await lockAccounts();
 		TrustCheckResult trust = await trustChecker.CheckAndLockDeviceForMutationAsync(principal, ct);
 		if (!trust.IsTrusted)
 		{

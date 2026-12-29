@@ -61,7 +61,8 @@ internal class ChatService(
 		TrustCheckResult trust;
 		try
 		{
-			trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser, async () =>
+			trust = await TrustedMutation.RunAsync(dbContext, trustChecker, actingUser,
+				() => membershipService.LockMembershipAccountsAsync(null, participants, default), async () =>
 			{
 				// The creator chooses among its own accepted contacts; the others may be strangers to each other. An
 				// id nobody has is no contact either and gets the same answer, so ids cannot be probed.

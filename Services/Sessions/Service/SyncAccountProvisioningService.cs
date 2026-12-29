@@ -147,13 +147,13 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 				SELECT m."Id", c."NextMessageSequence"
 				FROM "SyncChatSequenceCounters" c
 				JOIN "SyncMemberships" m ON m."ChatId" = c."ChatId"
-				WHERE m."AccountId" = {currentId} AND m."EndedAtUtc" IS NULL
+				WHERE m."AccountId" = {currentId}
 				ORDER BY c."ChatId" COLLATE "C" FOR UPDATE OF c
 			)
 			UPDATE "SyncMemberships" m
 			SET "LastMessageSequenceAtAccountEnd" = locked."NextMessageSequence" - 1
 			FROM locked
-			WHERE m."Id" = locked."Id" AND m."EndedAtUtc" IS NULL
+			WHERE m."Id" = locked."Id"
 			""", ct);
 
 		SyncAccountEntity fresh = new(Base64Url.Encode(RandomNumberGenerator.GetBytes(AccountIdLength)), legacyUserId, now)

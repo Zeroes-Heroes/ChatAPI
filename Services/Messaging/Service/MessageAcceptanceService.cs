@@ -242,7 +242,8 @@ public sealed class MessageAcceptanceService(
 		IReadOnlyList<RecipientStatusMark> ownSendSeen = [];
 		long? outboxId = null;
 
-		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
+		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller,
+			() => membership.LockMembershipAccountsAsync(legacyChatId, [], ct), async () =>
 		{
 			// The message, its key, its journal entries and its outbox row all point at SyncChats /
 			// SyncChatSequenceCounters, so a pre-stage-07 chat is projected first - the membership

@@ -54,6 +54,58 @@ public sealed class ChatMembershipService(
 	IHubContext<BaseHub> hubContext,
 	TimeProvider timeProvider) : IChatMembershipService
 {
+	public async Task LockMembershipAccountsAsync(int? legacyChatId, int[] additions, CancellationToken ct)
+	{
+		RequireAmbientTransaction(nameof(LockMembershipAccountsAsync));
+
+		IQueryable<int> participants = db.Users.Where(u => additions.Contains(u.Id)).Select(u => u.Id);
+		if (legacyChatId is int id)
+		{
+			string chatId = SyncChatIdentity.IdOf(id);
+			participants = participants.Union(db.Chats
+				.Where(c => c.Id == id && !db.SyncChats.Any(s => s.Id == chatId))
+				.SelectMany(c => c.Users.Select(u => u.Id)));
+		}
+
+		int[] members = await participants.ToArrayAsync(ct);
+		if (members.Length > 0)
+		{
+			// Nothing is provisioned here: the caller has not passed the trust and permission checks yet.
+			await LockActiveAccountsAsync(members, ct);
+		}
+	}
+
+	private async Task<Dictionary<int, SyncAccountEntity>> ProvisionAndLockAccountsAsync(int[] members, DateTime now, CancellationToken ct)
+	{
+		int[] existing = await db.SyncAccounts
+			.Where(a => members.Contains(a.LegacyUserId) && a.EndedAtUtc == null)
+			.Select(a => a.LegacyUserId).ToArrayAsync(ct);
+		foreach (int id in members.Except(existing).Order())
+		{
+			await accounts.GetOrCreateActiveAccountAsync(db, id, now, ct);
+		}
+
+		return await LockActiveAccountsAsync(members, ct);
+	}
+
+	private async Task<Dictionary<int, SyncAccountEntity>> LockActiveAccountsAsync(int[] members, CancellationToken ct)
+	{
+		// If a fresh start wins while FOR SHARE waits, PostgreSQL drops the ended row
+		// from this result. A new statement can see and lock its successor.
+		while (true)
+		{
+			Dictionary<int, SyncAccountEntity> locked = await db.SyncAccounts.FromSqlInterpolated($"""
+				SELECT * FROM "SyncAccounts"
+				WHERE "LegacyUserId" = ANY({members}) AND "EndedAtUtc" IS NULL
+				ORDER BY "Id" COLLATE "C" FOR SHARE
+				""").AsNoTracking().ToDictionaryAsync(a => a.LegacyUserId, ct);
+			if (await db.SyncAccounts.CountAsync(a => members.Contains(a.LegacyUserId) && a.EndedAtUtc == null, ct) == locked.Count)
+			{
+				return locked;
+			}
+		}
+	}
+
 	public async Task GuardChatCreationAsync(
 		int creatorLegacyUserId, IReadOnlyCollection<int> memberLegacyUserIds, CancellationToken ct = default)
 	{
@@ -245,7 +297,8 @@ public sealed class ChatMembershipService(
 		TrustCheckResult trust;
 		try
 		{
-			trust = await TrustedMutation.RunAsync(db, trustChecker, actingUser, async () =>
+			trust = await TrustedMutation.RunAsync(db, trustChecker, actingUser,
+				() => LockMembershipAccountsAsync(legacyChatId, additions ?? [], ct), async () =>
 			{
 				MutationContext context = await OpenAsync(actingUser, legacyChatId, additions, ct);
 				outcome = await body(context, ct);
@@ -1094,6 +1147,17 @@ public sealed class ChatMembershipService(
 		// counter lock per member (the module's lock order - see the type's own doc comment).
 		int[] members = [.. memberLegacyUserIds.Distinct().Order()];
 
+		// A first add also projects the founders. Order provisioning and counter locks over
+		// their union, including people who do not yet have a sync account.
+		int[] ordered = members;
+		if (additions is not null)
+		{
+			var targets = await db.Users.Where(u => additions.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct);
+			ordered = [.. members.Union(targets).Order()];
+		}
+
+		Dictionary<int, SyncAccountEntity> locked = await ProvisionAndLockAccountsAsync(ordered, now, ct);
+
 		// plan/07-membership.md: a personal chat is created for exactly two friends, a group for more than
 		// two - and the kind is then kept for the chat's whole life, whatever happens to its composition.
 		SyncChatKind kind = members.Length == 2 ? SyncChatKind.Direct : SyncChatKind.Group;
@@ -1106,19 +1170,10 @@ public sealed class ChatMembershipService(
 		// them, so the chat and its counter are flushed before any sequence is allocated below.
 		await db.SaveChangesAsync(ct);
 
-		// A first add also projects the founders. Order provisioning and counter locks over
-		// their union, including people who do not yet have a sync account.
-		int[] ordered = members;
-		if (additions is not null)
-		{
-			var targets = await db.Users.Where(u => additions.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct);
-			ordered = [.. members.Union(targets).Order()];
-		}
-
 		long? startedAt = null;
 		foreach (int legacyUserId in ordered)
 		{
-			SyncAccountEntity account = await accounts.GetOrCreateActiveAccountAsync(db, legacyUserId, now, ct);
+			SyncAccountEntity account = locked[legacyUserId];
 			if (additions is not null && Array.BinarySearch(members, legacyUserId) < 0)
 			{
 				// AddAsync checks the grant and allocates its position after projection.

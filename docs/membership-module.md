@@ -71,10 +71,10 @@ A v1 message is never ordered against a membership change by time: replicas have
 changes can carry the same time. Acceptance, addition, removal and departure all take their positions under
 the chat's counter row, so a message accepted after a removal lies beyond the removed member's range
 whatever either was stamped with. Live delivery, push, unread, recipient sets, shared history and the freeze
-all ask `PermitsSequence`/`RangeAt`. A fresh start records the last accepted message sequence on each open
-membership under the chat's counter lock. Recipient counts use that sequence to cap the superseded
-context's ranges. Only when the sequence is null do they use the last message dated at or before the
-context ended.
+all ask `PermitsSequence`/`RangeAt`. A fresh start locks chat counters in chat ID order and records the last
+accepted message sequence on every membership of the account, including closed ones. Recipient counts
+use that sequence to cap the superseded context's ranges. Only when the sequence is null do they use
+the last message dated at or before the context ended.
 
 Every write that orders a legacy message or a membership change by time reads the clock after taking the
 chat's counter row, so waiting for a competing write cannot leave the later one with the earlier time.
@@ -105,6 +105,12 @@ One order everywhere: **account → device → session** (stage 05 `TrustedMutat
 accounts' `SyncAccountCatalogCounters` rows, in ascending legacy user id**. Every stage-07 mutation runs
 inside `TrustedMutation`, so a concurrent revoke of the caller serializes against the write and the
 broadcast only ever runs after a successful commit.
+
+- **Memberships and fresh starts.** Creation, addition and first projection lock the participants
+  receiving memberships with `FOR SHARE` in account ID order before the device, session and chat counter.
+  Only current accounts qualify. A fresh start takes `FOR NO KEY UPDATE` on the account, so it waits for
+  the membership and legacy chat link to commit before recording positions and exclusions. This lock
+  still allows a writer holding a chat counter to check its foreign keys.
 
 - **Several accounts in one transaction.** This is the first module that locks more than one
   account-scoped counter at a time (an add with several targets, and the projection of a chat with

@@ -237,6 +237,26 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task AFreshStart_KeepsARemovedRecipient_WhenTheMessageHasALaterTimestamp()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		DateTime ended = context.Clock.GetUtcNow().UtcDateTime;
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Accepted sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "before removal");
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		Assert.True((await context.Membership(db).RemoveMemberAsync(
+			group.Founder.Principal, group.Chat.Id, group.Third.LegacyUserId)).IsSuccess);
+
+		await new SyncAccountProvisioningService().StartNewAccountContextAsync(
+			db, await fixture.BootstrapAsync(group.Third.LegacyUserId), $"fresh-{Guid.NewGuid():N}", ended);
+
+		MessageDelivery delivery = await HistoryDeliveryAsync(context, db, group.Founder, group.Chat.Id, sent, "conn-before-removal");
+		Assert.Equal(Sorted(group.Second, group.Third), delivery.RecipientAccountContextIds);
+	}
+
+	[Fact]
 	public async Task AFreshStart_ExcludesTheOldContextFromAMessageAcceptedAfterIt_WithAnEarlierTimestamp()
 	{
 		MembershipTestContext context = new(fixture);

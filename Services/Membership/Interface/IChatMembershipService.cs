@@ -18,6 +18,8 @@ namespace Services.Membership.Interface;
 /// </summary>
 public interface IChatMembershipService
 {
+	Task LockMembershipAccountsAsync(int? legacyChatId, int[] additions, CancellationToken ct);
+
 	/// <summary>
 	/// Creation rules that must hold at the moment of the insert, not merely when the request arrived:
 	/// no existing chat already has exactly this active participant set (regardless of its name), and

@@ -257,6 +257,6 @@ so it holds a full 128-character local instance ID. Apply it before the replicas
 Downgrade requires all stored values to fit 100 characters.
 
 `20261229110004_RecordMembershipPositionAtAccountEnd` adds the nullable
-`SyncMemberships.LastMessageSequenceAtAccountEnd`. A fresh start fills it for each open membership of the
+`SyncMemberships.LastMessageSequenceAtAccountEnd`. A fresh start fills it for every membership of the
 context it ends. Apply it before any replica that reads or writes the column. Existing rows stay null and
 keep the answer by time.

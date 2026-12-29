@@ -1,6 +1,8 @@
+using System.Data.Common;
 using Database.Context;
 using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Services.Sessions.Service;
 using Services.Sync.Contracts;
@@ -41,6 +43,44 @@ public class AccountLockOrderTests(DatabaseFixture fixture)
 			$"""SELECT 1 FROM "SyncAccountCatalogCounters" WHERE "AccountId" = {group.Founder.Account.Id} FOR UPDATE NOWAIT""");
 		await tx.CommitAsync();
 		Assert.True((await add).IsSuccess);
+	}
+
+	[Fact]
+	public async Task AFreshStart_WaitsForAnUncommittedAddition_AndRecordsItsChatAndPosition()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		var sent = await SendAsync(context, db, group.Founder, group.Chat.Id, "before the addition");
+		var credential = await fixture.BootstrapAsync(group.Outsider.LegacyUserId);
+		await using AppDbContext starter = context.CreateContext();
+		Task<SyncAccountEntity>? start = null;
+		await using AppDbContext writer = fixture.CreateContext(new BeforeCommit(async holder =>
+		{
+			start = new SyncAccountProvisioningService().StartNewAccountContextAsync(
+				starter, credential, $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);
+			await WaitUntilBlockedByAsync(holder);
+		}));
+
+		var add = await context.Membership(writer).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId]);
+		Assert.True(add.IsSuccess);
+		SyncAccountEntity fresh = await start!;
+
+		Assert.True(await db.SyncLegacyContextExclusions.AnyAsync(e => e.AccountId == fresh.Id && e.LegacyChatId == group.Chat.Id));
+		SyncMembershipEntity stint = await db.SyncMemberships.AsNoTracking().SingleAsync(
+			m => m.ChatId == sent.Message.ChatId && m.AccountId == group.Outsider.Account.Id);
+		Assert.Equal(long.Parse(sent.Message.MessageSequence), stint.LastMessageSequenceAtAccountEnd);
+	}
+
+	private sealed class BeforeCommit(Func<AppDbContext, Task> action) : DbTransactionInterceptor
+	{
+		public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
+			DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+		{
+			await action((AppDbContext)eventData.Context!);
+			return result;
+		}
 	}
 
 	[Fact]

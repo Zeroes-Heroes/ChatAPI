@@ -72,7 +72,8 @@ public sealed class AuthorKeyRegistry(
 		Result<AuthorKeyRegistration>? refusal = null;
 		AuthorKeyRegistration? registration = null;
 
-		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller, async () =>
+		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller,
+			() => membership.LockMembershipAccountsAsync(legacyChatId, [], ct), async () =>
 		{
 			// The row's FKs point at SyncChats/SyncMemberships, so a chat created before stage 07 has to
 			// be projected first - the same lazy projection every membership mutation performs, not a
