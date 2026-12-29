@@ -176,10 +176,11 @@ public sealed class ConnectionDrain(
 
 	private async Task MoveOneAsync(LiveSessionConnection connection, DateTimeOffset? deadline)
 	{
+		Task idle = invocations.DrainAsync(connection.ConnectionId);
 		await SendNoticeAsync(connection, WireContracts.SessionControlReason.Draining);
 
 		TimeSpan grace = deadline is DateTimeOffset end ? Min(InvocationGrace(), end - timeProvider.GetUtcNow()) : InvocationGrace();
-		if (!await CompletesWithinAsync(invocations.DrainAsync(connection.ConnectionId), grace))
+		if (!await CompletesWithinAsync(idle, grace))
 		{
 			logger.LogWarning("Hub invocations on drained connection {ConnectionId} were still running when their grace ran out.", connection.ConnectionId);
 		}

@@ -44,12 +44,10 @@ public class ConnectionDrainTests
 			{
 				case NoticeBehaviour.Throw:
 					throw new InvalidOperationException("simulated transport failure");
-				case NoticeBehaviour.Hang:
-					return Task.Delay(Timeout.Infinite, CancellationToken.None);
 				default:
 					SessionControlEvent notice = Assert.IsType<SessionControlEvent>(args[0]);
 					order.Enqueue($"notice:{connectionId}:{method}:{notice.SessionId}:{notice.Reason}");
-					return Task.CompletedTask;
+					return behaviour == NoticeBehaviour.Hang ? Task.Delay(Timeout.Infinite, CancellationToken.None) : Task.CompletedTask;
 			}
 		}
 	}
@@ -370,6 +368,32 @@ public class ConnectionDrainTests
 			[$"notice:c1:{LiveEvents.SessionControl}:sess-c1:DependencyUnavailable", $"notice:c2:{LiveEvents.SessionControl}:sess-c2:DependencyUnavailable"],
 			harness.Order.Order());
 		Assert.Empty(harness.Aborted());
+	}
+
+	[Fact]
+	public async Task DrainReplica_RefusesANewInvocation_WhileTheDrainingNoticeIsStillSending()
+	{
+		Harness harness = new(Fast(noticeTimeoutMs: 500), NoticeBehaviour.Hang);
+		using CancellationTokenSource aborted = new();
+		TestCallerContext caller = new("c1", aborted.Token);
+		await harness.Invocations.OnConnectedAsync(Lifetime(caller), _ => Task.CompletedTask);
+		harness.Add("c1", TimeSpan.FromMinutes(1));
+
+		Task drain = harness.Drain.DrainReplicaAsync();
+		Assert.Contains(Notice("c1"), harness.Order);
+
+		bool started = false;
+		Task<object?> send = harness.Invocations.InvokeMethodAsync(Invocation(caller), _ =>
+		{
+			started = true;
+			return ValueTask.FromResult<object?>(null);
+		}).AsTask();
+
+		Assert.False(started);
+		Assert.False(drain.IsCompleted);
+		await drain.WaitAsync(TimeSpan.FromSeconds(15));
+		aborted.Cancel();
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(TimeSpan.FromSeconds(15)));
 	}
 
 	[Fact]
