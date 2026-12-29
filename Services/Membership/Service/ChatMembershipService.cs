@@ -908,6 +908,7 @@ public sealed class ChatMembershipService(
 					snapshots.Add(
 						new SyncMembershipMessageStatusSnapshotEntity(stint.Id, context.Chat.Id, message.Id, recipient)
 						{
+							Version = state.Version,
 							ReceivedAtUtc = state.ReceivedAtUtc,
 							SeenAtUtc = state.SeenAtUtc,
 							SeenReason = state.SeenReason,

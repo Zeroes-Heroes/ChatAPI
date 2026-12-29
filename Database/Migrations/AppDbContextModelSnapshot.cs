@@ -17,7 +17,7 @@ namespace Database.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.7")
+                .HasAnnotation("ProductVersion", "8.0.6")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -1337,6 +1337,9 @@ namespace Database.Migrations
 
                     b.Property<int?>("SeenReason")
                         .HasColumnType("integer");
+
+                    b.Property<long?>("Version")
+                        .HasColumnType("bigint");
 
                     b.HasKey("MembershipId", "MessageId", "RecipientAccountId");
 

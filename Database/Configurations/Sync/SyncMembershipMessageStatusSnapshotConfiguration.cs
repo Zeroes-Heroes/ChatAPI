@@ -16,6 +16,7 @@ internal class SyncMembershipMessageStatusSnapshotConfiguration : IEntityTypeCon
 		builder.Property(e => e.ChatId).HasMaxLength(100);
 		builder.Property(e => e.MessageId).HasMaxLength(100);
 		builder.Property(e => e.RecipientAccountId).HasMaxLength(100);
+		builder.Property(e => e.Version).IsRequired(false);
 
 		builder
 			.HasOne(e => e.RecipientAccount)

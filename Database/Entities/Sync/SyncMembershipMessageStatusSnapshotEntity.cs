@@ -33,6 +33,8 @@ public class SyncMembershipMessageStatusSnapshotEntity
 
 	public string RecipientAccountId { get; set; } = null!;
 
+	public long? Version { get; set; }
+
 	public DateTime? ReceivedAtUtc { get; set; }
 
 	public DateTime? SeenAtUtc { get; set; }

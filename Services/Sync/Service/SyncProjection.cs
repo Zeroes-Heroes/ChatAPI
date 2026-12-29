@@ -287,7 +287,7 @@ public sealed class SyncProjection(
 		{
 			var frozen = await db.SyncMembershipMessageStatusSnapshots.AsNoTracking()
 				.Where(s => s.MembershipId == scope.MembershipId && messageIds.Contains(s.MessageId))
-				.Select(s => new { s.MessageId, s.RecipientAccountId, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason })
+				.Select(s => new { s.MessageId, s.RecipientAccountId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason })
 				.ToListAsync(ct);
 
 			return frozen.ToLookup(
@@ -295,8 +295,7 @@ public sealed class SyncProjection(
 				s => new MessageRecipientState(
 					s.MessageId,
 					s.RecipientAccountId,
-					// A frozen copy never changes again, so it carries the one version an archive has.
-					"0",
+					Seq(s.Version ?? 0),
 					s.ReceivedAtUtc is DateTime received ? RfcTimestamp.Format(received) : null,
 					Seen(s.SeenAtUtc, s.SeenReason)),
 				StringComparer.Ordinal);
@@ -306,8 +305,16 @@ public sealed class SyncProjection(
 			.Where(s => s.ChatId == scope.ChatId && messageIds.Contains(s.MessageId))
 			.Select(s => new
 			{
-				s.MessageId, s.AccountId, s.MembershipId, s.Version, s.ReceivedAtUtc, s.SeenAtUtc, s.SeenReason,
-				s.SeenAcceptedSequence, s.SeenScopeSequence, s.SeenScopeNeverCounted,
+				s.MessageId,
+				s.AccountId,
+				s.MembershipId,
+				s.Version,
+				s.ReceivedAtUtc,
+				s.SeenAtUtc,
+				s.SeenReason,
+				s.SeenAcceptedSequence,
+				s.SeenScopeSequence,
+				s.SeenScopeNeverCounted,
 				Superseded = s.Membership.Account.EndedAtUtc != null,
 			})
 			.ToListAsync(ct);

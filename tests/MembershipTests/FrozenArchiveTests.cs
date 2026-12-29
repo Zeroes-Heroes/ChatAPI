@@ -7,6 +7,7 @@ using Database.Enums.Sync;
 using Microsoft.EntityFrameworkCore;
 using Services.History.Models;
 using Services.History.Service;
+using Services.Sync.Contracts;
 using Services.Utilities;
 using Xunit;
 
@@ -123,6 +124,46 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 		ChatHistoryMessage current = Assert.Single(live.Data.Messages);
 		Assert.False(current.IsFrozen);
 		Assert.Equal(MessageStatus.Seen, current.Statuses.Single(s => s.ReceiverId == group.Second.LegacyUserId).Status);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task FrozenHistoryPage_ReturnsTheRecipientStatusVersionAtRemovalOrZeroIfMissing(bool missingVersion)
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		var first = await SyncHistoryApiTests.SendAsync(context, db, group.Founder, group.Chat.Id, "first");
+		context.Clock.Advance(TimeSpan.FromMinutes(1));
+		await SyncHistoryApiTests.SendAsync(context, db, group.Third, group.Chat.Id, "reply");
+
+		string messageId = first.Message.MessageId;
+		string recipientId = group.Third.Account.Id;
+		long version = await db.SyncMessageRecipientStates
+			.Where(s => s.MessageId == messageId && s.AccountId == recipientId)
+			.Select(s => s.Version)
+			.SingleAsync();
+		Assert.True(version > 0);
+
+		Assert.True((await context.Membership(db).RemoveMemberAsync(group.Founder.Principal, group.Chat.Id, group.Second.LegacyUserId)).IsSuccess);
+		var handshake = await SyncHistoryApiTests.HandshakeAsync(context, db, group.Second, "conn-archive-version");
+		var boundary = Assert.Single(await SyncHistoryApiTests.AllBoundariesAsync(context, db, group.Second, handshake),
+			b => b.Scope!.ChatId == group.Chat.Id.ToString());
+		if (missingVersion)
+		{
+			Assert.Equal(1, await db.SyncMembershipMessageStatusSnapshots
+				.Where(s => s.MembershipId == boundary.Scope!.MembershipId && s.MessageId == messageId && s.RecipientAccountId == recipientId)
+				.ExecuteUpdateAsync(set => set.SetProperty(s => s.Version, (long?)null)));
+		}
+
+		var page = await context.SyncPages(db).ReadHistoryAsync(
+			group.Second.Principal, new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
+
+		Assert.Null(page.Failure);
+		var change = Assert.Single(page.Value!.Changes, c => c.RecipientState is { } state
+			&& state.MessageId == messageId && state.RecipientAccountContextId == recipientId);
+		Assert.Equal(missingVersion ? "0" : version.ToString(), change.RecipientState!.Version);
 	}
 
 	[Fact]
