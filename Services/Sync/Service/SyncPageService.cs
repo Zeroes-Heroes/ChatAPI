@@ -199,6 +199,7 @@ public sealed class SyncPageService(
 		Func<PageContext, long, CancellationToken, Task<SyncErrorCode?>>? guard = null)
 	{
 		SyncSessionEntity session = context.Session!;
+		SyncSessionEntity cursorSession = session;
 		DateTime now = context.Now;
 		SyncCursorEntity cursor;
 
@@ -212,8 +213,35 @@ public sealed class SyncPageService(
 		else
 		{
 			SyncCursorEntity? resolved = await cursors.ResolveAsync(context.Request.Cursor, now, ct);
+			if (resolved is not null && context.Surface == SyncCursorSurface.History
+				&& context.Request.AcceptOriginalBoundary && resolved.SyncSessionId != session.Id)
+			{
+				// The account's catalogue may have changed elsewhere. Compare this membership's rights
+				// and keep the whole cursor chain on the original snapshot and expiry.
+				SyncScopeContext scope = context.Scope!;
+				SyncSessionBoundaryEntity? original = await db.SyncSessionBoundaries.AsNoTracking()
+					.Include(b => b.Session)
+					.FirstOrDefaultAsync(b => b.SyncSessionId == resolved.SyncSessionId
+						&& b.Session.AccountId == session.AccountId
+						&& b.Session.DeviceRegistrationId == session.DeviceRegistrationId
+						&& b.Session.LocalInstanceId == session.LocalInstanceId
+						&& b.Session.CreatedAtUtc <= session.CreatedAtUtc
+						&& b.ChatId == scope.ChatId && b.MembershipId == scope.MembershipId
+						&& b.RightsVersion == scope.RightsVersion
+						&& b.ThroughChangeSequence <= scope.ThroughChangeSequence, ct);
+				if (original is null)
+				{
+					return SyncResult<SyncPage>.Fail(SyncErrorCode.CursorInvalid);
+				}
+
+				cursorSession = original.Session;
+				scope = SyncScopeContext.Of(original, cursorSession.SnapshotId);
+				context = context with { Scope = scope, Boundary = original };
+				bounds = bounds with { Upper = await projection.MessageBoundAsync(scope, ct) };
+			}
+
 			if (resolved is null
-				|| !SyncSessionGate.Binds(resolved, session, context.Surface, context.Scope?.ChatId, context.Scope?.MembershipId)
+				|| !SyncSessionGate.Binds(resolved, cursorSession, context.Surface, context.Scope?.ChatId, context.Scope?.MembershipId)
 				|| resolved.UpperBoundSequence != bounds.Upper)
 			{
 				// Unknown, expired, foreign, for another surface, or minted against a different fixed
@@ -308,7 +336,7 @@ public sealed class SyncPageService(
 		if (!complete)
 		{
 			SyncCursorEntity next = cursors.Mint(
-				session, context.Surface, cursor.StreamKind, cursor.ChatId, cursor.MembershipId,
+				cursorSession, context.Surface, cursor.StreamKind, cursor.ChatId, cursor.MembershipId,
 				page.CutAfterKey is null ? page.Groups[^1].Position + 1 : page.Groups[^1].Position, cursor.UpperBoundSequence, now);
 			cursor.NextCursorId = next.Id;
 			nextToken = next.Id;
@@ -444,7 +472,9 @@ public sealed class SyncPageService(
 	private static SyncPage Page(PageContext context, List<SyncChange> changes, long through, bool complete, string? nextCursor) =>
 		new(SyncProtocol.Version,
 			context.Session!.Id,
-			context.Request.Boundary,
+			context.Boundary is { } boundary && boundary.SyncSessionId != context.Session.Id
+				? SyncSessionService.ToBoundary(boundary, context.Scope!.SnapshotId)
+				: context.Request.Boundary,
 			changes,
 			nextCursor,
 			AppliedThrough(context, through, complete),

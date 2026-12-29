@@ -488,7 +488,7 @@ public sealed class SyncSessionService(
 			.OrderBy(b => b.Ordinal)
 			.ToListAsync(ct);
 
-	private static SyncBoundary ToBoundary(SyncSessionBoundaryEntity row, string snapshotId) =>
+	internal static SyncBoundary ToBoundary(SyncSessionBoundaryEntity row, string snapshotId) =>
 		new(new MembershipScope(row.ChatId, row.MembershipId, Seq(row.RightsVersion)),
 			ChatPosition(row.ChatId, row.MembershipId, row.ThroughChangeSequence),
 			snapshotId);

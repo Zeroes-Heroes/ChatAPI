@@ -91,6 +91,13 @@ surface, stream, scope, rights version, snapshot, direction, fixed upper bound a
 page revalidates the session, device and rights before consulting the cursor. After loading a catalogue,
 history or delta page, including a retry, the server checks the account's catalogue position again and
 returns `RightsChanged` if it differs from the session's rights version.
+Only history cursors can resume after a new handshake on the same account context, registration and
+local instance. The chat, membership and its rights version must match. The request names the current
+boundary, while the pages and continuations keep the original boundary, snapshot and expiry.
+Set `AcceptOriginalBoundary` to `true` on each History request that uses an earlier session's cursor.
+If the field is absent or `false`, the server returns `CursorInvalid` for that cursor.
+The device reads a delta from the final page's `AppliedThrough` to catch up.
+
 A cursor records the issued range and continuation. A retry rebuilds the range
 from current data and reuses the continuation if the page still fits. Otherwise the server issues a
 smaller page with a new continuation. The next page starts after the last position returned.

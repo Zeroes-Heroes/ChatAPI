@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using Database.Context;
@@ -11,6 +12,7 @@ using Services.Health;
 using Services.Health.Service;
 using Services.Membership.Models;
 using Services.Messaging.Models;
+using Services.Sessions;
 using Services.Sync.Contracts;
 using Services.Sync.Interface;
 using Services.Sync.Models;
@@ -611,6 +613,120 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Equal(
 			beforeHandshake.Take(2),
 			replay.Value!.Changes.Where(c => c.Kind == ChangeKind.Message).Select(c => c.Message!.Message.MessageId));
+	}
+
+	[Fact]
+	public async Task HistoryPaging_AfterReconnect_FinishesTheOriginalRead_ThenDeltaDeliversTheRest()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember reader = group.Second;
+		Accepted first = await SendAsync(context, db, group.Founder, group.Chat.Id, "first");
+		Accepted second = await SendAsync(context, db, group.Founder, group.Chat.Id, "second");
+		Accepted third = await SendAsync(context, db, group.Founder, group.Chat.Id, "third");
+
+		SyncHandshakeResponse before = await HandshakeAsync(context, db, reader, "conn-before");
+		SyncBoundary original = Assert.Single(await AllBoundariesAsync(context, db, reader, before));
+		SyncResult<SyncPage> start = await context.SyncPages(db).ReadHistoryAsync(
+			reader.Principal, new SyncPageRequest(SyncProtocol.Version, before.SyncSessionId, original, null, 1));
+		Assert.Null(start.Failure);
+		Assert.NotNull(start.Value!.NextCursor);
+
+		Accepted later = await SendAsync(context, db, group.Founder, group.Chat.Id, "between connections");
+		ChatEntity other = await MembershipTestContext.CreateLegacyChatAsync(db, "Other", reader.LegacyUserId, group.Third.LegacyUserId);
+		await using (var tx = await db.Database.BeginTransactionAsync())
+		{
+			await context.Membership(db).ProjectCreatedChatAsync(other.Id, other.Name, [reader.LegacyUserId, group.Third.LegacyUserId]);
+			await tx.CommitAsync();
+		}
+
+		await using AppDbContext reconnected = context.CreateContext();
+		SyncHandshakeResponse after = await HandshakeAsync(context, reconnected, reader, "conn-after");
+		Assert.NotEqual(before.RightsVersion, after.RightsVersion);
+		SyncBoundary current = Assert.Single(await AllBoundariesAsync(context, reconnected, reader, after),
+			b => b.Scope == original.Scope);
+		Assert.NotEqual(original.Through, current.Through);
+		SyncPageRequest request = new(SyncProtocol.Version, after.SyncSessionId, current, start.Value.NextCursor, 1);
+		ISyncPageService pages = context.SyncPages(reconnected);
+		SyncResult<SyncPage> refused = await pages.ReadHistoryAsync(reader.Principal, request);
+		Assert.Equal(SyncErrorCode.CursorInvalid, refused.Failure?.Code);
+
+		request = request with { AcceptOriginalBoundary = true };
+		SyncResult<SyncPage> resumed = await pages.ReadHistoryAsync(reader.Principal, request);
+		Assert.Null(resumed.Failure);
+		Assert.Equal(after.SyncSessionId, resumed.Value!.SyncSessionId);
+		Assert.Equal(original, resumed.Value.Boundary);
+		Assert.Equal("0", resumed.Value.AppliedThrough.Sequence);
+		Assert.NotNull(resumed.Value.NextCursor);
+
+		SyncResult<SyncPage> replay = await pages.ReadHistoryAsync(reader.Principal, request);
+		Assert.Null(replay.Failure);
+		Assert.Equal(resumed.Value.NextCursor, replay.Value!.NextCursor);
+		Assert.Equal(resumed.Value.Changes.Select(c => c.EventId), replay.Value.Changes.Select(c => c.EventId));
+
+		SyncResult<SyncPage> end = await pages.ReadHistoryAsync(reader.Principal, request with { Cursor = resumed.Value.NextCursor });
+		Assert.Null(end.Failure);
+		Assert.True(end.Value!.Complete);
+		Assert.Equal(original, end.Value.Boundary);
+		Assert.Equal(original.Through, end.Value.AppliedThrough);
+		Assert.Equal(original.SnapshotId, Assert.Single(end.Value.Changes, c => c.Kind == ChangeKind.Membership).Membership!.MetadataSnapshotId);
+		Assert.Equal(new[] { first.Message.MessageId, second.Message.MessageId, third.Message.MessageId },
+			start.Value.Changes.Concat(resumed.Value.Changes).Concat(end.Value.Changes)
+				.Where(c => c.Kind == ChangeKind.Message).Select(c => c.Message!.Message.MessageId));
+
+		SyncResult<SyncPage> delta = await pages.ReadDeltaAsync(reader.Principal,
+			new SyncPageRequest(SyncProtocol.Version, after.SyncSessionId, current, null, 50, end.Value.AppliedThrough.Sequence));
+		Assert.Null(delta.Failure);
+		Assert.True(delta.Value!.Complete);
+		Assert.Equal(current.Through, delta.Value.AppliedThrough);
+		Assert.Equal(later.Message.MessageId, Assert.Single(delta.Value.Changes, c => c.Kind == ChangeKind.Message).Message!.Message.MessageId);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task HistoryPaging_AfterReconnect_RefusesAnotherInstanceOrChangedMembershipRights(bool changeRights)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		TestMember reader = group.Second;
+		await SendAsync(context, db, group.Founder, group.Chat.Id, "first");
+		await SendAsync(context, db, group.Founder, group.Chat.Id, "second");
+		SyncHandshakeResponse before = await HandshakeAsync(context, db, reader, "conn-original");
+		SyncBoundary original = Assert.Single(await AllBoundariesAsync(context, db, reader, before));
+		SyncResult<SyncPage> start = await context.SyncPages(db).ReadHistoryAsync(
+			reader.Principal, new SyncPageRequest(SyncProtocol.Version, before.SyncSessionId, original, null, 1));
+		Assert.Null(start.Failure);
+		Assert.NotNull(start.Value!.NextCursor);
+
+		if (changeRights)
+		{
+			Result<ChatMembershipChange> removed = await context.Membership(db).RemoveMemberAsync(
+				group.Founder.Principal, group.Chat.Id, reader.LegacyUserId);
+			Assert.True(removed.IsSuccess);
+		}
+		else
+		{
+			SyncLocalInstanceEntity instance = new($"inst-{Guid.NewGuid():N}", reader.Device.Id, context.Clock.GetUtcNow().UtcDateTime);
+			db.SyncLocalInstances.Add(instance);
+			SyncDeviceSessionEntity session = await db.SyncDeviceSessions.SingleAsync(s => s.Id == reader.Session.Id);
+			session.LocalInstanceId = instance.Id;
+			await db.SaveChangesAsync();
+			reader = reader with { Instance = instance };
+			ClaimsIdentity identity = (ClaimsIdentity)reader.Principal.Identity!;
+			identity.RemoveClaim(identity.FindFirst(SessionClaimTypes.LocalInstanceId)!);
+			identity.AddClaim(new Claim(SessionClaimTypes.LocalInstanceId, instance.Id));
+		}
+
+		SyncHandshakeResponse after = await HandshakeAsync(context, db, reader, "conn-reconnect");
+		SyncBoundary current = Assert.Single(await AllBoundariesAsync(context, db, reader, after));
+		Assert.Equal(original.Scope!.MembershipId, current.Scope!.MembershipId);
+		Assert.Equal(changeRights, original.Scope.RightsVersion != current.Scope.RightsVersion);
+		SyncResult<SyncPage> resumed = await context.SyncPages(db).ReadHistoryAsync(reader.Principal,
+			new SyncPageRequest(SyncProtocol.Version, after.SyncSessionId, current, start.Value.NextCursor, 1, AcceptOriginalBoundary: true));
+		Assert.Equal(SyncErrorCode.CursorInvalid, resumed.Failure?.Code);
 	}
 
 	[Fact]
