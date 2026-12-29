@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Security.Claims;
 using System.Text.Json;
 using Database.Context;
 using Database.Entities.Sync;
@@ -10,6 +11,7 @@ using Services.Delivery;
 using Services.Delivery.Models;
 using Services.Membership.Models;
 using Services.Messaging.Models;
+using Services.Sessions;
 using Services.Statuses.Models;
 using Services.Sync.Contracts;
 using Services.Sync.Models;
@@ -221,6 +223,34 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		// One journal entry and one outbox row per committed change - never one per reported receipt.
 		Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.RecipientState));
 		Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.DeviceState));
+	}
+
+	[Fact]
+	public async Task ReceivedReceipt_PreservesTheFull128CharacterInstanceIdInTheOutbox()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
+
+		string instanceId = group.Second.Instance.Id.PadRight(128, 'x');
+		SyncLocalInstanceEntity instance = new(instanceId, group.Second.Device.Id, context.Clock.GetUtcNow().UtcDateTime);
+		db.SyncLocalInstances.Add(instance);
+		SyncDeviceSessionEntity session = await db.SyncDeviceSessions.SingleAsync(s => s.Id == group.Second.Session.Id);
+		session.LocalInstanceId = instanceId;
+		await db.SaveChangesAsync();
+
+		TestMember device = group.Second with { Instance = instance };
+		ClaimsIdentity identity = (ClaimsIdentity)device.Principal.Identity!;
+		identity.RemoveClaim(identity.FindFirst(SessionClaimTypes.LocalInstanceId)!);
+		identity.AddClaim(new Claim(SessionClaimTypes.LocalInstanceId, instanceId));
+
+		SyncMembershipEntity stint = await StintAsync(db, accepted.Message.ChatId, device.Account.Id, SyncMembershipState.Active);
+		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(
+			device.Principal, Receipt(device, stint, accepted.Message.MessageId, ReceiptKind.Received))).IsSuccess);
+
+		SyncOutboxEntity row = Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.DeviceState));
+		Assert.Equal(instanceId, row.SecondaryId);
 	}
 
 	[Fact]
@@ -658,8 +688,6 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 
 		SyncOutboxEntity row = Assert.Single(await OutboxAsync(db, accepted.Message.MessageId, SyncChangeKind.DeviceState));
 		Assert.Equal(group.Second.Instance.Id, row.SecondaryId);
-		// One id, never two concatenated: the column holds at most 100 characters.
-		Assert.True(row.SecondaryId!.Length <= 100);
 
 		context.Hub.Sent.Clear();
 		await using AppDbContext consumer = context.CreateContext();

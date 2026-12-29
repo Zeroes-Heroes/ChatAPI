@@ -17,7 +17,7 @@ internal class SyncOutboxConfiguration : IEntityTypeConfiguration<SyncOutboxEnti
 		builder.Property(e => e.ChatId).HasMaxLength(100);
 		builder.Property(e => e.MessageId).HasMaxLength(100);
 		builder.Property(e => e.LeaseOwner).HasMaxLength(100);
-		builder.Property(e => e.SecondaryId).HasMaxLength(100);
+		builder.Property(e => e.SecondaryId).HasMaxLength(150);
 		builder.Property(e => e.ChangeKind).HasDefaultValue(SyncChangeKind.Message).IsRequired();
 
 		builder.Property(e => e.Status).IsRequired();

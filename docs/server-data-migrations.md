@@ -119,13 +119,9 @@ layer gets them wrong:
   wire contract's "0 items applied" (a fresh Resume position for a newly authorized stream) and
   "item #1 applied" permanently distinguishable, which an inclusive "position reached" cursor
   compared with `> reportedPosition` depends on to avoid skipping the first committed item.
-- **`AcceptedMessage.OwnSendThroughSequence` is `MessageSequence - 1`**, computed by
-  `Database.Sequencing.SyncSequenceConventions.OwnSendThroughSequence` (see its doc comment and
-  `tests/ServerDataTests/SequenceConventionsTests.cs`). For the first message ever sent in a chat
-  (`MessageSequence == 1`) this correctly yields `0` - the same empty-stream sentinel, meaning "no
-  older message exists to mark", not a value invented for that case. Because it depends only on the
-  message's own already-immutable `MessageSequence`, retrying an already-accepted operation (which
-  must return the original persisted result, never recompute it) always observes the same boundary.
+- **`AcceptedMessage.OwnSendThroughSequence` is the accepted message's own `MessageSequence`.**
+  The first message has boundary 1. A retry returns the original boundary even after later sends
+  (see `docs/message-acceptance.md` and `tests/MembershipTests/MessageAcceptanceTests.cs`).
 - **`SyncAccountEntity.LegacyUserId` is unique only among currently-active contexts.** `EndedAtUtc`
   (nullable; `NULL` = current) is the lifecycle marker; the unique index
   (`IX_SyncAccounts_LegacyUserId_Active`) is filtered to `WHERE "EndedAtUtc" IS NULL`, and a CHECK
@@ -159,8 +155,7 @@ not depend on a chat-journal row that retention may already have removed.
 `SecondaryId` holds exactly one id - the subject account context for a `RecipientState`
 row, the reporting local instance for a `DeviceState` row - because one reference identifies
 the row a pointer points at. The value is always copied from a row the server already
-resolved, and every persisted id column is `varchar(100)` like this one, so a single id
-cannot be truncated; a pair is what would not fit. The owning device registration is read
+resolved. The owning device registration is read
 back from `SyncMessageDeviceStates`, not stored here a second time.
 
 Apply this migration before any replica that reads the columns. A replica older than the
@@ -256,3 +251,7 @@ the new checks.
 
 Author key, device registration and local instance IDs fit 128 characters throughout the sync
 tables. Downgrade requires all stored values to fit the former 100-character columns.
+
+`20261229104354_WidenOutboxSecondaryId` widens `SyncOutbox.SecondaryId` from 100 to 150 characters,
+so it holds a full 128-character local instance ID. Apply it before the replicas that rely on it.
+Downgrade requires all stored values to fit 100 characters.

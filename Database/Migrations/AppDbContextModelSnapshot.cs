@@ -1793,8 +1793,8 @@ namespace Database.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("SecondaryId")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");

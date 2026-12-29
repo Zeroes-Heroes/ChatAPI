@@ -195,11 +195,9 @@ the task's chat/message/change-sequence match it, and then switches on the persi
 | `RecipientState` | the subject account context | every account entitled to **this message**, **excluding frozen stints**. Delivery reads the audience and all recipient states in the same `RepeatableRead` snapshot. |
 | `DeviceState` | the reporting **local instance** | that one SQLite copy, via `sync-instance:{localInstanceId}` — **nothing at all** when the reporting stint is frozen |
 
-- `SecondaryId` holds exactly ONE id because a pointer at the row that changed needs one reference, not
-  because of width: the value is always copied from a row the server already resolved, and every
-  persisted id column is `varchar(100)` like this one. A *pair* is what would not fit, which is why the
-  owning registration is read back from the device-state row instead of being stored next to the
-  instance id.
+- `SecondaryId` holds one id identifying the row that changed. Both the outbox and the journal allow
+  150 characters, enough for a full 128-character local instance id. Delivery reads the owning
+  registration from the device-state row.
 - A frozen archive never receives a status change produced after it was frozen — its content is resolved
   at its own snapshot, and post-freeze updates are outside its access. This holds for the **private**
   `DeviceState` event too, which is the common case for an archive: a removed member's device confirms
