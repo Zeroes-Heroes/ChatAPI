@@ -2,7 +2,7 @@
 
 Stage 09 only (plan/09-contacts-privacy.md). Adds `Services/Contacts/` — the single owner of what is
 between two people — and `Services/Authorship/` — the author rights a future edit/delete will need. It
-wires both into the entrypoints that exist today: `GET /friends`, `POST /friends/add/{phone}`,
+wires both into the entrypoints that exist today: `GET /friends`, `POST /friends/add/{targetPhone}`,
 `POST /friends/resend`, `POST /friends/request-respond`, `POST /friends/block|unblock|remove`,
 `GET /chat/get-chats`, `GET /chat/history`, the hub's `sync-send-message`, and the push fan-out.
 
@@ -44,7 +44,7 @@ recipient of the **latest** request.
 
 | Call | Accepted when | Otherwise |
 | --- | --- | --- |
-| `POST /friends/add/{phone}` | the pair has no row, or a `Rejected` one, and no block; the caller becomes the row's sender | 403 for a block, 409 for `Pending`/`Accepted` |
+| `POST /friends/add/{targetPhone}` | the pair has no row, or a `Rejected` one, and no block; the caller becomes the row's sender | 403 for a block, 409 for `Pending`/`Accepted` |
 | `POST /friends/resend?userId=` | the same, and the caller is the sender of the pair's `Rejected` row | 404 for anyone else, exactly as for an unknown id |
 | `POST /friends/request-respond?userId=&status=` | the row is `Pending` and the caller is its recipient | 404 when that person has sent the caller no request, 409 when the request is no longer `Pending`; repeating the committed answer succeeds and announces nothing |
 
@@ -68,7 +68,7 @@ row (also a lifted one) or a common chat, including one that either of them has 
 | | before a block | after a block |
 | --- | --- | --- |
 | `CanRead` / history | true | **true** |
-| `CanSend` (active stint: `chat-entered`, the reconnect sweep, presence, Seen) | true | **true** |
+| `CanSend` (active stint: `chat-entered`, presence, Seen) | true | **true** |
 | `PermitsMessageAt` for the existing messages | true | **true** |
 | `CanSendNewMessages` (`sync-send-message`, the chat list's composer) | true | **false** |
 
@@ -104,7 +104,8 @@ as `unknown`, with the user id the block is lifted by.
 `Pending` discloses on purpose: a friend request is an explicit disclosure by whoever typed that phone
 number, and its recipient needs the identity to answer it at all.
 
-`ViewersWhoKnowAsync` is the transposed question: one subject, many viewers, in one round trip.
+`ResolveAsync` checks many subjects for one viewer, and `ViewersWhoKnowAsync` checks many viewers for
+one subject. Each reads friendships and active blocks in a single SQL statement, in one round trip.
 
 ### Where the answer is actually used
 

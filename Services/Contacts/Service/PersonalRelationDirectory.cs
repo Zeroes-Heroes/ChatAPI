@@ -25,6 +25,12 @@ public sealed class PersonalRelationDirectory(AppDbContext db) : IPersonalRelati
 				.Where(b => b.LiftedAtUtc == null)
 				.Select(b => new Block { BlockerUserId = b.BlockerUserId, SubjectUserId = b.SubjectUserId }));
 
+	IQueryable<int> IPersonalRelationDirectory.BlockersOf(int legacyUserId) =>
+		ActiveBlocks().Where(b => b.SubjectUserId == legacyUserId).Select(b => b.BlockerUserId);
+
+	IQueryable<int> IPersonalRelationDirectory.BlockedBy(int legacyUserId) =>
+		ActiveBlocks().Where(b => b.BlockerUserId == legacyUserId).Select(b => b.SubjectUserId);
+
 	private IQueryable<Block> BlocksBetween(int viewerLegacyUserId, int[] candidates) =>
 		ActiveBlocks().Where(b => (b.BlockerUserId == viewerLegacyUserId && candidates.Contains(b.SubjectUserId))
 			|| (b.SubjectUserId == viewerLegacyUserId && candidates.Contains(b.BlockerUserId)));

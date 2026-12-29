@@ -313,17 +313,69 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 	private sealed class AfterFirstRead(Func<Task> action) : DbCommandInterceptor
 	{
 		public int Reads { get; private set; }
+		public int FriendshipReads { get; private set; }
 
 		public override async ValueTask<DbDataReader> ReaderExecutedAsync(
 			DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
 		{
-			if (++Reads == 1)
+			Reads++;
+			if (command.CommandText.Contains(nameof(AppDbContext.Friendships), StringComparison.Ordinal) && ++FriendshipReads == 1)
 			{
 				await action();
 			}
 
 			return result;
 		}
+	}
+
+	[Fact]
+	public async Task RemovalThenUnblock_DuringProfileResolution_KeepsTheBlockerUnknown()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember blocker = await context.CreateMemberAsync(db);
+		TestMember blocked = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, blocked.LegacyUserId, blocker.LegacyUserId);
+		IPersonalRelationService relations = context.PersonalRelations(db);
+		Assert.True((await relations.BlockAsync(blocker.Principal, blocked.LegacyUserId)).IsSuccess);
+
+		AfterFirstRead change = new(async () =>
+		{
+			Assert.True((await relations.RemoveContactAsync(blocked.Principal, blocker.LegacyUserId)).IsSuccess);
+			Assert.True((await relations.UnblockAsync(blocker.Principal, blocked.LegacyUserId)).IsSuccess);
+		});
+		await using AppDbContext read = fixture.CreateContext(change);
+		IReadOnlyDictionary<int, ProfileIdentity> profiles = await MembershipTestContext.Profiles(read)
+			.ResolveAsync(blocked.LegacyUserId, [blocker.LegacyUserId]);
+
+		Assert.Equal(ProfileIdentity.Unknown(blocker.LegacyUserId), profiles[blocker.LegacyUserId]);
+		Assert.Equal(1, change.FriendshipReads);
+		Assert.Equal(1, change.Reads);
+	}
+
+	[Fact]
+	public async Task RemovalThenUnblock_DuringTheAudienceCheck_ExcludesTheBlockedViewer()
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		TestMember blocker = await context.CreateMemberAsync(db);
+		TestMember blocked = await context.CreateMemberAsync(db);
+		await MembershipTestContext.BefriendAsync(db, blocked.LegacyUserId, blocker.LegacyUserId);
+		IPersonalRelationService relations = context.PersonalRelations(db);
+		Assert.True((await relations.BlockAsync(blocker.Principal, blocked.LegacyUserId)).IsSuccess);
+
+		AfterFirstRead change = new(async () =>
+		{
+			Assert.True((await relations.RemoveContactAsync(blocked.Principal, blocker.LegacyUserId)).IsSuccess);
+			Assert.True((await relations.UnblockAsync(blocker.Principal, blocked.LegacyUserId)).IsSuccess);
+		});
+		await using AppDbContext read = fixture.CreateContext(change);
+		IReadOnlySet<int> viewers = await MembershipTestContext.Profiles(read)
+			.ViewersWhoKnowAsync(blocker.LegacyUserId, [blocked.LegacyUserId]);
+
+		Assert.DoesNotContain(blocked.LegacyUserId, viewers);
+		Assert.Equal(1, change.FriendshipReads);
+		Assert.Equal(1, change.Reads);
 	}
 
 	[Fact]

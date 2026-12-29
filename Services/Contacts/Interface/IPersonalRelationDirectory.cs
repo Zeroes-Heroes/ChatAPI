@@ -22,6 +22,9 @@ namespace Services.Contacts.Interface;
 /// </summary>
 public interface IPersonalRelationDirectory
 {
+	internal IQueryable<int> BlockersOf(int legacyUserId);
+	internal IQueryable<int> BlockedBy(int legacyUserId);
+
 	/// <summary>Blocks in force between <paramref name="viewerLegacyUserId"/> and each candidate, in both directions.</summary>
 	Task<IReadOnlyDictionary<int, PersonalBlockPair>> BlocksBetweenAsync(
 		int viewerLegacyUserId, IReadOnlyCollection<int> candidateLegacyUserIds, CancellationToken ct = default);

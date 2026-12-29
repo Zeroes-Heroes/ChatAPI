@@ -26,40 +26,16 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 			result[id] = ProfileIdentity.Unknown(id);
 		}
 
+		IQueryable<int> disclosing = DisclosingContacts(viewerLegacyUserId, subjects)
+			.Except(relations.BlockersOf(viewerLegacyUserId));
 		var people = await db.Users.AsNoTracking()
-			.Where(u => subjects.Contains(u.Id))
+			.Where(u => subjects.Contains(u.Id) && (u.Id == viewerLegacyUserId || disclosing.Contains(u.Id)))
 			.Select(u => new { u.Id, u.Name, u.Phone })
 			.ToListAsync(ct);
 
-		// A relation row in either direction, with the status that decides.
-		var related = await db.Friendships.AsNoTracking()
-			.Where(f => (f.SenderUserId == viewerLegacyUserId && subjects.Contains(f.TargetUserId))
-				|| (f.TargetUserId == viewerLegacyUserId && subjects.Contains(f.SenderUserId)))
-			.Select(f => new
-			{
-				OtherId = f.SenderUserId == viewerLegacyUserId ? f.TargetUserId : f.SenderUserId,
-				f.Status,
-			})
-			.ToListAsync(ct);
-
-		HashSet<int> disclosing = [.. related
-			.Where(r => Discloses(r.Status))
-			.Select(r => r.OtherId)];
-
-		IReadOnlyDictionary<int, PersonalBlockPair> blocks = await relations.BlocksBetweenAsync(viewerLegacyUserId, subjects, ct);
-
 		foreach (var person in people)
 		{
-			PersonalBlockPair pair = blocks.TryGetValue(person.Id, out PersonalBlockPair p) ? p : PersonalBlockPair.None;
-
-			bool known =
-				person.Id == viewerLegacyUserId
-				|| (disclosing.Contains(person.Id) && !pair.SubjectBlockedViewer);
-
-			if (known)
-			{
-				result[person.Id] = ProfileIdentity.Known(person.Id, person.Name, person.Phone);
-			}
+			result[person.Id] = ProfileIdentity.Known(person.Id, person.Name, person.Phone);
 		}
 
 		return result;
@@ -80,36 +56,9 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 			known.Add(subjectLegacyUserId);
 		}
 
-		var related = await db.Friendships.AsNoTracking()
-			.Where(f => (f.SenderUserId == subjectLegacyUserId && viewers.Contains(f.TargetUserId))
-				|| (f.TargetUserId == subjectLegacyUserId && viewers.Contains(f.SenderUserId)))
-			.Select(f => new
-			{
-				ViewerId = f.SenderUserId == subjectLegacyUserId ? f.TargetUserId : f.SenderUserId,
-				f.Status,
-			})
-			.ToListAsync(ct);
-
-		HashSet<int> disclosing = [.. related
-			.Where(r => Discloses(r.Status))
-			.Select(r => r.ViewerId)];
-
-		// Asked from the SUBJECT's side, so "the subject blocked this viewer" is ViewerBlockedSubject here.
-		IReadOnlyDictionary<int, PersonalBlockPair> blocks = await relations.BlocksBetweenAsync(subjectLegacyUserId, viewers, ct);
-
-		foreach (int viewer in viewers)
-		{
-			if (viewer == subjectLegacyUserId)
-			{
-				continue;
-			}
-
-			PersonalBlockPair pair = blocks.TryGetValue(viewer, out PersonalBlockPair p) ? p : PersonalBlockPair.None;
-			if (disclosing.Contains(viewer) && !pair.ViewerBlockedSubject)
-			{
-				known.Add(viewer);
-			}
-		}
+		known.UnionWith(await DisclosingContacts(subjectLegacyUserId, viewers)
+			.Except(relations.BlockedBy(subjectLegacyUserId))
+			.ToListAsync(ct));
 
 		return known;
 	}
@@ -118,8 +67,12 @@ public sealed class ProfileVisibilityService(AppDbContext db, IPersonalRelationD
 	/// A legacy <see cref="FriendshipStatus.Blocked"/> row replaced a request its blocker could see; the
 	/// blocked side of it is hidden by the block itself.
 	/// </summary>
-	private static bool Discloses(FriendshipStatus status) =>
-		status is FriendshipStatus.Accepted or FriendshipStatus.Pending or FriendshipStatus.Blocked;
+	private IQueryable<int> DisclosingContacts(int legacyUserId, int[] candidates) =>
+		db.Friendships.AsNoTracking()
+			.Where(f => f.Status == FriendshipStatus.Accepted || f.Status == FriendshipStatus.Pending || f.Status == FriendshipStatus.Blocked)
+			.Where(f => (f.SenderUserId == legacyUserId && candidates.Contains(f.TargetUserId))
+				|| (f.TargetUserId == legacyUserId && candidates.Contains(f.SenderUserId)))
+			.Select(f => f.SenderUserId == legacyUserId ? f.TargetUserId : f.SenderUserId);
 
 	public async Task<ProfileIdentity> ResolveAsync(int viewerLegacyUserId, int subjectLegacyUserId, CancellationToken ct = default)
 	{
