@@ -12,21 +12,21 @@ namespace ServerDataTests;
 public class SequenceConventionsTests
 {
 	[Fact]
-	public void OwnSendThroughSequence_ForFirstMessageInChat_IsEmptyStreamPosition()
+	public void OwnSendThroughSequence_ForFirstMessageInChat_IsFirstSequence()
 	{
 		long result = SyncSequenceConventions.OwnSendThroughSequence(SyncSequenceConventions.FirstSequence);
 
-		Assert.Equal(SyncSequenceConventions.EmptyStreamPosition, result);
+		Assert.Equal(SyncSequenceConventions.FirstSequence, result);
 	}
 
 	[Theory]
-	[InlineData(1, 0)]
-	[InlineData(2, 1)]
-	[InlineData(5, 4)]
-	[InlineData(9223372036854775807, 9223372036854775806)]
-	public void OwnSendThroughSequence_IsMessageSequenceMinusOne(long messageSequence, long expected)
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(5)]
+	[InlineData(long.MaxValue)]
+	public void OwnSendThroughSequence_IsTheAcceptedMessageSequence(long messageSequence)
 	{
-		Assert.Equal(expected, SyncSequenceConventions.OwnSendThroughSequence(messageSequence));
+		Assert.Equal(messageSequence, SyncSequenceConventions.OwnSendThroughSequence(messageSequence));
 	}
 
 	/// <summary>
@@ -46,7 +46,7 @@ public class SequenceConventionsTests
 	}
 
 	[Fact]
-	public void OwnSendThroughSequence_BelowFirstSequence_ThrowsRatherThanInventingANegativeSentinel()
+	public void OwnSendThroughSequence_BelowFirstSequence_Throws()
 	{
 		Assert.Throws<ArgumentOutOfRangeException>(() => SyncSequenceConventions.OwnSendThroughSequence(0));
 		Assert.Throws<ArgumentOutOfRangeException>(() => SyncSequenceConventions.OwnSendThroughSequence(-1));

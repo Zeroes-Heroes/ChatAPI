@@ -40,7 +40,7 @@ internal static class TestData
 		return membership;
 	}
 
-	public static async Task<SyncMessageEntity> CreateMessageAsync(AppDbContext db, SyncChatEntity chat, SyncMembershipEntity senderMembership, CancellationToken ct = default)
+	public static SyncMessageEntity StageMessage(AppDbContext db, SyncChatEntity chat, SyncMembershipEntity senderMembership)
 	{
 		SyncMessageEntity message = new(
 			NewId("msg"), chat.Id, senderMembership.AccountId, senderMembership.Id,
@@ -49,7 +49,6 @@ internal static class TestData
 			signedPackage: "signed-package-placeholder", packageDigest: NewId("digest"),
 			DateTime.UtcNow);
 		db.SyncMessages.Add(message);
-		await db.SaveChangesAsync(ct);
 		return message;
 	}
 
@@ -59,7 +58,8 @@ internal static class TestData
 		SyncAccountEntity account = await CreateAccountAsync(db, ct);
 		SyncChatEntity chat = await CreateChatAsync(db, ct);
 		SyncMembershipEntity membership = await CreateMembershipAsync(db, chat, account, ct);
-		SyncMessageEntity message = await CreateMessageAsync(db, chat, membership, ct);
+		SyncMessageEntity message = StageMessage(db, chat, membership);
+		await db.SaveChangesAsync(ct);
 		return (account, chat, membership, message);
 	}
 }

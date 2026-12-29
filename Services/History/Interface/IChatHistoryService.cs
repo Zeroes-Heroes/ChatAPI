@@ -18,11 +18,7 @@ namespace Services.History.Interface;
 /// the same check HTTP, socket and deferred delivery already share, which also folds in the stage-06
 /// fresh-start exclusion.
 ///
-/// This surface is deliberately legacy-shaped (legacy message ids and plaintext legacy content, keyset
-/// paging by message id). It exists because messages reach a device only over the live socket today, so
-/// without it neither newly shared history nor an archive on a newly authorized device could ever be
-/// delivered. The stage-13 sync protocol (SyncPageRequest/cursors over the sync message stream)
-/// replaces it.
+/// Legacy history uses plaintext content and keyset paging by message id. Sync pages serve v1 messages.
 /// </summary>
 public interface IChatHistoryService
 {

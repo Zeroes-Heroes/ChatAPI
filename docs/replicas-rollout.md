@@ -199,5 +199,6 @@ a rolling stop with `Draining`, a 10/0 to 5/5 rebalance, a single replica, and a
 the outage `DependencyUnavailable` reaches the connections on both replicas and readiness stays 200;
 after the restore `LiveReady` returns and a Check finds the change missed during the outage. Revoke and
 logout on one replica send a best-effort notice to the connection on the other replica (the harness
-requires it within 10 s); that connection closes at the next session sweep (up to `PollInterval`,
-15 s).
+requires it within 10 s). The other replica closes the connection when a session check detects the
+ended session. The timer ticks every 15 seconds, but checks run sequentially and can be delayed by
+earlier work or a slow database. There is no 15-second closure guarantee.

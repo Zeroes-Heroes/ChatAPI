@@ -18,3 +18,13 @@ The same file also carries a `recovery` section (stage 06): a real envelope seal
 `CrossLanguageRecoveryFixtureTests.cs` rebuilds that AAD with `Services/Recovery/RecoveryAad.cs` and
 opens the envelope with .NET's own AesGcm. Native Argon2id derivation is deliberately NOT part of this
 fixture - it stays an on-device integration check (docs/sync-contract-v1.md).
+
+## .NET to TypeScript
+
+Only regenerate the reverse fixture explicitly from the ChatAPI root:
+
+```sh
+REGENERATE_DOTNET_FIXTURE=1 dotnet test tests/CryptoTests --filter FullyQualifiedName~DotNetFixtureGenerator
+```
+
+Copy `dotnet-to-ts-fixture.json` to `ChatAppClient/__tests__/crypto/fixtures/` for the client consumer.

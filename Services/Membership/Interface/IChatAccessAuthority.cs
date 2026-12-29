@@ -31,11 +31,7 @@ namespace Services.Membership.Interface;
 /// surface needs one call rather than two: a chat belonging to a superseded account context answers
 /// <see cref="ChatAccessState.None"/> here, exactly as it did before.
 ///
-/// Message keys: the same answer gates a message key grant. Stage 07 has no key-delivery path yet
-/// (<see cref="Services.Keys.Interface.IMessageKeyProvisioningService.UnwrapForAuthorizedDelivery"/> has
-/// no production caller), so stages 11-13 must call <see cref="GetForAccountAsync"/> (or
-/// <see cref="GetAsync"/>) and check <see cref="ChatAccess.PermitsSequence"/> before unwrapping a key
-/// - that is the "и ключове" half of the rule, and it is deliberately not stubbed here.
+/// Live delivery and sync pages use the permitted message ranges to gate key grants.
 /// </summary>
 public interface IChatAccessAuthority
 {

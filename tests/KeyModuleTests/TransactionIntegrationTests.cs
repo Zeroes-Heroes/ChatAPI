@@ -1,6 +1,7 @@
 using Database.Context;
 using Database.Entities.Sync;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Services.Keys;
 using Services.Keys.Models;
 using Services.Keys.Service;
@@ -39,17 +40,21 @@ public class TransactionIntegrationTests(DatabaseFixture fixture)
 		var store = new ProtectedMessageKeyStore();
 
 		await using AppDbContext db = fixture.CreateContext();
-		var (_, chat, membership, message) = await TestData.CreateMessageChainAsync(db);
+		var account = await TestData.CreateAccountAsync(db);
+		var chat = await TestData.CreateChatAsync(db);
+		var membership = await TestData.CreateMembershipAsync(db, chat, account);
+		var message = TestData.StageMessage(db, chat, membership);
 
 		byte[] rawKey = RandomKey();
 		SyncMessageKeyEntity keyEntity = service.ProtectForStorage(message.Id, chat.Id, rawKey, DateTime.UtcNow);
 		store.Stage(db, keyEntity);
 
-		// Single SaveChangesAsync call: this is the "shares the caller's transaction" contract -
-		// nothing in the key module called SaveChanges before this point.
+		Assert.Equal(EntityState.Added, db.Entry(message).State);
+		Assert.Equal(EntityState.Added, db.Entry(keyEntity).State);
 		await db.SaveChangesAsync();
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
+		Assert.True(await verifyDb.SyncMessages.AnyAsync(m => m.Id == message.Id));
 		SyncMessageKeyEntity? reloaded = await verifyDb.SyncMessageKeys.FirstOrDefaultAsync(k => k.MessageId == message.Id);
 		Assert.NotNull(reloaded);
 		Assert.Equal(chat.Id, reloaded!.ChatId);
@@ -70,25 +75,19 @@ public class TransactionIntegrationTests(DatabaseFixture fixture)
 
 		string messageId = TestData.NewId("msg-rollback");
 		await using var tx = await db.Database.BeginTransactionAsync();
-		try
-		{
-			SyncMessageEntity message = new(
-				messageId, chat.Id, membership.AccountId, membership.Id,
-				messageSequence: 2, changeSequence: 2, Database.Enums.Sync.SyncOperationKind.SendText,
-				authorKeyId: "author-key-1", authorKeyVersion: "1", signedPackage: "pkg", packageDigest: TestData.NewId("digest"),
-				DateTime.UtcNow);
-			db.SyncMessages.Add(message);
+		SyncMessageEntity message = new(
+			messageId, chat.Id, membership.AccountId, membership.Id,
+			messageSequence: 2, changeSequence: 2, Database.Enums.Sync.SyncOperationKind.SendText,
+			authorKeyId: "author-key-1", authorKeyVersion: "1", signedPackage: "pkg", packageDigest: TestData.NewId("digest"),
+			DateTime.UtcNow);
+		db.SyncMessages.Add(message);
 
-			SyncMessageKeyEntity keyEntity = service.ProtectForStorage(messageId, chat.Id, RandomKey(), DateTime.UtcNow);
-			store.Stage(db, keyEntity);
-			await db.SaveChangesAsync();
-
-			throw new InvalidOperationException("simulated failure after staging both rows, before commit");
-		}
-		catch (InvalidOperationException)
-		{
-			await tx.RollbackAsync();
-		}
+		SyncMessageKeyEntity keyEntity = service.ProtectForStorage(messageId, chat.Id, RandomKey(), DateTime.UtcNow);
+		store.Stage(db, keyEntity);
+		await db.SaveChangesAsync();
+		Assert.True(await db.SyncMessages.AnyAsync(m => m.Id == messageId));
+		Assert.True(await db.SyncMessageKeys.AnyAsync(k => k.MessageId == messageId));
+		await tx.RollbackAsync();
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		Assert.Null(await verifyDb.SyncMessages.FirstOrDefaultAsync(m => m.Id == messageId));
@@ -151,12 +150,6 @@ public class TransactionIntegrationTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task SchemaRejects_AProtectedKeyRowClaimingAChatIdThatDisagreesWithItsMessagesRealChat()
 	{
-		// Regression test for HIGH #5 (review-report.md): the DB previously had two independent FKs
-		// (MessageId -> SyncMessages.Id, ChatId -> SyncChats.Id) with nothing tying them together, so
-		// a row could claim ChatId = some other real chat's id while MessageId pointed to a message
-		// that actually belongs to a *different* chat - silently corrupting the AES-GCM AAD's
-		// owner-context/authorization scope. The composite FK (ChatId, MessageId) ->
-		// SyncMessages(ChatId, Id) must reject that at the database level.
 		await using AppDbContext db = fixture.CreateContext();
 		var (_, chatA, membershipA, message) = await TestData.CreateMessageChainAsync(db); // message genuinely belongs to chatA
 		SyncChatEntity chatB = await TestData.CreateChatAsync(db); // an unrelated, real, different chat
@@ -167,8 +160,11 @@ public class TransactionIntegrationTests(DatabaseFixture fixture)
 			new byte[16], new byte[12], new byte[16], DateTime.UtcNow));
 
 		var ex = await Assert.ThrowsAsync<DbUpdateException>(() => writeDb.SaveChangesAsync());
-		Assert.Null(await fixture.CreateContext().SyncMessageKeys.FirstOrDefaultAsync(k => k.MessageId == message.Id));
-		_ = ex; // the specific PostgreSQL FK-violation message is asserted via direct SQL in the fix-report's scratch proof; here we only need the save to fail, not silently succeed.
+		var violation = Assert.IsType<PostgresException>(ex.InnerException);
+		Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, violation.SqlState);
+		Assert.Equal("FK_SyncMessageKeys_ChatId_MessageId_SyncMessages_ChatId_Id", violation.ConstraintName);
+		await using AppDbContext verifyDb = fixture.CreateContext();
+		Assert.Null(await verifyDb.SyncMessageKeys.FirstOrDefaultAsync(k => k.MessageId == message.Id));
 	}
 
 	[Fact]

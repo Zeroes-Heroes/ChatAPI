@@ -1,25 +1,25 @@
 namespace Services.Sync.Contracts;
 
 public sealed record ClockSample(
-    string SampleId,
-    string ServerReceivedAtUtc,
-    string ServerSentAtUtc,
-    string ClientSentAtUtc,
-    string ClientReceivedAtUtc);
+	string SampleId,
+	string ServerReceivedAtUtc,
+	string ServerSentAtUtc,
+	string ClientSentAtUtc,
+	string ClientReceivedAtUtc);
 
 public sealed record SeenObservation(
-    string ClientObservedAtUtc,
-    bool WasOffline,
-    ClockSample? BeforeDisconnect,
-    ClockSample? AfterReconnect);
+	string ClientObservedAtUtc,
+	bool WasOffline,
+	ClockSample? BeforeDisconnect,
+	ClockSample? AfterReconnect);
 
 public sealed record ReceiptRequest(
-    int ProtocolVersion,
-    OperationIdentity Operation,
-    MembershipScope Scope,
-    string MessageId,
-    ReceiptKind Kind,
-    SeenObservation? Observation);
+	int ProtocolVersion,
+	OperationIdentity Operation,
+	MembershipScope Scope,
+	string MessageId,
+	ReceiptKind Kind,
+	SeenObservation? Observation);
 
 /// <param name="UnreadVersion">
 /// Part 4d (plan/continuation-04d-visible-seen-unread.md): the version of the NAMED stint's unread
@@ -42,24 +42,24 @@ public sealed record ReceiptRequest(
 /// peer. A reader must treat "absent" as "this cannot be proved", never as zero.
 /// </param>
 public sealed record ReceiptResult(
-    OperationIdentity Operation,
-    string MessageId,
-    ReceiptDisposition Disposition,
-    string? StateVersion,
-    string ServerReceivedAtUtc,
-    string? UnreadVersion = null);
+	OperationIdentity Operation,
+	string MessageId,
+	ReceiptDisposition Disposition,
+	string? StateVersion,
+	string ServerReceivedAtUtc,
+	string? UnreadVersion = null);
 
 public sealed record MessageDeviceState(
-    string MessageId,
-    DeviceContext Device,
-    string Version,
-    string? CiphertextStoredAtUtc,
-    string? ReceivedAtUtc,
-    string? ObservedSeenAtUtc);
+	string MessageId,
+	DeviceContext Device,
+	string Version,
+	string? CiphertextStoredAtUtc,
+	string? ReceivedAtUtc,
+	string? ObservedSeenAtUtc);
 
 public sealed record RecipientSeen(
-    SeenReason Reason,
-    string SeenAtUtc);
+	SeenReason Reason,
+	string SeenAtUtc);
 
 /// <summary>
 /// Part 4d (plan/continuation-04d-visible-seen-unread.md): what the PAGE'S OWN STINT's row says about
@@ -99,14 +99,14 @@ public sealed record RecipientSeen(
 /// be counting the message - and, symmetrically, a count whose marker is BELOW it still is.
 /// </param>
 public sealed record ScopeSeenProvenance(
-    string MembershipId,
-    bool Seen,
-    string? CommittedSequence,
-    // Independent per-stint row version. The public fold's Version cannot order this statement.
-    string? Version = null,
-    // True only when this stint's actual transition granted shared history without counting it.
-    // Null on historical Seen rows whose original transition provenance was not stored.
-    bool? NeverCounted = null);
+	string MembershipId,
+	bool Seen,
+	string? CommittedSequence,
+	// Independent per-stint row version. The public fold's Version cannot order this statement.
+	string? Version = null,
+	// True only when this stint's actual transition granted shared history without counting it.
+	// Null on historical Seen rows whose original transition provenance was not stored.
+	bool? NeverCounted = null);
 
 /// <param name="ScopeSeen">
 /// Part 4d: per-membership, per-message provenance beside the fold - see
@@ -118,15 +118,15 @@ public sealed record ScopeSeenProvenance(
 /// HistoryShared and frozen archives are all exactly as they were.
 /// </param>
 public sealed record MessageRecipientState(
-    string MessageId,
-    string RecipientAccountContextId,
-    string Version,
-    string? ReceivedAtUtc,
-    RecipientSeen? Seen,
-    ScopeSeenProvenance? ScopeSeen = null,
-    // Only on the author's own scope: this recipient's earlier, superseded account contexts in the chat,
-    // which the author's device stops counting as separate people.
-    IReadOnlyList<string>? SupersededAccountContextIds = null);
+	string MessageId,
+	string RecipientAccountContextId,
+	string Version,
+	string? ReceivedAtUtc,
+	RecipientSeen? Seen,
+	ScopeSeenProvenance? ScopeSeen = null,
+	// Only on the author's own scope: this recipient's earlier, superseded account contexts in the chat,
+	// which the author's device stops counting as separate people.
+	IReadOnlyList<string>? SupersededAccountContextIds = null);
 
 /// <param name="AccountedThroughSequence">
 /// Part 4d (plan/continuation-04d-visible-seen-unread.md): the position in this chat's change-sequence
@@ -150,13 +150,13 @@ public sealed record MessageRecipientState(
 /// publishing no overlay rather than by assuming anything.
 /// </param>
 public sealed record UnreadState(
-    string ChatId,
-    string AccountContextId,
-    string MembershipId,
-    string Version,
-    string Count,
-    string? OldestUnreadMessageId,
-    string? LatestUnreadMessageId,
-    string? LatestUnreadCreatedAtUtc,
-    string? AccountedThroughSequence = null);
+	string ChatId,
+	string AccountContextId,
+	string MembershipId,
+	string Version,
+	string Count,
+	string? OldestUnreadMessageId,
+	string? LatestUnreadMessageId,
+	string? LatestUnreadCreatedAtUtc,
+	string? AccountedThroughSequence = null);
 

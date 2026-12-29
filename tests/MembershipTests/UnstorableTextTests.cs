@@ -155,6 +155,7 @@ public class UnstorableTextTests(DatabaseFixture fixture)
 	{
 		const string Mark = "unstorable";
 		int count = Texts(JsonNode.Parse(body)).Count();
+		Assert.True(count > 0, "The request must contain at least one text field.");
 		for (int index = 0; index < count; index++)
 		{
 			JsonNode request = JsonNode.Parse(body)!;

@@ -14,6 +14,14 @@ namespace CryptoTests;
 /// </summary>
 public class CrossLanguageFixtureTests
 {
+	[Fact]
+	public void ReverseFixtureGeneration_RequiresExplicitOptIn()
+	{
+		var method = typeof(DotNetFixtureGenerator).GetMethod(nameof(DotNetFixtureGenerator.GenerateDotNetToTsFixture))!;
+		var fact = Assert.Single(method.GetCustomAttributes(typeof(FactAttribute), false).Cast<FactAttribute>());
+		Assert.Equal(Environment.GetEnvironmentVariable("REGENERATE_DOTNET_FIXTURE") == "1", fact.Skip is null);
+	}
+
 	private sealed record Fixture(
 		string AuthorPublicKeySpkiBase64Url,
 		MessageBinding ExpectedBinding,

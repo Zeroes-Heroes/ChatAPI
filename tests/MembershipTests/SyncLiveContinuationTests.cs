@@ -189,6 +189,7 @@ public class SyncLiveContinuationTests(DatabaseFixture fixture)
 		Assert.Equal(frozen.Through.Sequence, page.Value!.AppliedThrough.Sequence);
 		Assert.Equal(allowed, Assert.Single(page.Value.Changes, c => c.Kind == ChangeKind.Message).Message!.Message.MessageId);
 		IReadOnlyList<HistoryRange> ranges = await RangesAsync(context, db, group.Second, archived, frozen);
+		Assert.NotEmpty(ranges);
 		Assert.All(ranges, r => Assert.NotNull(r.FrozenAtChangeSequence));
 		Assert.False(Covers(ranges, afterwards));
 

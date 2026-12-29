@@ -68,7 +68,7 @@ public sealed class SessionMaintenanceHostedService(
 	/// <summary>Nominal interval between the START of consecutive ticks.</summary>
 	private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(15);
 
-	/// <summary>Fail-closed bound for a sustained DB outage or hang: a connection this replica cannot re-verify against the DB for longer than this is aborted outright rather than trusted indefinitely. Enforced once per <see cref="PollInterval"/> tick, not continuously/instantly - the actual worst-case wall-clock time before a connection crossing this bound is actually aborted is this value PLUS up to one more <see cref="PollInterval"/>, never an exact-to-the-second real-time deadline.</summary>
+	/// <summary>Connections unverified for this long are aborted on a maintenance check. Slow ticks can delay enforcement beyond the polling interval.</summary>
 	private static readonly TimeSpan MaxUnverifiedAge = TimeSpan.FromSeconds(60);
 
 	/// <summary>Enforced wall-clock deadline for one revalidation query or one cleanup batch-loop - see this class's own doc comment for why this is a real <c>Task.WhenAny</c> race, not merely a <see cref="CancellationToken"/> handed to a potentially-uncooperative call.</summary>

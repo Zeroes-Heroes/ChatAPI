@@ -71,11 +71,7 @@ public sealed class MessagePackageVerifier : IMessagePackageVerifier
 		SignedMessagePayload payload = JsonSerializer.Deserialize<SignedMessagePayload>(parsed.PayloadBytes, SyncProtocol.CreateJsonOptions())
 			?? throw new JwsFormatException("Signed payload deserialized to null.");
 
-		// Defense in depth, parity with ChatAppClient/src/Crypto/MessagePackage.ts's `verify`
-		// (review-report.md follow-up, item 5): `expectedBinding` is caller-supplied, not
-		// necessarily built via a path that already validated these - reuse the one shared
-		// id-token validator (CompactJws.IsRestrictedAsciiId, already used for `kid`) rather than
-		// duplicating the [A-Za-z0-9_-]{1,128} rule here.
+		// The caller may have built expectedBinding from unvalidated identity tokens.
 		RequireIdentityTokens(payload.Binding);
 
 		ValidatePayloadInvariants(payload);

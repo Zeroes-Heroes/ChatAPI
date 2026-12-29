@@ -75,7 +75,7 @@ public class MessageKeyProvisioningServiceTests
 	[Fact]
 	public void Rewrap_PreservesMessageIdChatIdAndRawKey_ButChangesTheProtectedBytesAndVersion()
 	{
-		var dir = new TestMasterSecretDirectory();
+		using var dir = new TestMasterSecretDirectory();
 		dir.WriteVersion("v1");
 		var protectorV1 = new AesGcmMessageKeyProtector(new FileMasterSecretProvider(dir.OptionsFor("v1")));
 		var serviceV1 = new MessageKeyProvisioningService(protectorV1);
@@ -99,8 +99,6 @@ public class MessageKeyProvisioningServiceTests
 
 		byte[] recovered = serviceV2.UnwrapForAuthorizedDelivery(rewrapped, new MessageKeyAccessContext("msg-1", "chat-1"));
 		Assert.Equal(rawKey, recovered);
-
-		dir.Dispose();
 	}
 
 	[Fact]

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using Database.Context;
 using Database.Entities.Sync;
 using Database.Enums;
@@ -11,10 +12,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Services.DeviceNotificationConfig.Interface;
 using Services.DeviceNotificationConfig.Models;
 using Services.Extensions;
+using Services.Sessions.Authorization;
 using Services.Sessions.Interface;
 using Services.Sessions.Service;
 using Services.Utilities;
-using Turbo.Controllers.DeviceNotificationConfig.Controller;
 using Turbo.Controllers.DeviceSession.Controller;
 using WireContracts = Services.Sync.Contracts;
 using Xunit;
@@ -229,19 +230,19 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		TestMember member = await context.CreateMemberAsync(db);
 		Assert.Null(member.Principal.FindFirst(CustomClaimTypes.DeviceId));
 
-		NotificationController controller = new(context.PushRegistrations(db))
-		{
-			ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = member.Principal } },
-		};
-
-		Assert.IsType<OkResult>(await controller.SubscribeForNotification(new DeviceNotificationDTO(NewToken(), "ios"), default));
-		Assert.IsType<OkResult>(await controller.ChangeNotificationStatus(new ChangeStatusRequest(false), default));
-		OkObjectResult state = Assert.IsType<OkObjectResult>(await controller.GetPushNotificationDeviceData(default));
-		Assert.False(Assert.IsType<DeviceNotificationResponseDeviceData>(state.Value).IsNotificationEnabled);
+		await using var app = await TestReplica.StartAsync(fixture, context.Clock, member.Principal);
+		using HttpClient client = new() { BaseAddress = new Uri(app.Urls.Single()) };
+		using HttpResponseMessage subscribe = await client.PostAsJsonAsync("/notification", new DeviceNotificationDTO(NewToken(), "ios"));
+		Assert.Equal(HttpStatusCode.OK, subscribe.StatusCode);
+		using HttpResponseMessage change = await client.PutAsJsonAsync("/notification", new ChangeStatusRequest(false));
+		Assert.Equal(HttpStatusCode.OK, change.StatusCode);
+		using HttpResponseMessage state = await client.GetAsync("/notification");
+		Assert.Equal(HttpStatusCode.OK, state.StatusCode);
+		Assert.False((await state.Content.ReadFromJsonAsync<DeviceNotificationResponseDeviceData>())!.IsNotificationEnabled);
 	}
 
 	[Fact]
-	public async Task Logout_ThroughTheController_NotifiesTheEndedSession_AndRefusesTheOldToken()
+	public async Task Logout_NotifiesTheEndedSession_AndForbidsTheOldToken()
 	{
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
@@ -251,13 +252,22 @@ public class PushRegistrationTests(DatabaseFixture fixture)
 		context.Clock.Advance(TimeSpan.FromSeconds(1));
 		RecordingRevocationNotifier notifier = new();
 
-		Assert.IsType<NoContentResult>(await LogoutController(context, db, notifier, member.Principal).Logout(default));
+		await using var app = await TestReplica.StartAsync(fixture, context.Clock, member.Principal, notifier: notifier);
+		using HttpClient client = new() { BaseAddress = new Uri(app.Urls.Single()) };
+		using HttpResponseMessage logout = await client.PostAsync("/device-session/logout", null);
+		Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
 
 		Assert.Equal([(member.Session.Id, WireContracts.SessionControlReason.Expired)], notifier.Calls);
 		Assert.Equal(HttpStatusCode.Unauthorized,
 			(HttpStatusCode)(await registrations.SubscribeDeviceForNotification(member.Principal, new DeviceNotificationDTO(NewToken(), "ios"))).StatusCode);
 		Assert.NotNull((await BindingAsync(context, member)).EndedAtUtc);
-		Assert.IsType<UnauthorizedResult>(await LogoutController(context, db, notifier, member.Principal).Logout(default));
+		using HttpResponseMessage repeat = await client.PostAsync("/device-session/logout", null);
+		using HttpResponseMessage subscribe = await client.PostAsJsonAsync("/notification", new DeviceNotificationDTO(NewToken(), "ios"));
+		foreach (HttpResponseMessage response in new[] { repeat, subscribe })
+		{
+			Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+			Assert.Equal(SessionTrustRejectionHeader.Value, Assert.Single(response.Headers.GetValues(SessionTrustRejectionHeader.Name)));
+		}
 	}
 
 	[Theory]

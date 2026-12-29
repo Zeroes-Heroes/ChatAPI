@@ -6,36 +6,18 @@ using Xunit;
 
 namespace CryptoTests;
 
-/// <summary>
-/// REVERSE direction of <c>ChatAppClient/__tests__/crypto/fixtures.generate.test.ts</c>: generates
-/// <c>Fixtures/dotnet-to-ts-fixture.json</c> - a real signed+encrypted SendText package built with
-/// .NET's own platform crypto (<see cref="ECDsa"/>/<see cref="AesGcm"/> via
-/// <see cref="TestJwsBuilder"/>'s exact JWS-building contract, the same one
-/// <c>CompactJwsTests</c>/<c>MessagePackageVerifierTests</c> already use as "an external producer"),
-/// for the TypeScript client crypto module to verify/decrypt with its own real production code
-/// (<c>MessagePackage.verify</c>/<c>decryptContent</c>). This is the direction
-/// review-report.md MEDIUM #9 found missing: the existing fixture only ever proves
-/// TS-builds -&gt; .NET-verifies; this one is .NET-builds -&gt; TS-verifies, closing the
-/// WebCrypto-vs-.NET half of "both directions" at the platform-crypto level (NOT at the native
-/// Android/iOS level - QuickCryptoHost/ReactNativeKeychainStore remain a separate, still-BLOCKED gap;
-/// see <c>ChatAppClient/__tests__/native/nativeCryptoHarness.ts</c> and the stage docs).
-///
-/// <b>THIS SOURCE FILE IS WRITTEN BUT HAS NEVER BEEN COMPILED OR RUN</b> in the session that added
-/// it, per an explicit no-dotnet-build/no-dotnet-test-compilation constraint for that session. It
-/// is reviewed-by-construction (every type/field/contract referenced here is cross-checked against
-/// the actual production code it mirrors - <see cref="TestJwsBuilder"/>,
-/// <c>Services.Sync.Contracts.MessageBinding</c>/<c>EncryptedContent</c>/<c>SignedMessagePayload</c>,
-/// <c>SyncProtocol.CreateJsonOptions()</c>'s camelCase+strict-enum settings, and
-/// <c>MessagePackageVerifier.ComputeDigest</c>'s own digest formula), not executed-and-passing. The
-/// next session with build access must run it (<c>dotnet test --filter
-/// DotNetFixtureGenerator</c>), inspect the written JSON for sanity, then manually copy
-/// <c>Fixtures/dotnet-to-ts-fixture.json</c> to
-/// <c>ChatAppClient/__tests__/crypto/fixtures/dotnet-to-ts-fixture.json</c> (same manual
-/// cross-repo-worktree copy step <c>Fixtures/README.md</c> already documents for the other
-/// direction) before the TS-side consumer test
-/// (<c>__tests__/crypto/crossLanguageFixtureConsumer.test.ts</c>'s conditional "real .NET fixture"
-/// case) will actually exercise real .NET-&gt;TS interop instead of staying skipped-as-pending.
-/// </summary>
+internal sealed class GenerateFixtureFactAttribute : FactAttribute
+{
+	public GenerateFixtureFactAttribute()
+	{
+		if (Environment.GetEnvironmentVariable("REGENERATE_DOTNET_FIXTURE") != "1")
+		{
+			Skip = "Fixture regeneration must be requested explicitly. See Fixtures/README.md.";
+		}
+	}
+}
+
+/// <summary>Builds a signed and encrypted .NET package for the TypeScript consumer to verify and decrypt.</summary>
 public class DotNetFixtureGenerator
 {
 	private const int MessageKeyLength = 32;
@@ -60,13 +42,7 @@ public class DotNetFixtureGenerator
 		string PackageDigest,
 		TamperedVariantsJson Tampered);
 
-	/// <summary>
-	/// NOT a correctness assertion over already-trusted production code (contrast
-	/// <see cref="CrossLanguageFixtureTests"/>) - a generator, exactly like
-	/// <c>fixtures.generate.test.ts</c> is on the TypeScript side. Written as an <c>[Fact]</c> only so
-	/// it is runnable the same way (<c>dotnet test --filter ...</c>) once build access exists.
-	/// </summary>
-	[Fact]
+	[GenerateFixtureFact]
 	public void GenerateDotNetToTsFixture()
 	{
 		using ECDsa ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);

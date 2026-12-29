@@ -8,7 +8,7 @@ namespace Services.Sync.Interface;
 /// Online proof must belong to receiptConnectionId; offline proof can outlive further reconnects.</summary>
 public interface ISeenTimestampSelector
 {
-    Task<SeenTimestampDecision> SelectAsync(DeviceContext device, string? receiptConnectionId,
-        DateTime messageCreatedAtUtc, DateTime serverReceivedAtUtc, SeenObservation? observation,
-        CancellationToken ct = default);
+	Task<SeenTimestampDecision> SelectAsync(DeviceContext device, string? receiptConnectionId,
+		DateTime messageCreatedAtUtc, DateTime serverReceivedAtUtc, SeenObservation? observation,
+		CancellationToken ct = default);
 }

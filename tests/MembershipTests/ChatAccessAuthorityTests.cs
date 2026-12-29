@@ -11,7 +11,7 @@ namespace MembershipTests;
 /// <summary>
 /// The one shared access check (plan/07-membership.md: "Общите проверки определят достъпа до съобщения и
 /// ключове за HTTP, socket и отложена доставка"), exercised against real committed membership state -
-/// including the per-message boundary the reconnect sweep and the future key grants rely on.
+/// including the per-message boundary push and key delivery rely on.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ChatAccessAuthorityTests(DatabaseFixture fixture)

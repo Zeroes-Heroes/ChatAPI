@@ -17,10 +17,8 @@ public class AddChatMembersRequest
 	public SyncSharedHistoryPeriod SharedHistory { get; set; } = SyncSharedHistoryPeriod.None;
 
 	/// <summary>
-	/// The adder's current offset east of UTC, in minutes, used only to resolve
-	/// <see cref="SyncSharedHistoryPeriod.CurrentCalendarDay"/> ("календарния ден до добавянето според
-	/// неговата часова зона"). The boundary itself is always computed on the server, from the server
-	/// clock; this is the one thing only the device knows.
+	/// Fixed offset east of UTC in minutes for <see cref="SyncSharedHistoryPeriod.CurrentCalendarDay"/>.
+	/// The server uses midnight at this offset and shares at most the last 24 hours.
 	/// </summary>
 	public int TimeZoneOffsetMinutes { get; set; }
 }

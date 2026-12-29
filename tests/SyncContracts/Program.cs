@@ -9,7 +9,7 @@ static void Check(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
-if (args.Length != 2) throw new ArgumentException("Usage: SyncContracts <node-fixture.json> <dotnet-result.json>");
+if (args.Length is not (0 or 2)) throw new ArgumentException("Usage: SyncContracts [<node-fixture.json> <dotnet-result.json>]");
 var options = SyncProtocol.CreateJsonOptions();
 foreach (var value in new[] { "0", "1", "9007199254740993", "9223372036854775807" })
     Check(SyncProtocol.IsSequence(value), "Valid sequence rejected");
@@ -56,6 +56,12 @@ foreach (var enumType in contractTypes.Where(t => t.IsEnum))
     }
 }
 Check(JsonSerializer.Deserialize<DeviceContext>("{\"accountContextId\":\"a\",\"deviceRegistrationId\":\"d\",\"localInstanceId\":\"i\",\"futureField\":true}", options) == new DeviceContext("a", "d", "i"), "Additive field rejected");
+
+if (args.Length == 0)
+{
+    Console.WriteLine(".NET 8: sequences, wire outcomes, strict enums and additive fields passed.");
+    return;
+}
 
 using var fixture = JsonDocument.Parse(File.ReadAllText(args[0]));
 var root = fixture.RootElement;

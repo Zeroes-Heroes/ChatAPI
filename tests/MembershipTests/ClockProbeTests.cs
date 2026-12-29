@@ -19,11 +19,9 @@ namespace MembershipTests;
 /// claimed send time stored as claimed and the server's own instants truncated to the canonical
 /// millisecond the wire carries.
 ///
-/// The two selector cases at the end are the seam part 4 will call: a probe this device really took is
+/// The selector used by Seen acceptance checks that a probe this device really took is
 /// usable evidence for an observation on that same connection, and another device's probe is not
 /// evidence at all - the read is scoped to the caller's own (account, registration, local instance).
-///
-/// Nothing here accepts a Seen; `sync-receipt` still refuses it.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ClockProbeTests(DatabaseFixture fixture)

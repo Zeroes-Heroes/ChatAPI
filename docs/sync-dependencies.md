@@ -26,8 +26,6 @@ Official sources checked 2026-10-25:
 
 Current app Podfile pins iOS 15.6; Quick Crypto derives its minimum from React Native's CocoaPods helper. Resolve the full pods graph before declaring compatibility. This change does not silently raise native deployment targets or install unverified packages.
 
-RabbitMQ.Client 7.2.2 evidence note (verified 2026-10-28): a disposable, isolated net8.0 console probe (`rabbitmq-probe/Program.cs`, `rabbitmq-probe/rabbitmq-probe.csproj`), not part of any ChatAPI project, referenced the real 7.x async API (`ConnectionFactory`, `CreateConnectionAsync`, `CreateChannelAsync`, `QueueDeclareAsync`, `BasicPublishAsync`) and restored/built with zero errors against net8.0. This proves package restore and source compilation against the actual 7.x surface only. The probe program was never executed, so no TCP connection, AMQP handshake, or RabbitMQ broker was reached, and no ChatAPI project references the package yet. Broker integration and in-project reference remain pending.
-
 ## Executed checks
 
 All passed in this workspace:
@@ -40,7 +38,12 @@ All passed in this workspace:
 6. Exact recovery AAD cross-runtime bytes and AES-GCM decrypt/tamper test with a fixed derived-key reference.
 7. Full Services/Services.csproj build: zero errors; warnings remain in existing code/dependencies.
 
-Reproduce from sibling repositories:
+The PR and promotion workflows run `dotnet run --project tests/SyncContracts -c Release` for the
+standalone .NET sequence, operation result, enum and additive-field checks. This project is a console
+executable outside `Turbo.sln`. The two-argument form also checks the Node fixture and writes a result
+for the client verifier.
+
+Reproduce the cross-runtime checks from sibling repositories:
 
 ```sh
 cd ChatAppClient

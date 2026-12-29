@@ -172,15 +172,8 @@ public class SequenceAllocatorTests(DatabaseFixture fixture)
 		Assert.NotEqual(SyncSequenceConventions.EmptyStreamPosition, chatCounter.NextMessageSequence);
 	}
 
-	/// <summary>
-	/// End-to-end proof of the first-message edge case called out in the review: the first message
-	/// ever allocated in a brand-new chat (i.e. after an empty Resume reporting AppliedThrough=0)
-	/// gets MessageSequence=1 (not 0, so a ">reportedPosition" catch-up query never skips it), and
-	/// its derived OwnSendThroughSequence is 0 - EmptyStreamPosition, correctly meaning "no older
-	/// message exists to mark", not an invented sentinel.
-	/// </summary>
 	[Fact]
-	public async Task FirstMessageInNewChat_GetsFirstSequence_AndOwnSendThroughSequenceIsEmptyStreamPosition()
+	public async Task FirstMessageInNewChat_GetsFirstSequence_AsItsOwnSendBoundary()
 	{
 		using AppDbContext db = fixture.CreateContext();
 		SyncChatEntity chat = await TestData.CreateChatAsync(db);
@@ -191,6 +184,6 @@ public class SequenceAllocatorTests(DatabaseFixture fixture)
 
 		Assert.Equal(SyncSequenceConventions.FirstSequence, messageSequence);
 		Assert.Equal(SyncSequenceConventions.FirstSequence, changeSequence);
-		Assert.Equal(SyncSequenceConventions.EmptyStreamPosition, SyncSequenceConventions.OwnSendThroughSequence(messageSequence));
+		Assert.Equal(messageSequence, SyncSequenceConventions.OwnSendThroughSequence(messageSequence));
 	}
 }

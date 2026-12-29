@@ -54,12 +54,7 @@ public class AuthorizationHandlerTests(DatabaseFixture fixture)
 	}
 
 	/// <summary>
-	/// The client-facing "this 403 specifically means the app session is no longer trusted" marker
-	/// (review4-report.md's documented gap / fix5: the client cannot tell this 403 apart from an
-	/// ordinary business-rule 403 by status code alone) - only set when the caller was genuinely
-	/// authenticated, never for an anonymous/invalid-JWT principal (that case fails authentication
-	/// itself and the ASP.NET Core pipeline reports it as 401, never reaching Forbid at all - see
-	/// SessionTrustRejectionHeader's own doc comment).
+	/// The header distinguishes a rejected session from an ordinary business-rule 403.
 	/// </summary>
 	[Fact]
 	public async Task AppSessionAuthorizationHandler_SetsRejectionHeader_WhenAuthenticatedPrincipalIsNotTrusted()

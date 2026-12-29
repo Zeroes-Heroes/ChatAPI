@@ -40,7 +40,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: master
+          ref: ${{ github.sha }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -56,9 +56,13 @@ jobs:
       - name: Build
         run: dotnet build Turbo.sln -c Release --no-restore
 
+  tests:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/tests.yml
+
   promote:
     name: Bump version and tag
-    needs: test
+    needs: [test, tests]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -68,11 +72,11 @@ jobs:
     outputs:
       version: ${{ steps.bump.outputs.version }}
     steps:
-      - name: Checkout master
+      - name: Checkout checked commit
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.GIT_PROMOTE_TOKEN }}
-          ref: master
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Resolve bump type

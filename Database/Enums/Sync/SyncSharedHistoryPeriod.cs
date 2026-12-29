@@ -22,6 +22,6 @@ public enum SyncSharedHistoryPeriod
 	/// <summary>Ten days back from the add.</summary>
 	LastTenDays = 2,
 
-	/// <summary>The adder's current calendar day, up to the add, in the adder's own time zone.</summary>
+	/// <summary>From midnight at the supplied fixed UTC offset to the add, at most 24 hours.</summary>
 	CurrentCalendarDay = 3
 }

@@ -6,4 +6,4 @@ public sealed record ClockProbeRequest(int ProtocolVersion, DeviceContext Device
 /// <summary>The client adds its receive timestamp to form a ClockSample. Server fields are persisted
 /// before this answer, and cannot be replaced by their later client echoes.</summary>
 public sealed record ClockProbeResult(DeviceContext Device, string SampleId, string ClientSentAtUtc,
-    string ServerReceivedAtUtc, string ServerSentAtUtc);
+	string ServerReceivedAtUtc, string ServerSentAtUtc);

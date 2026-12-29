@@ -1,15 +1,7 @@
 # The clock: server-authenticated probes and the Seen time selection (part 3)
 
-`plan/continuation-03-clock.md`, the server half. Part 2 (`docs/sync-receipts.md`) stopped at exactly two
-receipt kinds and refused `Seen`, because fixing a logical Seen time needs clock rules that did not exist
-and a column for the client's original instant that `SyncMessageRecipientStates` still does not have.
-
-This part builds the clock rules and the evidence they run on: a wired probe exchange whose rows are real
-from day one, plus a pure selector. Part 3 itself accepted no `Seen` and moved no unread counter.
-
-**Part 4a has since wired the selector** into the one place it belongs — the Seen acceptance in
-`MessageStatusService`, under the locks it already holds, with the hub's own `ConnectionId`. The
-sections below describe the decision; `docs/sync-receipts.md` describes what is then done with it.
+`MessageStatusService` uses the timestamp selector under the receipt transaction's locks, with the
+hub's own `ConnectionId`. See `docs/sync-receipts.md` for how the server applies the decision.
 
 ## The exchange
 
@@ -68,9 +60,8 @@ Deliberately **not** present:
   retention rule that discards valid old evidence would re-introduce an age rule through the back door.
 - **No `ConsumedAtUtc`.** A sample is read-only evidence, not a challenge: one offline episode produces
   many observations that all cite the same bracket.
-- **No session binding.** A device session ends at every token refresh, while the interval a sample has to
-  bracket spans refreshes, reconnects and restarts. The binding is (account, registration, local
-  instance).
+- **No session binding.** Successful token rotation keeps the device session alive. Clock evidence can
+  span reconnects, restarts and session changes on the same account, registration and local instance.
 
 The growth this accepts is one row per probe. It is bounded by how often the client probes, which is the
 client half's concern (one on becoming live, then a slow refresh), and the table is write-once:

@@ -19,7 +19,7 @@ namespace MembershipTests;
 /// connections bracketing it, age is never an input, and a chronologically reversed episode is refused
 /// even when each sample passes the skew test on its own.
 ///
-/// Nothing here accepts a Seen - the policy returns a decision, and part 4 is what will act on one.
+/// The receipt service applies the policy decision when accepting Seen.
 /// </summary>
 public class SeenClockPolicyTests
 {

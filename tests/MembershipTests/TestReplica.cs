@@ -16,6 +16,7 @@ using Services.Hubs;
 using Services.Keys.Interface;
 using Services.Presence.Interface;
 using Services.Rollout;
+using Services.Sessions.Interface;
 using Turbo.Controllers.Operations.Controller;
 using Xunit;
 
@@ -32,7 +33,8 @@ internal static class TestReplica
 
 	public static async Task<WebApplication> StartAsync(
 		DatabaseFixture fixture, TimeProvider clock, ClaimsPrincipal? caller = null,
-		IPresenceService? presence = null, IMasterSecretProvider? masterSecrets = null)
+		IPresenceService? presence = null, IMasterSecretProvider? masterSecrets = null,
+		ISessionRevocationNotifier? notifier = null)
 	{
 		WebApplicationBuilder builder = WebApplication.CreateBuilder();
 		builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -48,7 +50,12 @@ internal static class TestReplica
 
 		builder.Services.AddDistributedMemoryCache();
 		builder.Services.AddSingleton(new Caller(caller ?? new ClaimsPrincipal()));
-		builder.Services.AddAuthentication(CallerHandler.SchemeName)
+		builder.Services.AddAuthenticationConfigured(builder.Configuration);
+		builder.Services.AddAuthentication(options =>
+		{
+			options.DefaultAuthenticateScheme = CallerHandler.SchemeName;
+			options.DefaultChallengeScheme = CallerHandler.SchemeName;
+		})
 			.AddScheme<AuthenticationSchemeOptions, CallerHandler>(CallerHandler.SchemeName, null);
 		builder.Services.AddAuthorization(options => options.AddPolicy("Bootstrap", policy => policy.RequireAuthenticatedUser()));
 		builder.Services.AddControllers().AddApplicationPart(typeof(OperationsController).Assembly);
@@ -58,6 +65,11 @@ internal static class TestReplica
 			.Replace(ServiceDescriptor.Singleton(presence ?? new FakePushPresence()))
 			.Replace(ServiceDescriptor.Singleton(masterSecrets ?? new FixedMasterSecretProvider()))
 			.Configure<OperationsOptions>(options => options.Secret = OperationsSecret);
+
+		if (notifier is not null)
+		{
+			builder.Services.Replace(ServiceDescriptor.Singleton(notifier));
+		}
 
 		WebApplication app = builder.Build();
 		app.UseAuthentication();

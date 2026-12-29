@@ -53,15 +53,17 @@ public class TrustedMutationTests(DatabaseFixture fixture)
 		var session = await TestData.CreateSessionAsync(db, account, device, instance, "raw-token-1");
 
 		SessionTrustChecker checker = new(db, TimeProvider.System);
-		bool mutationRan = false;
-		TrustCheckResult trust = await TrustedMutation.RunAsync(db, checker, AppPrincipal(account, device, instance, session.Id), () =>
+		long expectedVersion = device.TrustVersion + 1;
+		TrustCheckResult trust = await TrustedMutation.RunAsync(db, checker, AppPrincipal(account, device, instance, session.Id), async () =>
 		{
-			mutationRan = true;
-			return Task.CompletedTask;
+			Assert.NotNull(db.Database.CurrentTransaction);
+			device.TrustVersion = expectedVersion;
+			await db.SaveChangesAsync();
 		});
 
 		Assert.True(trust.IsTrusted);
-		Assert.True(mutationRan);
+		await using AppDbContext verifyDb = fixture.CreateContext();
+		Assert.Equal(expectedVersion, (await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == device.Id)).TrustVersion);
 	}
 
 	[Fact]
@@ -118,12 +120,13 @@ public class TrustedMutationTests(DatabaseFixture fixture)
 		// SaveChangesAsync below actually SENDS the UPDATE to Postgres inside the still-open transaction -
 		// the throw that follows must still roll it back via the transaction's own implicit dispose (never
 		// reaching CommitAsync), not merely leave an in-memory, never-flushed change tracker entry behind.
-		await Assert.ThrowsAsync<InvalidOperationException>(() => TrustedMutation.RunAsync(db, checker, AppPrincipal(account, device, instance, session.Id), async () =>
+		var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => TrustedMutation.RunAsync(db, checker, AppPrincipal(account, device, instance, session.Id), async () =>
 		{
 			db.SyncDeviceRegistrations.Single(d => d.Id == device.Id).TrustVersion += 100;
 			await db.SaveChangesAsync();
 			throw new InvalidOperationException("simulated post-save failure");
 		}));
+		Assert.Equal("simulated post-save failure", failure.Message);
 
 		await using AppDbContext verifyDb = fixture.CreateContext();
 		var reloaded = await verifyDb.SyncDeviceRegistrations.SingleAsync(d => d.Id == device.Id);

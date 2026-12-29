@@ -13,31 +13,31 @@ namespace Database.Entities.Sync;
 /// rights refresh on one unbroken transport.</summary>
 public class SyncClockSampleEntity
 {
-    public SyncClockSampleEntity(string id, string accountId, string deviceRegistrationId,
-        string localInstanceId, string connectionId, DateTime clientSentAtUtc,
-        DateTime serverReceivedAtUtc, DateTime serverSentAtUtc)
-    {
-        Id = id;
-        AccountId = accountId;
-        DeviceRegistrationId = deviceRegistrationId;
-        LocalInstanceId = localInstanceId;
-        ConnectionId = connectionId;
-        ClientSentAtUtc = clientSentAtUtc;
-        ServerReceivedAtUtc = serverReceivedAtUtc;
-        ServerSentAtUtc = serverSentAtUtc;
-    }
+	public SyncClockSampleEntity(string id, string accountId, string deviceRegistrationId,
+		string localInstanceId, string connectionId, DateTime clientSentAtUtc,
+		DateTime serverReceivedAtUtc, DateTime serverSentAtUtc)
+	{
+		Id = id;
+		AccountId = accountId;
+		DeviceRegistrationId = deviceRegistrationId;
+		LocalInstanceId = localInstanceId;
+		ConnectionId = connectionId;
+		ClientSentAtUtc = clientSentAtUtc;
+		ServerReceivedAtUtc = serverReceivedAtUtc;
+		ServerSentAtUtc = serverSentAtUtc;
+	}
 
-    private SyncClockSampleEntity() { }
+	private SyncClockSampleEntity() { }
 
-    public string Id { get; private set; } = null!;
-    public string AccountId { get; private set; } = null!;
-    public string DeviceRegistrationId { get; private set; } = null!;
-    public string LocalInstanceId { get; private set; } = null!;
-    public string ConnectionId { get; private set; } = null!;
-    public DateTime ClientSentAtUtc { get; private set; }
-    public DateTime ServerReceivedAtUtc { get; private set; }
-    public DateTime ServerSentAtUtc { get; private set; }
+	public string Id { get; private set; } = null!;
+	public string AccountId { get; private set; } = null!;
+	public string DeviceRegistrationId { get; private set; } = null!;
+	public string LocalInstanceId { get; private set; } = null!;
+	public string ConnectionId { get; private set; } = null!;
+	public DateTime ClientSentAtUtc { get; private set; }
+	public DateTime ServerReceivedAtUtc { get; private set; }
+	public DateTime ServerSentAtUtc { get; private set; }
 
-    public virtual SyncDeviceRegistrationEntity DeviceRegistration { get; set; } = null!;
-    public virtual SyncLocalInstanceEntity LocalInstance { get; set; } = null!;
+	public virtual SyncDeviceRegistrationEntity DeviceRegistration { get; set; } = null!;
+	public virtual SyncLocalInstanceEntity LocalInstance { get; set; } = null!;
 }

@@ -127,10 +127,7 @@ public class FileMasterSecretProviderTests
 	[Fact]
 	public void GetKey_ReturnsADistinctArrayInstance_EveryCall_SoCallerMutationCannotCorruptTheCache()
 	{
-		// Regression test for HIGH #4 (review-report.md): GetKey previously returned the exact same
-		// cached array instance on every call, so a caller zeroing "its own" key (a reasonable-
-		// looking key-hygiene habit) permanently corrupted the master key for every subsequent
-		// Protect/Unprotect call, server-wide, until process restart.
+		// Callers may zero their own key bytes after use. This must leave the provider's cache intact.
 		using var dir = new TestMasterSecretDirectory();
 		dir.WriteVersion("v1");
 		var provider = new FileMasterSecretProvider(dir.OptionsFor("v1"));

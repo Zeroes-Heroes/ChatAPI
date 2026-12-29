@@ -5,18 +5,12 @@ namespace Services.Membership.Models;
 /// <summary>
 /// What an adder chose to share, and the one place the chosen option becomes an actual instant.
 ///
-/// MESSAGE_SYNC_ANALYSIS.md: "„1 ден" означава последните 24 часа, „10 дни" — период назад от
-/// добавянето, а „текущият ден" — календарния ден до добавянето според неговата часова зона.
-/// Изчислената граница се запазва за всички устройства." So the boundary is resolved ONCE, here,
-/// from the SERVER clock at the moment of the add - the client supplies only the chosen option and its
-/// own UTC offset, never a boundary of its own, which is what keeps a client from widening its own
-/// access by claiming an arbitrary start.
+/// The server resolves the boundary once, at the add, using its own clock and the supplied offset.
 /// </summary>
 /// <param name="Period">The option the adder chose.</param>
 /// <param name="TimeZoneOffsetMinutes">
 /// The adder's current offset east of UTC, in minutes - only <see cref="SyncSharedHistoryPeriod.CurrentCalendarDay"/>
-/// uses it. Clamped to the real range of civil offsets (-14:00..+14:00); anything outside is treated as
-/// UTC rather than refused, because an implausible device offset must not make an add fail.
+/// uses it. The server clamps the offset to ±14 hours.
 /// </param>
 public sealed record SharedHistorySelection(SyncSharedHistoryPeriod Period, int TimeZoneOffsetMinutes)
 {
@@ -39,11 +33,8 @@ public sealed record SharedHistorySelection(SyncSharedHistoryPeriod Period, int 
 	};
 
 	/// <summary>
-	/// Midnight of the adder's own current calendar day, expressed as a UTC instant: shift into the
-	/// adder's local time, drop the time of day, shift back. A DST transition that happened earlier the
-	/// same local day can move this by the transition's size, which is why the result is clamped into
-	/// (now - 24h, now] - the calendar-day option can never reach further back than the 24-hour one, nor
-	/// into the future if a device reports an offset it is not actually in.
+	/// Midnight at the fixed offset supplied for the add. The offset carries no daylight-saving
+	/// history, so the shared interval cannot exceed 24 hours.
 	/// </summary>
 	private DateTime CurrentCalendarDayStart(DateTime nowUtc)
 	{

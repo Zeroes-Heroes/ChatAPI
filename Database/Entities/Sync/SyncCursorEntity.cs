@@ -10,13 +10,11 @@ namespace Database.Entities.Sync;
 /// The token is stored as it was issued (<see cref="Id"/>) rather than hashed, unlike a refresh token,
 /// because a cursor is explicitly NOT authority: a page revalidates the session, the device, the
 /// current rights and the snapshot before this row is even consulted, so possession alone grants
-/// nothing. The idempotent retry needs it: re-answering an already-answered cursor must hand back the
-/// SAME continuation token (see <see cref="NextCursorId"/>), which a one-way hash could not reproduce.
+/// nothing. Storing the token lets a retry reuse the original continuation.
 ///
-/// <see cref="IssuedThroughSequence"/>/<see cref="NextCursorId"/> are what make a page idempotent: the
-/// first successful read memoizes the exact range it answered and the continuation it minted, so a
-/// retry after a lost response returns the same items and the same next cursor instead of a page that
-/// shifted because a status changed in between.
+/// A retry rebuilds the range recorded by <see cref="IssuedThroughSequence"/> from current data.
+/// If a history or delta page has grown beyond the limits, the server can shorten the range
+/// and replace <see cref="NextCursorId"/> with a new continuation.
 /// </summary>
 public class SyncCursorEntity
 {
@@ -86,7 +84,7 @@ public class SyncCursorEntity
 	/// <summary>The continuation minted for the page this cursor answered, null when that page was terminal.</summary>
 	public string? NextCursorId { get; set; }
 
-	/// <summary>True once this cursor has answered a page whose Complete was true.</summary>
+	/// <summary>True when the most recently issued page was complete.</summary>
 	public bool IsTerminal { get; set; }
 
 	public DateTime CreatedAtUtc { get; set; }

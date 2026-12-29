@@ -123,9 +123,8 @@ public class AesGcmMessageKeyProtectorTests
 		ProtectedKeyMaterial material = protector.Protect(RandomKey(), Context());
 
 		dir.DeleteVersion("v1");
-		// A fresh provider (simulating a restart with the secret unmounted) must fail closed.
-		var freshProviderButMissingSecret = new TestMasterSecretDirectory();
-		Assert.Throws<MasterSecretUnavailableException>(() => new AesGcmMessageKeyProtector(new FileMasterSecretProvider(freshProviderButMissingSecret.OptionsFor("v1"))));
-		freshProviderButMissingSecret.Dispose();
+		provider.Reload("v1");
+		Assert.Throws<MasterSecretUnavailableException>(() => protector.Unprotect(material, Context()));
+		Assert.Throws<MasterSecretUnavailableException>(() => new FileMasterSecretProvider(dir.OptionsFor("v1")));
 	}
 }

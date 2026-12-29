@@ -68,7 +68,7 @@ public sealed record MessageSequenceRange(long From, long? Through, string? Memb
 
 /// <summary>
 /// The answer of <see cref="Interface.IChatAccessAuthority"/> - the one shared access check behind
-/// HTTP, socket and deferred (push / reconnect sweep) delivery, per plan/07-membership.md: "Общите
+/// HTTP, socket and deferred push delivery, per plan/07-membership.md: "Общите
 /// проверки определят достъпа до съобщения и ключове за HTTP, socket и отложена доставка."
 ///
 /// <paramref name="Windows"/> is the UNION of every stint's permitted window, which is how a rejoin

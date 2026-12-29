@@ -140,10 +140,8 @@ connection it is may never have held it — so that sweep is gone. Presence is n
 either ("in the chat" → Seen, "online" → Received). Both marks come from the recipient device's own
 receipt.
 
-**Consequence, stated plainly:** a message that was never delivered live stays without a `Received`
-mark until a device actually receives and reports it. Catch-up delivery of messages missed while offline
-does not exist yet (stages 12/13); what existed before was a mark without a delivery, which is exactly
-what this stage forbids.
+A device can recover missed v1 messages through history or delta pages. Delivery alone does not set
+`Received`. The device must report the message after storing and verifying it.
 
 ## Locks and serialization
 
@@ -187,24 +185,19 @@ exists; a future edit/delete stage must clear them in the same transaction. It i
 **private** `SyncLegacyMessageDeviceStates`: that row is one device's own progress on a message, and
 nothing is lost by it going with the message.
 
-## Later-stage obligations
+## Receipts and catch-up
 
-1. **Catch-up delivery (stages 12/13).** Messages missed while offline are still never delivered; the
-   honest `Received` state above makes that gap visible instead of masking it.
-2. **Offline Seen and the clock (stages 14/17).** The contract accepts a client's own observation time
-   only on the strength of reliable **server-authenticated** samples before the disconnect and after the
-   reconnect. No surface carries such samples yet, so the server records its own receipt time and keeps
-   the client's reported instant separately (`SeenClientReportedAtUtc`). Stage 14/17 must add the sample
-   mechanism before that time may become authoritative — accepting an echoed timestamp today would let a
-   device name any moment it likes.
+1. **Catch-up delivery.** See `docs/history-api.md` for the v1 history and delta surfaces.
+2. **Offline Seen and the clock.** The server checks observations against the authenticated clock
+   samples and falls back to server receipt time when the evidence is insufficient. It keeps the
+   reported instant separately. See `docs/sync-clock.md`.
 3. **Per-message visibility (stage 17).** *Done by the client's `Seen` receipts*; see "Where a logical
    Seen comes from".
 4. **Sequence-space rows.** *Done in part by stage 11*: accepting a v1 message writes
    `SyncMessageRecipientStates` (the sender's `OwnSend` marks), the `SyncUnreadStates` sequence
    pointers, and `SyncChatChanges` entries of kind `Message`/`Unread`/`RecipientState` —
-   see `docs/message-acceptance.md`. *Completed for `CiphertextStored`/`Received` by the v1 receipt
-   surface* — `BaseHub.sync-receipt` writes `SyncMessageDeviceStates` and the v1
-   `SyncMessageRecipientStates.ReceivedAtUtc`, journals and delivers both, and refuses `Seen`; see
+   see `docs/message-acceptance.md`. The v1 `sync-receipt` method accepts
+   `CiphertextStored`, `Received` and `Seen`. A `Seen` receipt must include an observation. See
    `docs/sync-receipts.md`. The journalling of *legacy* status changes is still unwritten.
 5. **Operation idempotence.** *Done by stage 11*: the `OwnSend` boundary of a v1 send is the accepted
    message's own `MessageSequence`, which is also what the result returns as `OwnSendThroughSequence`,

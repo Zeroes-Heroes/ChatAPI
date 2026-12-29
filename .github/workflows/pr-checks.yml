@@ -19,8 +19,13 @@ permissions:
   pull-requests: write
 
 jobs:
-  checks:
+  tests:
     if: ${{ !github.event.pull_request.draft }}
+    uses: ./.github/workflows/tests.yml
+
+  checks:
+    needs: tests
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -74,6 +79,7 @@ jobs:
           RESTORE: ${{ steps.restore.outcome }}
           FORMAT: ${{ steps.format.outcome }}
           BUILD: ${{ steps.build.outcome }}
+          TESTS: ${{ needs.tests.result }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -93,6 +99,8 @@ jobs:
           row "Format" "$FORMAT" "dotnet format Turbo.sln --verify-no-changes"
           row "Build" "$BUILD" "dotnet build Turbo.sln -c Release"
 
+          row "Tests" "$TESTS" "dotnet test (6 projects) and dotnet run --project tests/SyncContracts"
+
           setup_step=""
           for candidate in "Prepare report path:$PREPARE" "Checkout:$CHECKOUT" \
             "Setup .NET:$DOTNET" "Restore dependencies:$RESTORE"; do
@@ -107,7 +115,7 @@ jobs:
           elif [ "$failed" -eq 0 ]; then
             headline="## ✅ PR Checks — all checks passed"
           else
-            headline="## ❌ PR Checks — $failed of 2 checks did not pass"
+            headline="## ❌ PR Checks — $failed of 3 checks did not pass"
           fi
 
           {
@@ -121,7 +129,7 @@ jobs:
           if [ -n "$setup_step" ]; then
             {
               echo ""
-              printf '> The **%s** step failed, so the checks above could not run. Open the workflow run below for its output.\n' "$setup_step"
+              printf '> The **%s** step failed, so some checks could not run. Open the workflow run below for its output.\n' "$setup_step"
             } >> "$REPORT_PATH"
           fi
 
@@ -174,9 +182,10 @@ jobs:
           RESTORE: ${{ steps.restore.outcome }}
           FORMAT: ${{ steps.format.outcome }}
           BUILD: ${{ steps.build.outcome }}
+          TESTS: ${{ needs.tests.result }}
         run: |
           for outcome in "$PREPARE" "$CHECKOUT" "$DOTNET" "$RESTORE" \
-            "$FORMAT" "$BUILD"; do
+            "$FORMAT" "$BUILD" "$TESTS"; do
             if [ "$outcome" != "success" ]; then
               echo "::error::One or more checks did not pass. See the report comment on the pull request."
               exit 1

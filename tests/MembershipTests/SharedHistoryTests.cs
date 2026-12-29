@@ -78,7 +78,7 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
-	public async Task CurrentCalendarDay_UsesTheAddersOwnTimeZone_NotTheServersMidnight()
+	public async Task CurrentCalendarDay_UsesTheAddersFixedUtcOffset()
 	{
 		// 01:00 UTC. For a device at UTC+03:00 (04:00 local) the local day started at 21:00 UTC the
 		// previous day; for a device at UTC-05:00 (20:00 local, the previous day) it started at 05:00 UTC

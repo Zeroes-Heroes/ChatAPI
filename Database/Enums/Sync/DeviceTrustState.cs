@@ -6,8 +6,8 @@ namespace Database.Enums.Sync;
 /// verified at commit"; a registration row is created in this state (never NULL/absent) so the
 /// one-use challenge can bind a concrete DeviceRegistrationId before trust is actually granted.
 /// <c>Trusted</c> is the only state current-trust checks (HTTP policy, hub filter, refresh rotation)
-/// accept. <c>Revoked</c> is terminal for this registration row (a revoked registration is never
-/// re-trusted in place - plan/06-recovery.md's approval workflow creates a new registration instead).
+/// accept. A revoked registration needs fresh approval from another trusted device before it
+/// can become trusted again. Its old sessions stay ended.
 /// </summary>
 public enum DeviceTrustState
 {
