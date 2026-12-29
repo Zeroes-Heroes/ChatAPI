@@ -54,7 +54,7 @@ once, so subsequent syncs wait for every chat when the person has fewer than ten
 ## Full, delta and archives
 
 * **Full** pages read the ENTITY tables: `SyncMessages` inside the stint's `SyncMembershipHistoryGrants`
-  ranges, the protected key rows, the recipient/device states, unread, the membership snapshot and the
+  ranges, the protected key rows, the recipient/device states, unread, the chat and membership snapshots and the
   membership events derived from the stint rows. They never touch the change journal.
 * **Membership events** - the scope's own, and those of other participants inside the stint's own period:
   from the position its addition began at (`SyncMemberships.StartedAtChangeSequence`, shared by everyone
@@ -101,7 +101,7 @@ Every page, also a retried one, is bounded by 100 items **and** 1 MiB of seriali
 real page bytes. A page takes whole groups: a message with its statuses, or one journal change. What does
 not fit continues on the next page:
 
-* the closing changes of a history (membership snapshot, unread, membership events) are groups of their own
+* the closing changes of a history (membership snapshot, unread, membership events, chat snapshot) are groups of their own
   behind the last message, at the positions after the cursor's upper bound;
 * a message with more statuses than a page holds is the only group that is cut. Its changes are ordered by
   the person's user number and the cursor remembers the last one issued

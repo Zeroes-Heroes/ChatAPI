@@ -470,7 +470,7 @@ public sealed class SyncPageService(
 
 	/// <summary>
 	/// What a completed CONTENT enumeration of a chat scope owes beyond its messages: the stint's own
-	/// unread counter, its membership snapshot with the ranges it may read, and the durable membership
+	/// chat snapshot, unread counter, membership snapshot with the ranges it may read, and durable membership
 	/// events that belong to its history. Each is an item of its own, so any number of them continues on
 	/// further pages. A journal page delivers each of these at its own position
 	/// instead, so it adds nothing here.
@@ -497,6 +497,12 @@ public sealed class SyncPageService(
 			await projection.RecoverableMembershipEventsAsync(scope, context.Caller!.AccountContextId, ct))
 		{
 			changes.Add(SyncChangeFactory.MembershipEventChange(scope, membershipId, change, position));
+		}
+
+		ChatSnapshot? chat = await projection.ChatSnapshotAsync(scope, ct);
+		if (chat is not null)
+		{
+			changes.Add(SyncChangeFactory.Chat(scope, chat, ChatPosition(scope.ChatId, scope.MembershipId, position)));
 		}
 
 		return changes;

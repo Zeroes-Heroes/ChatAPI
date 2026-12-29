@@ -61,6 +61,38 @@ public class SyncJournalRetentionTests(RetentionDatabaseFixture fixture)
 			.Select(c => c.PrunedThroughChangeSequence).SingleAsync());
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task HistoryAfterPruning_ReturnsTheMemberListVisibleToTheMembership(bool frozen)
+	{
+		MembershipTestContext context = new(fixture);
+		await using var db = context.CreateContext();
+		var group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Assert.True((await context.Membership(db).LeaveAsync(group.Third.Principal, group.Chat.Id)).IsSuccess);
+		Assert.True((await context.Membership(db).AddMembersAsync(
+			group.Founder.Principal, group.Chat.Id, [group.Outsider.LegacyUserId])).IsSuccess);
+
+		context.Clock.Advance(TimeSpan.FromDays(40));
+		await SweepUntilQuietAsync(context, db);
+		string chatId = group.Chat.Id.ToString();
+		Assert.False(await db.SyncChatChanges.AnyAsync(c => c.ChatId == chatId));
+
+		var member = frozen ? group.Third : group.Second;
+		var handshake = await SyncHistoryApiTests.HandshakeAsync(context, db, member, "history-after-pruning");
+		var boundary = Assert.Single(await SyncHistoryApiTests.AllBoundariesAsync(context, db, member, handshake),
+			b => b.Scope!.ChatId == chatId);
+		var page = await context.SyncPages(db).ReadHistoryAsync(member.Principal,
+			new SyncPageRequest(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50));
+
+		Assert.Null(page.Failure);
+		Assert.True(page.Value!.Complete);
+		var change = Assert.Single(page.Value.Changes, c => c.Kind == ChangeKind.Chat);
+		Assert.Equal(boundary.Through, change.Position);
+		string[] expected = [group.Founder.Account.Id, group.Second.Account.Id, frozen ? group.Third.Account.Id : group.Outsider.Account.Id];
+		Assert.Equal(expected.Order(), change.Chat!.MemberAccountContextIds.Order());
+	}
+
 	[Fact]
 	public async Task AnAcknowledgedArchive_DoesNotPinLaterChanges_ButAnUnfinishedOneStillDoes()
 	{

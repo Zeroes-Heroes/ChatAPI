@@ -152,22 +152,23 @@ public class SyncPageLimitTests(DatabaseFixture fixture)
 	{
 		Assert.Equal(1, CountOf(pages, ChangeKind.Membership));
 		Assert.Equal(1, CountOf(pages, ChangeKind.Unread));
+		Assert.Equal(1, CountOf(pages, ChangeKind.Chat));
 		Assert.Equal(events, CountOf(pages, ChangeKind.MembershipEvent));
 		Assert.Equal(view.Boundary.Through, pages[^1].AppliedThrough);
 		Assert.All(pages.SkipLast(1), p => Assert.Equal("0", p.AppliedThrough.Sequence));
 	}
 
 	[Theory]
-	[InlineData(94, new[] { 99 })]
-	[InlineData(95, new[] { 100 })]
-	[InlineData(96, new[] { 100, 1 })]
-	[InlineData(99, new[] { 100, 4 })]
-	[InlineData(100, new[] { 100, 5 })]
-	[InlineData(101, new[] { 100, 6 })]
+	[InlineData(93, new[] { 99 })]
+	[InlineData(94, new[] { 100 })]
+	[InlineData(95, new[] { 100, 1 })]
+	[InlineData(99, new[] { 100, 5 })]
+	[InlineData(100, new[] { 100, 6 })]
+	[InlineData(101, new[] { 100, 7 })]
 	public async Task History_WithItsClosingPart_FillsPagesToTheLimitAndNoFurther(int messages, int[] sizes)
 	{
 		// The author of messages nobody confirmed: one change each, and a closing part of one membership, one
-		// unread and three events.
+		// unread, three events and one chat.
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		(TestMember[] members, ChatEntity chat) = await ChatOfAsync(context, db, 3);
@@ -237,7 +238,7 @@ public class SyncPageLimitTests(DatabaseFixture fixture)
 
 		List<SyncPage> rest = await WalkAsync(context, view, stuck);
 
-		Assert.Equal([100, 4], rest.Select(p => p.Changes.Count));
+		Assert.Equal([100, 5], rest.Select(p => p.Changes.Count));
 		Assert.Equal(sent, MessagesOf([first, .. rest]));
 		AssertOneClosingPart([first, .. rest], view, events: 3);
 	}
@@ -248,7 +249,7 @@ public class SyncPageLimitTests(DatabaseFixture fixture)
 		MembershipTestContext context = new(fixture);
 		await using AppDbContext db = context.CreateContext();
 		(TestMember[] members, ChatEntity chat) = await ChatOfAsync(context, db, 3);
-		List<string> sent = await SendManyAsync(context, db, members[0], chat, 195);
+		List<string> sent = await SendManyAsync(context, db, members[0], chat, 194);
 		View view = await HistoryOfAsync(context, db, members[0], chat);
 		SyncPage first = await PageAsync(context, view, null);
 		SyncPage lost = await PageAsync(context, view, first.NextCursor);
