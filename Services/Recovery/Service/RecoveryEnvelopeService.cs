@@ -257,14 +257,7 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 	{
 		if (!knownVersions.TryGetValue(version, out bool known))
 		{
-			// The unreadable row itself accounts for one occurrence.
-			known = MasterKeyVersion.IsWellFormed(version) &&
-				(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == version, ct) ||
-				 await db.SyncRecoveryEnvelopes.Select(e => e.MasterKeyVersion)
-					.Concat(db.SyncAuthorKeyEscrows.Select(e => e.MasterKeyVersion))
-					.Concat(db.SyncMessageKeys.Select(k => k.KeyVersion))
-					.Concat(db.SyncRefreshTokenRotations.Select(r => r.ProtectedReplayMasterKeyVersion))
-					.Where(v => v == version).Take(2).CountAsync(ct) == 2);
+			known = await MasterKeyVersion.IsKnownAsync(db, version, ct);
 			knownVersions[version] = known;
 		}
 		return known;

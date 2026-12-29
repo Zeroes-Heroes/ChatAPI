@@ -862,6 +862,35 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 	}
 
 	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task AMessageWhoseMissingMasterSecretIsKnownOnlyFromARecoveryEnvelope_HoldsThePage(bool delta)
+	{
+		MembershipTestContext context = new(fixture);
+		await using AppDbContext db = context.CreateContext();
+		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
+		Accepted waiting = await SendAsync(context, db, group.Founder, group.Chat.Id, "waiting for the master secret");
+		string missingVersion = Guid.NewGuid().ToString("N");
+		await db.SyncMessageKeys.Where(k => k.MessageId == waiting.Message.MessageId)
+			.ExecuteUpdateAsync(set => set.SetProperty(k => k.KeyVersion, missingVersion));
+		db.SyncRecoveryEnvelopes.Add(new SyncRecoveryEnvelopeEntity(
+			group.Founder.Account.Id, 1, "1", "argon2id", 19, new byte[16], 65536, 3, 1,
+			missingVersion, new byte[12], new byte[30], new byte[16],
+			group.Founder.Device.PublicKeySpki, group.Founder.Device.Id, DateTime.UtcNow));
+		await db.SaveChangesAsync();
+
+		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, group.Second, $"conn-envelope-{delta}");
+		SyncBoundary boundary = Assert.Single(
+			await AllBoundariesAsync(context, db, group.Second, handshake), b => b.Scope!.ChatId == group.Chat.Id.ToString());
+		SyncPageRequest request = new(SyncProtocol.Version, handshake.SyncSessionId, boundary, null, 50);
+		SyncResult<SyncPage> page = delta
+			? await context.SyncPages(db).ReadDeltaAsync(group.Second.Principal, request)
+			: await context.SyncPages(db).ReadHistoryAsync(group.Second.Principal, request);
+
+		Assert.Equal(SyncErrorCode.Unavailable, page.Failure?.Code);
+	}
+
+	[Theory]
 	[InlineData(false, false)]
 	[InlineData(false, true)]
 	[InlineData(true, false)]

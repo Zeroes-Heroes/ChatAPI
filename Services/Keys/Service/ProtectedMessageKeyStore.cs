@@ -26,8 +26,6 @@ public sealed class ProtectedMessageKeyStore : IProtectedMessageKeyStore
 			.ToDictionaryAsync(k => k.MessageId, StringComparer.Ordinal, cancellationToken);
 	}
 
-	public async Task<bool> IsKnownVersionAsync(AppDbContext db, SyncMessageKeyEntity row, CancellationToken cancellationToken = default) =>
-		MasterKeyVersion.IsWellFormed(row.KeyVersion) &&
-		(await db.SyncMasterKeyChecks.AnyAsync(c => c.Version == row.KeyVersion, cancellationToken) ||
-		 await db.SyncMessageKeys.AnyAsync(k => k.KeyVersion == row.KeyVersion && k.MessageId != row.MessageId, cancellationToken));
+	public Task<bool> IsKnownVersionAsync(AppDbContext db, SyncMessageKeyEntity row, CancellationToken cancellationToken = default) =>
+		MasterKeyVersion.IsKnownAsync(db, row.KeyVersion, cancellationToken);
 }

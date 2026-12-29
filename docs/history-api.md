@@ -119,8 +119,9 @@ half-restored scope must never look like a stream applied up to some middle posi
   cursor stays as it was. The same request returns the messages once the secret is back, and the scope
   cannot reach `DataReady` without them.
 
-A well-formed version id is known if it appears in `SyncMasterKeyChecks` or on another message key record
-(`IProtectedMessageKeyStore.IsKnownVersionAsync`). A version found only on the record being read cannot be told
+`IProtectedMessageKeyStore.IsKnownVersionAsync` recognises a well-formed version id if it appears in
+`SyncMasterKeyChecks` or on another protected record (a message key, recovery envelope, author key escrow
+or protected refresh token replay). A version found only on the record being read cannot be told
 apart from a damaged one and counts as damaged, so a new master secret has to be mounted on every host
 before it becomes the current one.
 

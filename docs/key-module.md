@@ -135,6 +135,9 @@ What to do, in this order:
 3. What `failed` still counts opens with no known file. Restore those rows from a backup taken before the
    damage. Only when there is none and the messages are given up, remove their rows from `SyncMessageKeys`,
    after saving a copy: until then the pages with them answer `Unavailable`, afterwards they are left out.
+   For a recovery envelope or author key escrow of a known version, the account's recovery reads that
+   include the row return HTTP 503 if the master secret is unavailable or cannot be verified after an
+   integrity failure. Those reads keep returning 503 until the secret or row is restored or the row is removed.
 
 A known text stored by a start with a wrong secret refuses the right one. When the files are certain, save and
 remove the row of that version from `SyncMasterKeyChecks`; the next start judges by the records again.

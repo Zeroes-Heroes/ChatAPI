@@ -29,7 +29,7 @@ public interface IProtectedMessageKeyStore
 
 	/// <summary>
 	/// Whether the master key version of <paramref name="row"/> is well formed and appears in
-	/// <c>SyncMasterKeyChecks</c> or on another message key row.
+	/// <c>SyncMasterKeyChecks</c> or on another protected record.
 	/// </summary>
 	Task<bool> IsKnownVersionAsync(AppDbContext db, SyncMessageKeyEntity row, CancellationToken cancellationToken = default);
 }
