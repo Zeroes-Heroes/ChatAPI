@@ -86,9 +86,9 @@ then decide each message. This is the sequence-space authority stage 12 recorded
 Opaque 256-bit random tokens over `SyncCursors` rows: session, account, registration, local instance,
 surface, stream, scope, rights version, snapshot, direction, fixed upper bound and next position. They
 are **not** authority - every page revalidates the session, the device and the current rights before the
-row is even consulted. A cursor row memoizes the exact `(from, through)` it issued and the continuation
-it minted, so a retry after a lost response returns the same items and the same next cursor, and the
-continuation starts at `through + 1`.
+row is even consulted. A cursor records the issued range and continuation. A retry rebuilds the range
+from current data and reuses the continuation if the page still fits. Otherwise the server issues a
+smaller page with a new continuation. The next page starts after the last position returned.
 
 Unknown, expired, foreign, wrong-surface or wrong-bound cursors answer `CursorInvalid`, which is the
 client's signal to reconcile its allowed state rather than to restart a stream at zero.
@@ -103,9 +103,7 @@ not fit continues on the next page:
   the person's user number and the cursor remembers the last one issued
   (`SyncCursorEntity.IssuedThroughSequence`, negative).
 
-A single group that cannot be cut and exceeds the byte cap fails explicitly. When a retried cursor's page
-no longer fits, because statuses were added since or an earlier version issued it too large, the cursor is
-answered anew with a page that fits and a new continuation.
+A single group that cannot be cut and exceeds the byte cap fails explicitly.
 
 `AppliedThrough` means what it says: a journal page advances position by position, while a content
 enumeration (full catalog, history) claims the stream's fixed boundary only on its terminal page - a
@@ -166,7 +164,9 @@ approval needs them. Clock samples have no age limit. Completed push work is rem
 rows. Pending, leased and failed push tasks and the entire delivery outbox remain.
 
 A delta read whose applied position is below that watermark answers `CursorInvalid`, because the
-server cannot prove it would skip nothing. Nothing is lost: the full surfaces read the entity tables and
+server cannot prove it would skip nothing. The catalog surface then answers a Delta session with the
+full catalog from its fixed boundaries, so a device that was away longer than the horizon still
+recovers. Nothing is lost: the full surfaces read the entity tables and
 the archive snapshots, which is exactly why the journal may be cleaned at all.
 
 ## Limits of this stage

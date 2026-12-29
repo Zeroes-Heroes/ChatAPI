@@ -10,7 +10,7 @@ public enum SyncCursorSurface
 	/// <summary>The fixed boundary set of a sync session (SyncBoundaryPage), paged by ordinal.</summary>
 	Boundary = 0,
 
-	/// <summary>The account's chat catalog: the fixed boundary set as chat snapshots in Full mode, the catalog journal in Delta mode.</summary>
+	/// <summary>The account's chat catalog: the fixed boundary set as chat snapshots, or the catalog journal in Delta mode while it reaches back to the uploaded position.</summary>
 	Catalog = 1,
 
 	/// <summary>One chat scope's permitted content, read from the entity tables in message-sequence order (full restoration).</summary>

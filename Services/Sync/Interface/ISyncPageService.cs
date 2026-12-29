@@ -12,7 +12,8 @@ namespace Services.Sync.Interface;
 ///
 /// <list type="bullet">
 /// <item><see cref="ReadCatalogAsync"/> - the account's chats: the fixed boundary set as chat snapshots
-/// while the session is in Full mode, the catalog journal once it is in Delta mode.</item>
+/// in Full mode, and in Delta mode when the journal is pruned past the uploaded position; otherwise the
+/// catalog journal.</item>
 /// <item><see cref="ReadHistoryAsync"/> - one chat scope's permitted content, read from the entity
 /// tables in message-sequence order, with keys and statuses. Deliberately independent of the change
 /// journal, which is what lets the journal be cleaned without costing recoverability - and what makes a

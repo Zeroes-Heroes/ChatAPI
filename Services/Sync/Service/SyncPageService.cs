@@ -60,13 +60,20 @@ public sealed class SyncPageService(
 			return SyncResult<SyncPage>.Fail(SyncErrorCode.InvalidRequest);
 		}
 
-		// The Full page rebuilds the permitted set from the fixed boundary rows and never reads the
-		// journal, so no watermark applies to it. The Delta page walks the very same account journal as
-		// the delta surface below and is guarded identically - otherwise a pruned window would be dropped
-		// from the page AND reported as applied up to the fixed bound.
-		return session.Mode == SyncSessionMode.Full
-			? await PageAsync(context, CatalogFullAsync, FullCatalogBounds(session), ct)
-			: await PageAsync(context, CatalogDeltaAsync, CatalogDeltaBounds(session), ct, PruneGuardAsync);
+		// A continuation may name a boundary ordinal, so compare the upload on every page.
+		// Each membership adds a journal entry, so the last zero-based ordinal is below the
+		// journal bound and PageAsync rejects a cursor from the other enumeration.
+		if (session.Mode == SyncSessionMode.Delta)
+		{
+			PageBounds bounds = CatalogDeltaBounds(session);
+			if (await PruneGuardAsync(context, bounds.First, ct) is null)
+			{
+				return await PageAsync(context, CatalogDeltaAsync, bounds, ct);
+			}
+		}
+
+		return await PageAsync(context with { FullCatalogThrough = session.CatalogThroughSequence },
+			CatalogFullAsync, FullCatalogBounds(session), ct);
 	}
 
 	public async Task<SyncResult<SyncPage>> ReadHistoryAsync(
@@ -155,18 +162,14 @@ public sealed class SyncPageService(
 		new(First: 0, Upper: session.BoundaryCount == 0 ? 0 : session.BoundaryCount - 1);
 
 	/// <summary>
-	/// A delta continues from what this device told the server it holds (its Resume position); a device
-	/// that uploaded nothing starts at the beginning of the journal - and is then refused by the
-	/// pruned-journal guard if that beginning is gone.
+	/// A catalogue journal read starts after the uploaded position, or at sequence one if none was uploaded.
 	/// </summary>
 	private static PageBounds CatalogDeltaBounds(SyncSessionEntity session) =>
 		new(First: (session.CatalogUploadedSequence ?? 0) + 1, Upper: session.CatalogThroughSequence);
 
 	/// <summary>
-	/// "Почистването на журнала запазва възстановимостта": a delta may only start above the pruned
-	/// watermark. Below it the server cannot prove the page would skip nothing, so the device is sent to
-	/// reconcile its allowed state (the full surfaces, which read the entity tables) instead of being
-	/// handed a page with a hole in it.
+	/// A journal read must start above the pruned watermark. Otherwise the catalogue surface
+	/// rebuilds the permitted set from the fixed boundaries and the delta surface refuses the read.
 	/// </summary>
 	private async Task<SyncErrorCode?> PruneGuardAsync(PageContext context, long from, CancellationToken ct)
 	{
@@ -446,15 +449,13 @@ public sealed class SyncPageService(
 	/// </summary>
 	private static StreamPosition AppliedThrough(PageContext context, long through, bool complete)
 	{
-		bool journal = context.Surface == SyncCursorSurface.Delta
-			|| (context.Surface == SyncCursorSurface.Catalog && context.Session!.Mode == SyncSessionMode.Delta);
-
 		if (context.Scope is SyncScopeContext scope)
 		{
+			bool journal = context.Surface == SyncCursorSurface.Delta;
 			return ChatPosition(scope.ChatId, scope.MembershipId, journal ? through : (complete ? scope.ThroughChangeSequence : 0));
 		}
 
-		return CatalogPosition(journal ? through : (complete ? context.Session!.CatalogThroughSequence : 0));
+		return CatalogPosition(context.FullCatalogThrough is long bound ? (complete ? bound : 0) : through);
 	}
 
 	/// <summary>
@@ -491,7 +492,7 @@ public sealed class SyncPageService(
 		return changes;
 	}
 
-	/// <summary>Full-mode catalog: the session's own fixed boundary set, as chat snapshots, paged by ordinal.</summary>
+	/// <summary>The full catalogue reads the session's fixed boundary set as chat snapshots, paged by ordinal.</summary>
 	private async Task<IReadOnlyList<PageGroup>> CatalogFullAsync(
 		PageContext context, long from, long through, int limit, CancellationToken ct)
 	{
@@ -668,97 +669,97 @@ public sealed class SyncPageService(
 		switch (row.Kind)
 		{
 			case SyncChangeKind.Message:
-			{
-				SyncMessageEntity? message = await PermittedMessageAsync(scope, row.ReferenceId, ct);
-				if (message is null)
 				{
-					return null;
+					SyncMessageEntity? message = await PermittedMessageAsync(scope, row.ReferenceId, ct);
+					if (message is null)
+					{
+						return null;
+					}
+
+					IReadOnlyList<SyncProjection.MessageGroup> described = await projection.DescribeMessagesAsync(
+						scope, [message], context.Caller!, includeStatuses: false, ct);
+
+					return described.Count == 0 ? null
+						: described[0].Changes.FirstOrDefault(c => c.Kind == ChangeKind.Message);
 				}
-
-				IReadOnlyList<SyncProjection.MessageGroup> described = await projection.DescribeMessagesAsync(
-					scope, [message], context.Caller!, includeStatuses: false, ct);
-
-				return described.Count == 0 ? null
-					: described[0].Changes.FirstOrDefault(c => c.Kind == ChangeKind.Message);
-			}
 
 			case SyncChangeKind.RecipientState:
-			{
-				SyncMessageEntity? message = await PermittedMessageAsync(scope, row.ReferenceId, ct);
-				if (message is null || row.SecondaryId is null)
 				{
-					return null;
-				}
+					SyncMessageEntity? message = await PermittedMessageAsync(scope, row.ReferenceId, ct);
+					if (message is null || row.SecondaryId is null)
+					{
+						return null;
+					}
 
-				MessageRecipientState? state = await projection.RecipientStateAsync(scope, message.Id, row.SecondaryId, ct);
-				return state is null ? null : SyncChangeFactory.RecipientState(scope, state, row.ChangeSequence);
-			}
+					MessageRecipientState? state = await projection.RecipientStateAsync(scope, message.Id, row.SecondaryId, ct);
+					return state is null ? null : SyncChangeFactory.RecipientState(scope, state, row.ChangeSequence);
+				}
 
 			case SyncChangeKind.DeviceState:
-			{
-				// The journal entry names the SQLite copy that reported it (SecondaryId), and the ONLY
-				// surface it means anything to is that copy. Without this filter another local instance of
-				// the same account would be handed a change describing ITS OWN row at a position where a
-				// different copy's row moved - not a leak (it is the caller's own data, and the EventId is
-				// derived from the caller's own version, so it dedupes) but a spurious change that says
-				// something happened to a row that did not change.
-				if (!string.Equals(row.SecondaryId, context.Caller!.LocalInstanceId, StringComparison.Ordinal))
 				{
-					return null;
-				}
+					// The journal entry names the SQLite copy that reported it (SecondaryId), and the ONLY
+					// surface it means anything to is that copy. Without this filter another local instance of
+					// the same account would be handed a change describing ITS OWN row at a position where a
+					// different copy's row moved - not a leak (it is the caller's own data, and the EventId is
+					// derived from the caller's own version, so it dedupes) but a spurious change that says
+					// something happened to a row that did not change.
+					if (!string.Equals(row.SecondaryId, context.Caller!.LocalInstanceId, StringComparison.Ordinal))
+					{
+						return null;
+					}
 
-				SyncMessageEntity? message = await PermittedMessageAsync(scope, row.ReferenceId, ct);
-				if (message is null)
-				{
-					return null;
-				}
+					SyncMessageEntity? message = await PermittedMessageAsync(scope, row.ReferenceId, ct);
+					if (message is null)
+					{
+						return null;
+					}
 
-				// Device progress is private to the device that reported it; another device of the same
-				// person learns nothing from it (the person's own public state is the recipient state).
-				MessageDeviceState? state = await projection.OwnDeviceStateAsync(context.Caller!, message.Id, ct);
-				return state is null ? null : SyncChangeFactory.DeviceState(scope, state, row.ChangeSequence);
-			}
+					// Device progress is private to the device that reported it; another device of the same
+					// person learns nothing from it (the person's own public state is the recipient state).
+					MessageDeviceState? state = await projection.OwnDeviceStateAsync(context.Caller!, message.Id, ct);
+					return state is null ? null : SyncChangeFactory.DeviceState(scope, state, row.ChangeSequence);
+				}
 
 			case SyncChangeKind.Unread:
-			{
-				// Unread is per stint and per person: only this scope's own counter is this caller's.
-				return string.Equals(row.ReferenceId, scope.MembershipId, StringComparison.Ordinal)
-					? SyncChangeFactory.Unread(scope, await projection.UnreadAsync(scope, ct), row.ChangeSequence)
-					: null;
-			}
+				{
+					// Unread is per stint and per person: only this scope's own counter is this caller's.
+					return string.Equals(row.ReferenceId, scope.MembershipId, StringComparison.Ordinal)
+						? SyncChangeFactory.Unread(scope, await projection.UnreadAsync(scope, ct), row.ChangeSequence)
+						: null;
+				}
 
 			case SyncChangeKind.Membership:
-			{
-				if (!string.Equals(row.ReferenceId, scope.MembershipId, StringComparison.Ordinal))
 				{
-					return null;
-				}
+					if (!string.Equals(row.ReferenceId, scope.MembershipId, StringComparison.Ordinal))
+					{
+						return null;
+					}
 
-				MembershipSnapshot? snapshot = await projection.MembershipSnapshotAsync(scope, ct);
-				return snapshot is null ? null : SyncChangeFactory.Membership(scope, snapshot, row.ChangeSequence);
-			}
+					MembershipSnapshot? snapshot = await projection.MembershipSnapshotAsync(scope, ct);
+					return snapshot is null ? null : SyncChangeFactory.Membership(scope, snapshot, row.ChangeSequence);
+				}
 
 			case SyncChangeKind.MembershipEvent:
-			{
-				if (row.MembershipEventKind is not SyncMembershipEventKind kind)
 				{
-					return null;
+					if (row.MembershipEventKind is not SyncMembershipEventKind kind)
+					{
+						return null;
+					}
+
+					MembershipEvent? change = await projection.MembershipEventAsync(
+						scope, row.ReferenceId, kind, row.ChangeSequence, row.OccurredAtUtc, context.Caller!.AccountContextId, ct);
+
+					return change is null ? null : SyncChangeFactory.MembershipEventChange(scope, row.ReferenceId, change, row.ChangeSequence);
 				}
-
-				MembershipEvent? change = await projection.MembershipEventAsync(
-					scope, row.ReferenceId, kind, row.ChangeSequence, row.OccurredAtUtc, context.Caller!.AccountContextId, ct);
-
-				return change is null ? null : SyncChangeFactory.MembershipEventChange(scope, row.ReferenceId, change, row.ChangeSequence);
-			}
 
 			case SyncChangeKind.Chat:
 			default:
-			{
-				ChatSnapshot? snapshot = await projection.ChatSnapshotAsync(scope, ct);
-				return snapshot is null
-					? null
-					: SyncChangeFactory.Chat(scope, snapshot, ChatPosition(scope.ChatId, scope.MembershipId, row.ChangeSequence));
-			}
+				{
+					ChatSnapshot? snapshot = await projection.ChatSnapshotAsync(scope, ct);
+					return snapshot is null
+						? null
+						: SyncChangeFactory.Chat(scope, snapshot, ChatPosition(scope.ChatId, scope.MembershipId, row.ChangeSequence));
+				}
 		}
 	}
 
@@ -788,7 +789,10 @@ public sealed class SyncPageService(
 		SyncCallerIdentity? Caller,
 		SyncScopeContext? Scope,
 		SyncSessionBoundaryEntity? Boundary,
-		SyncErrorCode? Failure);
+		SyncErrorCode? Failure)
+	{
+		public long? FullCatalogThrough { get; init; }
+	}
 
 	/// <summary>
 	/// Everything a page must establish before it reads anything: the protocol version, the caller's own
