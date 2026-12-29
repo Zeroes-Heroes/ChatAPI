@@ -129,6 +129,41 @@ public class DeviceApprovalServiceTests(DatabaseFixture fixture)
 	}
 
 	[Fact]
+	public async Task Approve_RejectsARequestBeingDeletedByCleanup()
+	{
+		using RecoveryTestContext ctx = new();
+		await using AppDbContext cleanup = fixture.CreateContext();
+		Scenario scenario = await SeedPendingApprovalAsync(cleanup, ctx);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		DateTime afterExpiry = now.AddMinutes(6);
+		await using var tx = await cleanup.Database.BeginTransactionAsync();
+		Assert.Equal(1, await cleanup.SyncDeviceChallenges
+			.Where(c => c.Id == scenario.Challenge.ChallengeId && c.ExpiresAtUtc <= afterExpiry)
+			.ExecuteDeleteAsync());
+
+		await using AppDbContext db = fixture.CreateContext();
+		await db.Database.OpenConnectionAsync();
+		int approvalPid = await db.Database.SqlQuery<int>($"""SELECT pg_backend_pid() AS "Value" """).SingleAsync();
+		Task<ApproveDeviceResult> approval = ctx.Approvals.ApproveAsync(
+			db, scenario.Account.Id, scenario.Approver.Id, scenario.ApproverSession.Id,
+			ApprovalFor(scenario, scenario.ApproverKey), now);
+
+		bool blocked = false;
+		for (int attempt = 0; attempt < 200 && !approval.IsCompleted; attempt++)
+		{
+			blocked = await cleanup.Database.SqlQuery<bool>(
+				$"""SELECT pg_backend_pid() = ANY(pg_blocking_pids({approvalPid})) AS "Value" """)
+				.SingleAsync();
+			if (blocked) break;
+			await Task.Delay(TimeSpan.FromMilliseconds(50));
+		}
+		await tx.CommitAsync();
+
+		await Assert.ThrowsAsync<ApprovalRequestInvalidException>(() => approval);
+		Assert.True(blocked);
+	}
+
+	[Fact]
 	public async Task Approve_RefusesSelfApproval()
 	{
 		using RecoveryTestContext ctx = new();

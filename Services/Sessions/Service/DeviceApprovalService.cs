@@ -59,17 +59,17 @@ public sealed class DeviceApprovalService(IDeviceProofVerifier proofVerifier) : 
 
 		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
 
-		// account -> device -> session, the one lock order this codebase uses everywhere (see
-		// DeviceTrustService.RevokeDeviceAsync's own doc comment). Taking the account lock here as well
-		// means recording a grant genuinely serializes against a concurrent revocation of the approver
-		// rather than reading a state that revocation is halfway through changing.
+		// Lock the account before the challenge as in registration, so revocation cannot
+		// deadlock with approval and cleanup cannot remove the challenge before the grant.
 		await db.SyncAccounts
 			.FromSqlInterpolated($"""SELECT * FROM "SyncAccounts" WHERE "Id" = {accountId} FOR UPDATE""")
 			.AsNoTracking()
 			.SingleAsync(ct);
 
-		SyncDeviceChallengeEntity challenge = await db.SyncDeviceChallenges.AsNoTracking()
-			.FirstOrDefaultAsync(c => c.Id == request.ChallengeId && c.AccountId == accountId, ct)
+		SyncDeviceChallengeEntity challenge = await db.SyncDeviceChallenges
+			.FromSqlInterpolated($"""SELECT * FROM "SyncDeviceChallenges" WHERE "Id" = {request.ChallengeId} AND "AccountId" = {accountId} FOR UPDATE""")
+			.AsNoTracking()
+			.SingleOrDefaultAsync(ct)
 			?? throw new ApprovalRequestInvalidException("Unknown request for this account context.");
 
 		if (challenge.Purpose != ChallengePurpose.DeviceApproval)

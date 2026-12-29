@@ -102,17 +102,16 @@ public sealed class DeviceChallengeService(TimeProvider timeProvider) : IDeviceC
 		// challenge can never both affect a row. Participates in the caller's ambient transaction
 		// (Database.CurrentTransaction), if any. The replica that issued it can have a clock ahead of this
 		// one, and the schema refuses an end before the creation.
-		int affected = await db.Database.ExecuteSqlInterpolatedAsync(
-			$"""
-			UPDATE "SyncDeviceChallenges" SET "ConsumedAtUtc" = GREATEST({now}, "CreatedAtUtc")
-			WHERE "Id" = {challengeId} AND "ConsumedAtUtc" IS NULL AND "ExpiresAtUtc" > {now}
-			""", ct);
+		List<SyncDeviceChallengeEntity> consumed = await db.SyncDeviceChallenges
+			.FromSqlInterpolated($"""
+				UPDATE "SyncDeviceChallenges" SET "ConsumedAtUtc" = GREATEST({now}, "CreatedAtUtc")
+				WHERE "Id" = {challengeId} AND "ConsumedAtUtc" IS NULL AND "ExpiresAtUtc" > {now}
+				RETURNING *
+				""")
+			.AsNoTracking()
+			.ToListAsync(ct);
 
-		if (affected != 1)
-		{
-			throw new ChallengeInvalidException("Unknown challenge id, already consumed, or expired.");
-		}
-
-		return await db.SyncDeviceChallenges.AsNoTracking().FirstAsync(c => c.Id == challengeId, ct);
+		return consumed.SingleOrDefault()
+			?? throw new ChallengeInvalidException("Unknown challenge id, already consumed, or expired.");
 	}
 }

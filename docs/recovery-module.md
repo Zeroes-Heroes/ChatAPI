@@ -94,9 +94,10 @@ account, requesting device, its key id and SPKI, nonce and expiry; the requestin
 bound through the challenge row (`SyncDeviceChallenges.LocalInstanceId`, new in this stage) because the
 pinned v1 array has no field for it. Registration re-compares the grant against the challenge it actually
 consumed, re-verifies the signature against the approver's *current* key, and claims the grant with a
-single conditional `UPDATE` (replay-safe). The approver's device trust **and** that exact session's
-liveness are re-read under row locks inside the commit - `ApprovingSession` from the request body is
-never authority.
+single conditional `UPDATE` (replay-safe). Approval locks the account and then the challenge until the
+grant commits, so cleanup cannot remove the request in between. The approver's device trust **and**
+that exact session's liveness are re-read under row locks inside the commit - `ApprovingSession` from
+the request body is never authority.
 
 `SyncAuthorKeyHandoffs` carries the author keys the approver sealed to the requesting device's own public
 key (ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM, AAD binding the exact pending request), so
