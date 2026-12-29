@@ -79,10 +79,10 @@ recover none of the authorship created since. `SyncAuthorKeyEscrows` closes that
   key from inside the envelope, so the server still cannot read a single author key;
 - `StoreAuthorKeyEscrowsAsync` takes the same account -> device -> session locks and the same
   commit-time trust rule as the envelope writes, validates every entry before the transaction, and is
-  idempotent per author key. A retry replaces a damaged row only when `IMasterSecretCheck` confirms
-  the master secret for the stored version. Readable rows and rows whose secret is unavailable or
-  unconfirmed stay unchanged. Reusing the same recovery version and author key id with a different
-  chat or author key version refuses the upload.
+  idempotent per author key. A retry replaces an unreadable row if its master key version is unknown
+  or malformed. For a known version, a retry replaces an unreadable row only when `IMasterSecretCheck`
+  confirms the secret. Readable rows stay unchanged. Reusing the same recovery version and author key
+  id with a different chat or author key version refuses the upload.
 - `GetRecoveryCandidatesAsync`'s callers hand the entries to the recovering device alongside the
   envelope (`RecoveryBootstrapChallenge.Escrows`, `GET /recovery/author-keys`).
 

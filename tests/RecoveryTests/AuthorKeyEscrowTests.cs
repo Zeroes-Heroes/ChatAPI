@@ -114,6 +114,26 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
+	public async Task DamagedEscrow_ReUploadRepairsAnUnknownOrMalformedMasterKeyVersion(bool malformed)
+	{
+		using RecoveryTestContext ctx = new();
+		await using var db = fixture.CreateContext();
+		var (account, caller, service, _, _) = await SeedConfirmedRecoveryAsync(db, ctx);
+		DateTime now = ctx.Clock.GetUtcNow().UtcDateTime;
+		await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [Entry("1", "damaged")]), now);
+		string version = malformed ? "bad version" : Guid.NewGuid().ToString("N");
+		await db.SyncAuthorKeyEscrows.Where(e => e.AccountId == account.Id && e.AuthorKeyId == "damaged")
+			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, version));
+		Assert.Empty(await service.GetAuthorKeyEscrowsAsync(db, account.Id));
+
+		var replacement = Entry("1", "damaged");
+		Assert.Equal(1, await service.StoreAuthorKeyEscrowsAsync(db, caller, new(SyncProtocol.Version, [replacement]), now));
+		Assert.Equal(replacement, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
 	public async Task DamagedEscrow_UnavailableOrWrongSecretLeavesTheOriginalIntact(bool wrongSecret)
 	{
 		using RecoveryTestContext ctx = new();
@@ -182,6 +202,11 @@ public class AuthorKeyEscrowTests(DatabaseFixture fixture)
 			.ExecuteUpdateAsync(u => u.SetProperty(e => e.MasterKeyVersion, unknown));
 
 		Assert.Equal(good, Assert.Single(await service.GetAuthorKeyEscrowsAsync(db, account.Id)));
+
+		var replacement = Entry("1", "damaged");
+		Assert.Equal(1, await service.StoreAuthorKeyEscrowsAsync(db, caller,
+			new(SyncProtocol.Version, [replacement]), ctx.Clock.GetUtcNow().UtcDateTime));
+		Assert.Contains(replacement, await service.GetAuthorKeyEscrowsAsync(db, account.Id));
 	}
 
 	[Fact]

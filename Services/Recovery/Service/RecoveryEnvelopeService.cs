@@ -364,13 +364,14 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 		}
 		catch (MasterSecretUnavailableException)
 		{
-			return false;
+			return !await IsKnownVersionAsync(db, row.MasterKeyVersion, ct);
 		}
 		catch (Exception ex) when (ex is KeyProtectionIntegrityException or KeyContextMismatchException or RecoveryEnvelopeInvalidException)
 		{
 			try
 			{
-				return await masterSecretCheck.IsRightSecretAsync(db, row.MasterKeyVersion, ct);
+				return !await IsKnownVersionAsync(db, row.MasterKeyVersion, ct)
+					|| await masterSecretCheck.IsRightSecretAsync(db, row.MasterKeyVersion, ct);
 			}
 			catch (MasterSecretUnavailableException)
 			{
