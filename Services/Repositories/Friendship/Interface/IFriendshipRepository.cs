@@ -10,6 +10,7 @@ public interface IFriendshipRepository : IBaseRepository
 	void AddFriendship(int senderUserId, int targetUserId);
 	Task<FriendshipEntity?> GetSpecificFriendshipByUserIds(int senderUserId, int targetUserId);
 	Task<FriendshipEntity?> GetAnyFriendshipByUserIds(params int[] userIds);
-	Task<IEnumerable<FriendshipDTO>> GetUserFriendships(int userId, FriendshipStatus? status = null, bool? isInitiator = null);
-	Task<bool> AreUsersFriends(int[] userIds);
+	Task<IReadOnlyList<FriendshipRelationRow>> GetUserRelations(int userId);
+	/// <summary>Whether every one of these other users is an accepted contact of <paramref name="userId"/>.</summary>
+	Task<bool> AreAllFriendsOf(int userId, IReadOnlyCollection<int> otherUserIds);
 }

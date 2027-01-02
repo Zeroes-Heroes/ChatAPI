@@ -16,6 +16,6 @@ public class CustomDateTimeFormatter : IMessagePackFormatter<DateTime>
 	public DateTime Deserialize(ref MessagePackReader reader, MessagePackSerializerOptions options)
 	{
 		var dateString = reader.ReadString();
-		return DateTime.ParseExact(dateString, DateFormat, CultureInfo.InvariantCulture);
+		return DateTime.ParseExact(dateString, DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
 	}
 }

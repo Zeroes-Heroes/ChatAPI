@@ -12,9 +12,14 @@ public class CustomResolver : IFormatterResolver
 
 	public IMessagePackFormatter<T> GetFormatter<T>()
 	{
-		if (typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateTime?))
+		if (typeof(T) == typeof(DateTime))
 		{
 			return (IMessagePackFormatter<T>)new CustomDateTimeFormatter();
+		}
+
+		if (typeof(T) == typeof(DateTime?))
+		{
+			return (IMessagePackFormatter<T>)(object)new StaticNullableFormatter<DateTime>(new CustomDateTimeFormatter());
 		}
 
 		if (typeof(T).IsEnum)

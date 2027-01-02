@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Services.DeviceNotificationConfig.Interface;
 using Services.DeviceNotificationConfig.Models;
-using Services.Extensions;
 
 namespace Turbo.Controllers.DeviceNotificationConfig.Controller
 {
@@ -12,9 +11,9 @@ namespace Turbo.Controllers.DeviceNotificationConfig.Controller
 	public class NotificationController(IDeviceNotificationConfig deviceNotificationService) : ControllerBase
 	{
 		[HttpGet]
-		public async Task<IActionResult> GetPushNotificationDeviceData()
+		public async Task<IActionResult> GetPushNotificationDeviceData(CancellationToken ct)
 		{
-			var result = await deviceNotificationService.GetDeviceDataForNotification(User.DeviceId(), User.Id());
+			var result = await deviceNotificationService.GetDeviceDataForNotification(User, ct);
 			if (result.IsSuccess)
 			{
 				return Ok(result.Data);
@@ -24,9 +23,9 @@ namespace Turbo.Controllers.DeviceNotificationConfig.Controller
 		}
 
 		[HttpPost]
-		public async Task<IActionResult> SubscribeForNotification([FromBody] DeviceNotificationDTO deviceData)
+		public async Task<IActionResult> SubscribeForNotification([FromBody] DeviceNotificationDTO deviceData, CancellationToken ct)
 		{
-			var result = await deviceNotificationService.SubscribeDeviceForNotification(deviceData, User.Id(), User.DeviceId());
+			var result = await deviceNotificationService.SubscribeDeviceForNotification(User, deviceData, ct);
 			if (result.IsSuccess)
 			{
 				return Ok();
@@ -36,9 +35,9 @@ namespace Turbo.Controllers.DeviceNotificationConfig.Controller
 		}
 
 		[HttpPut]
-		public async Task<IActionResult> ChangeNotificationStatus([FromBody] ChangeStatusRequest request)
+		public async Task<IActionResult> ChangeNotificationStatus([FromBody] ChangeStatusRequest request, CancellationToken ct)
 		{
-			var result = await deviceNotificationService.ChangeDeviceNotificationStatus(User.Id(), User.DeviceId(), request);
+			var result = await deviceNotificationService.ChangeDeviceNotificationStatus(User, request, ct);
 			if (result.IsSuccess)
 			{
 				return Ok();

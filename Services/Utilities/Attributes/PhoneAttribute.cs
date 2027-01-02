@@ -5,7 +5,7 @@ namespace Services.Utilities.Attributes;
 
 public class PhoneAttribute : ValidationAttribute
 {
-	private static readonly string pattern = @"^\+\d+$";
+	private static readonly string pattern = @"^\+[0-9]+\z";
 
 	protected override ValidationResult? IsValid(object? value, ValidationContext validationContext)
 	{
@@ -19,6 +19,6 @@ public class PhoneAttribute : ValidationAttribute
 			: new ValidationResult("The phone number is not valid.");
 	}
 
-	private static bool IsValidPhoneNumber(string phone) =>
+	public static bool IsValidPhoneNumber(string phone) =>
 		Regex.IsMatch(phone, pattern);
 }

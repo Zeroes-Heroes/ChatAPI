@@ -5,6 +5,7 @@ using Services.Token.Interface;
 using Services.User.Interface;
 using Services.User.Models;
 using Services.Utilities;
+using Services.Utilities.Attributes;
 using Services.Utilities.Models;
 using System.Net;
 using Twilio.Exceptions;
@@ -15,31 +16,27 @@ namespace Services.User.Service;
 
 public class UserService(IUserRepository userRepo, ITokenService tokenService, IOptions<AppSettings> options) : IUserService
 {
+	private const string InvalidPhone = "The phone number is not valid.";
+
 	private readonly AppSettings appSettings = options.Value;
 
-	public async Task<Result> Register(UserRegisterDTO dto)
-	{
-		if (await userRepo.DoesUserExist(dto.Phone))
-			return Result.Failure("This number is already in use.");
-
-		userRepo.AddUserDevice(dto);
-		await userRepo.SaveChangesAsync();
-
-		RequestSmsCodeDTO smsCodeDTO = new(dto.Phone, dto.DeviceId);
-
-		await RequestSmsCode(smsCodeDTO);
-
-		return Result.Success(HttpStatusCode.Created);
-	}
+	public Task<Result> Register(UserRegisterDTO dto) =>
+		userRepo.TryRegister(dto, () => RequestSmsCode(new(dto.Phone, dto.DeviceId)));
 
 	public async Task<Result> RequestSmsCode(RequestSmsCodeDTO dto)
 	{
-		if (EnvironmentHelper.IsDevelopment())
+		// A user stored under a number that registration refuses keeps signing in with it.
+		if (!PhoneAttribute.IsValidPhoneNumber(dto.Phone) && await userRepo.GetUserNoTracking(dto.Phone) is null)
+			return Result.Failure(InvalidPhone);
+
+		if (appSettings.ASPNETCORE_ENVIRONMENT == "Development")
 			return Result.Success();
 
 		try
 		{
-			await VerificationResource.CreateAsync(appSettings.TwillioVerificationSid, dto.Phone, "sms");
+			VerificationResource sent = await VerificationResource.CreateAsync(appSettings.TwillioVerificationSid, dto.Phone, "sms");
+			if (sent.Status != "pending")
+				return Result.Failure("Failed to send sms code.");
 		}
 		catch (ApiException ex)
 		{
@@ -61,81 +58,39 @@ public class UserService(IUserRepository userRepo, ITokenService tokenService, I
 	/// <returns>A secret login code</returns>
 	public async Task<Result<SecretLoginCodeDTO>> VerifySmsCode(VerifySmsCodeDTO dto)
 	{
-		UserEntity? user = await userRepo.GetUserIncludingDevicesAndLoginCode(dto.Phone);
+		UserEntity? user = await userRepo.GetUserNoTracking(dto.Phone);
 
 		if (user is null)
-			return Result<SecretLoginCodeDTO>.Failure("User with that phone is not found.", HttpStatusCode.NotFound);
+			return PhoneAttribute.IsValidPhoneNumber(dto.Phone)
+				? Result<SecretLoginCodeDTO>.Failure("User with that phone is not found.", HttpStatusCode.NotFound)
+				: Result<SecretLoginCodeDTO>.Failure(InvalidPhone);
 
-		if (!EnvironmentHelper.IsDevelopment())
+		if (appSettings.ASPNETCORE_ENVIRONMENT != "Development")
 		{
-			VerificationCheckResource verification =
-				await VerificationCheckResource.CreateAsync(appSettings.TwillioVerificationSid, dto.SmsVerificationCode, dto.Phone);
-
-			if (verification.Status == "canceled")
-				return Result<SecretLoginCodeDTO>.Failure("Wrong sms verification code.");
-
-			if (verification.Status == "pending")
-				return Result<SecretLoginCodeDTO>.Failure("Sms code not verified. Try again.");
+			try
+			{
+				VerificationCheckResource verification = await VerificationCheckResource.CreateAsync(
+					appSettings.TwillioVerificationSid, dto.SmsVerificationCode, dto.Phone);
+				if (verification.Status != "approved")
+					return Result<SecretLoginCodeDTO>.Failure("Sms code not verified. Try again.");
+			}
+			catch (ApiException)
+			{
+				return Result<SecretLoginCodeDTO>.Failure("Failed to verify sms code.");
+			}
 		}
 
-		user.UserDevices ??= [];
-
-		UserDeviceEntity? userDevice = user.UserDevices.FirstOrDefault(ud => ud.DeviceId == dto.DeviceId);
-
-		// Below code is commented because if you delete the app and install it again
-		// and try to login, you will not be able to because the server will return the error.
-
-		//if (userDevice is not null && userDevice.IsVerified)
-		//	return Result<SecretLoginCodeDTO>.Failure("Device is already verified", HttpStatusCode.Forbidden);
-
-		Guid secretLoginCode = default;
-
-		if (userDevice is null)
-		{
-			userDevice = new UserDeviceEntity(dto.DeviceId);
-			user.UserDevices.Add(userDevice);
-			UserDeviceEntity? previousDevice = user.UserDevices.FirstOrDefault(ud => ud.IsVerified);
-
-			if (previousDevice == null)
-				secretLoginCode = Guid.NewGuid();
-			else
-				secretLoginCode = previousDevice.UserLoginCode!.SecretLoginCode;
-
-			await userRepo.SaveChangesAsync();
-			userDevice.UserLoginCode = new(userDevice.Id, secretLoginCode);
-			userDevice.IsVerified = true;
-			await userRepo.SaveChangesAsync();
-
-			return Result<SecretLoginCodeDTO>.Success(new(secretLoginCode));
-		}
-
-		if (userDevice.IsVerified)
-			secretLoginCode = userDevice.UserLoginCode!.SecretLoginCode;
-
-		if (!userDevice.IsVerified)
-		{
-			secretLoginCode = Guid.NewGuid();
-			userDevice.UserLoginCode = new(userDevice.Id, secretLoginCode);
-			userDevice.IsVerified = true;
-		}
-
-		await userRepo.SaveChangesAsync();
-		return Result<SecretLoginCodeDTO>.Success(new(secretLoginCode));
+		Guid code = await userRepo.VerifyDeviceAsync(user.Id, dto.DeviceId);
+		return Result<SecretLoginCodeDTO>.Success(new(code));
 	}
 
-	/// <summary>
-	/// Used to verify the users credentials. 
-	/// Generates access and refresh tokens.
-	/// </summary>
-	/// <param name="dto">The login credentials.</param>
-	/// <returns>Access, refresh tokens and the name of the user.</returns>
 	public async Task<Result<UserLoginResponseDTO>> Login(UserLoginDTO dto)
 	{
-		UserEntity? user = await userRepo.GetUserNoTracking(dto);
+		UserDeviceEntity? device = await userRepo.GetVerifiedDeviceAsync(dto);
+		if (device is null)
+			return Result<UserLoginResponseDTO>.Failure("SmsVerificationRequired", HttpStatusCode.Unauthorized);
 
-		if (user is null)
-			return Result<UserLoginResponseDTO>.Failure("The login credentials are invalid.", HttpStatusCode.Unauthorized);
-
-		return Result<UserLoginResponseDTO>.Success(new(user.Name, await tokenService.GenerateTokens(user!.Id, dto.DeviceId), user.Id));
+		return Result<UserLoginResponseDTO>.Success(new(device.User!.Name,
+			tokenService.GenerateTokens(device.UserId, device.DeviceId, device.VerificationId!.Value), device.UserId));
 	}
 }
