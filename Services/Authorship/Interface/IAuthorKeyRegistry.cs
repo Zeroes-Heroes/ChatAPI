@@ -5,21 +5,6 @@ using Services.Utilities;
 
 namespace Services.Authorship.Interface;
 
-/// <summary>
-/// The server-authorized author-key registry (plan/11-message-acceptance.md: "SignalR приема подписания
-/// криптиран пакет след проверка на устройството, автора и правата"). It answers exactly one question -
-/// which public key a complete <see cref="AuthorKeyReference"/> is bound to - and owns the one-time
-/// binding of it, per docs/sync-contract-v1.md: "The key comes from the server-authorized author-key
-/// registry over authenticated TLS, never from an untrusted JWS header or embedded client-supplied key.
-/// Once a reference is bound to SPKI, a different SPKI for that same reference is a conflict; rotation
-/// uses a new version."
-///
-/// Registration is the only path by which a key enters the registry, and it is deliberately NOT part of
-/// accepting a message: a package may never carry the key it is verified against. The registering caller
-/// must be a currently trusted device whose own account context equals the reference's account (taken
-/// from session claims, never from the payload) and which currently has an active stint in the
-/// reference's chat - a frozen archive publishes no new authorship.
-/// </summary>
 public interface IAuthorKeyRegistry
 {
 	/// <summary>

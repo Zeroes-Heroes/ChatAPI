@@ -12,20 +12,6 @@ using Services.Delivery.Models;
 
 namespace Services.Delivery.Service;
 
-/// <summary>
-/// See <see cref="IDeliveryBroker"/>. The only RabbitMQ.Client usage in the codebase, kept to the two
-/// operations the stage actually needs.
-///
-/// Publishing uses publisher confirmations WITH tracking and <c>mandatory</c>: the publish completes
-/// only when the broker has both confirmed it and routed it to the live queue, and an unroutable or
-/// nacked message throws instead of being silently accepted. That is what lets the caller mark an
-/// outbox row published without hoping.
-///
-/// Both the exchange and the queue are declared durable, and every message is persistent, so a broker
-/// restart does not drop queued work. Replicas are competing consumers on ONE shared queue, so a task
-/// is handled once and the already-established server order is preserved per chat (one message per
-/// chat change, in change order, with at-least-once redelivery deduplicated by EventId).
-/// </summary>
 public sealed class RabbitMqDeliveryBroker(
 	IOptions<DeliveryOptions> options,
 	IServiceScopeFactory scopeFactory,

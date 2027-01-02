@@ -1,18 +1,5 @@
 namespace Services.Sync.Interface;
 
-/// <summary>
-/// Bounded cleanup of the two things a sync leaves behind: the change journals and the fixed state of
-/// sessions that have expired.
-///
-/// The journals (plan/13-history-api.md: "Почистването на журнала запазва възстановимостта") are a
-/// LIVENESS mechanism - they tell a caught-up device what moved - while the record itself is the entity
-/// tables and the frozen archive snapshots, which the full restoration surfaces read and which this
-/// never touches. Two floors make the cleanup safe rather than hopeful: nothing within the retention
-/// window is removed, and nothing at or above the lowest position any LIVE sync session still needs.
-/// What is removed raises the stream's pruned watermark in the SAME transaction, so a delta read that
-/// would have had to start below it is answered CursorInvalid and the device reconciles its allowed
-/// state instead of silently skipping a change.
-/// </summary>
 public interface ISyncRetention
 {
 	/// <summary>Reclaims expired authentication data and completed push work in bounded batches.</summary>

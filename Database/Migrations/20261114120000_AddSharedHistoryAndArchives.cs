@@ -12,15 +12,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // Three additive tables; no existing column changes and no backfill. Each one is the
-            // LEGACY-stream counterpart of a structure plan 02 already created in sequence space over
-            // SyncMessages, which stays empty until stage 11 - every real message still lives in the
-            // legacy Messages table, so an archive and a shared period can only be expressed over it.
-
-            // Private per-device progress: this SQLite copy has stored that archived message. Nothing
-            // public is derived from it - "Публичните отметки и unread в замразения чат остават
-            // непроменени" - and it is keyed by LocalInstanceId, so clearing local data genuinely means
-            // downloading the archive again.
             migrationBuilder.CreateTable(
                 name: "SyncArchiveDeviceDeliveries",
                 columns: table => new

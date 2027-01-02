@@ -8,11 +8,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// The one shared access check (plan/07-membership.md: "Общите проверки определят достъпа до съобщения и
-/// ключове за HTTP, socket и отложена доставка"), exercised against real committed membership state -
-/// including the per-message boundary push and key delivery rely on.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ChatAccessAuthorityTests(DatabaseFixture fixture)
 {
@@ -174,7 +169,6 @@ public class ChatAccessAuthorityTests(DatabaseFixture fixture)
 			await tx.CommitAsync();
 		}
 
-		// Exactly what a fresh start records (stage 06): this chat is excluded for the NEW context.
 		db.SyncLegacyContextExclusions.Add(
 			new SyncLegacyContextExclusionEntity(a.Account.Id, chat.Id, context.Clock.GetUtcNow().UtcDateTime));
 		await db.SaveChangesAsync();

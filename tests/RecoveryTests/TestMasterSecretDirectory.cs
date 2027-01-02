@@ -3,7 +3,6 @@ using Services.Keys;
 
 namespace RecoveryTests;
 
-/// <summary>Copy of KeyModuleTests/TestMasterSecretDirectory.cs's own pattern - a separate copy so that inherited test project stays untouched, per this task's own convention.</summary>
 internal sealed class TestMasterSecretDirectory : IDisposable
 {
 	public string Path { get; }

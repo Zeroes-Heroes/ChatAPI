@@ -26,14 +26,6 @@ public sealed record SignedMessagePayload(
 	MessageBinding Binding,
 	EncryptedContent Content);
 
-/// <summary>
-/// Stage 11: publishes the public half of one author context to the server-authorized author-key
-/// registry. The account in <paramref name="Reference"/> must be the caller's own authenticated one;
-/// the server binds the reference to <paramref name="Spki"/> once and refuses any later, different key
-/// for the same reference. Separate from <see cref="SendMessageRequest"/> on purpose - a package may
-/// never carry the key it is verified against.
-/// </summary>
-/// <param name="Spki">Canonical unpadded base64url of the DER SubjectPublicKeyInfo for P-256.</param>
 public sealed record AuthorKeyRegistrationRequest(
 	int ProtocolVersion,
 	AuthorKeyReference Reference,

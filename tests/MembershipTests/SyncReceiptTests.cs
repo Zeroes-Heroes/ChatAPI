@@ -269,7 +269,6 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 
 		Assert.Equal(ReceiptDisposition.Applied, result.Value!.Result.Disposition);
 
-		// "Записването само на ciphertext се отчита отделно": stored bytes are not readiness.
 		SyncMessageDeviceStateEntity? device = await DeviceStateAsync(db, accepted.Message.MessageId, group.Second);
 		Assert.NotNull(device);
 		Assert.NotNull(device.CiphertextStoredAtUtc);
@@ -316,8 +315,6 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		SyncResult<ReceiptAcceptance> result = await context.Statuses(db).AcceptSyncReceiptAsync(
 			group.Third.Principal, Receipt(group.Third, frozen, accepted.Message.MessageId, ReceiptKind.Received));
 
-		// The archive is downloadable and confirmable - that is what the private record is for - but
-		// "Публичните отметки и unread в замразения чат остават непроменени".
 		Assert.Equal(ReceiptDisposition.Applied, result.Value!.Result.Disposition);
 		Assert.NotNull(await DeviceStateAsync(db, accepted.Message.MessageId, group.Third));
 		Assert.Empty(await RecipientStatesAsync(db, accepted.Message.MessageId, group.Third));
@@ -1290,8 +1287,6 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		long bound = (await db.SyncMembershipMetadataSnapshots.AsNoTracking()
 			.SingleAsync(s => s.MembershipId == frozen.Id)).CapturedAtChangeSequence;
 
-		// Reading an archive is legitimate and privately recorded - that is what the archive is FOR - but
-		// "Публичните отметки и unread в замразения чат остават непроменени".
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		Assert.True((await context.Statuses(db).AcceptSyncReceiptAsync(
 			group.Third.Principal,
@@ -1349,8 +1344,6 @@ public class SyncReceiptTests(DatabaseFixture fixture)
 		Assert.Null(first.ReceivedAtUtc);
 		Assert.Null(await DeviceStateAsync(db, accepted.Message.MessageId, group.Outsider));
 
-		// "без unread и известия за ново входящо" - the new stint's counter starts at zero and this must
-		// not move it in either direction.
 		Assert.False(await db.SyncUnreadStates.AnyAsync(u => u.MembershipId == firstStint.Id && u.Count != 0));
 
 		// The member's device then really does download and verify the message. THAT is what sets the

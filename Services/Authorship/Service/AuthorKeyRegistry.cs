@@ -62,8 +62,6 @@ public sealed class AuthorKeyRegistry(
 			return Result<AuthorKeyRegistration>.Failure("Author key must be a DER SubjectPublicKeyInfo for P-256.", HttpStatusCode.BadRequest);
 		}
 
-		// Fresh start (plan/06): a superseded context's chats are not this context's at all - refused
-		// identically to a chat that does not exist.
 		if (await boundary.IsLegacyChatExcludedAsync(caller, legacyChatId, ct))
 		{
 			return Result<AuthorKeyRegistration>.Failure("Chat not found.", HttpStatusCode.NotFound);
@@ -75,9 +73,6 @@ public sealed class AuthorKeyRegistry(
 		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller,
 			() => membership.LockMembershipAccountsAsync(legacyChatId, [], ct), async () =>
 		{
-			// The row's FKs point at SyncChats/SyncMemberships, so a chat created before stage 07 has to
-			// be projected first - the same lazy projection every membership mutation performs, not a
-			// second copy of it.
 			try
 			{
 				await membership.EnsureProjectedAsync(legacyChatId, ct);

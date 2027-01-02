@@ -18,11 +18,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace RecoveryTests;
 
-/// <summary>
-/// Composes the REAL stage 04/05/06 services this suite drives (no stand-ins beyond the clock, the
-/// mounted master-secret directory and the revocation-notifier sink), plus the signing/claims helpers
-/// every recovery test needs.
-/// </summary>
 internal sealed class RecoveryTestContext : IDisposable
 {
 	public static byte[] DecodeBase64Url(string value) =>
@@ -72,7 +67,6 @@ internal sealed class RecoveryTestContext : IDisposable
 			issuer);
 	}
 
-	/// <summary>The stage-05 enrollment coordinator, for the approval-grant consumption path.</summary>
 	public DeviceEnrollmentCoordinator Enrollment()
 	{
 		SessionTokenIssuer issuer = new(Options.Create(new AppSettings
@@ -126,7 +120,6 @@ internal sealed class RecoveryTestContext : IDisposable
 		return new WireContracts.DeviceProof(challenge.ChallengeId, Base64Url.Encode(signature));
 	}
 
-	/// <summary>A client-shaped recovery envelope: AES-256-GCM under a fixed "derived" key with the pinned chat-recovery-v1 AAD. Argon2id itself is a device-side integration check (see the stage report).</summary>
 	public static (StoreRecoveryEnvelopeRequest Request, byte[] DerivedKey, ECDsa RecoveryKey) BuildEnvelope(
 		string accountContextId, string version, byte[]? derivedKey = null, ECDsa? recoveryKey = null)
 	{

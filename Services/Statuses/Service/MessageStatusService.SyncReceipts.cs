@@ -17,22 +17,6 @@ using static Services.Sync.Service.SyncWire;
 
 namespace Services.Statuses.Service;
 
-/// <summary>
-/// The v1 (sequence-space) receipt surface: ONE authenticated device reporting what it holds of ONE
-/// message. All three kinds are accepted here. <see cref="ReceiptKind.Seen"/> is a one-way door - it
-/// fixes a time, a reason and an unread decrement - so it is only opened now that the two things it
-/// needs exist: the part-3 clock rules (<see cref="Services.Sync.Interface.ISeenTimestampSelector"/>,
-/// fed with the hub's OWN ConnectionId rather than anything from the request body) and the columns that
-/// keep the client's original observation instant next to the time the server actually selected.
-///
-/// A Seen receipt MUST carry its observation; everything else must not carry one. The observation is
-/// never trusted on its face: the selector either validates it against committed probe evidence of this
-/// exact device or falls back to the server's receipt time, and the original is persisted either way.
-///
-/// Everything below is decided from the AUTHENTICATED session and from committed server state. The
-/// request's own operation identity and membership scope are only ever CHECKED against them
-/// ("Server derives the device/account from authenticated session and checks supplied context").
-/// </summary>
 public sealed partial class MessageStatusService
 {
 	/// <summary>
@@ -136,8 +120,6 @@ public sealed partial class MessageStatusService
 					// "Applied/AlreadyApplied have StateVersion, NotApplicable has null."
 					stateVersion is long version ? Seq(version) : null,
 					RfcTimestamp.Format(now),
-					// Part 4d: stated ONLY where it is true - see the contract comment on
-					// ReceiptResult.UnreadVersion. Every early return above leaves it null.
 					unreadVersion is long counter ? Seq(counter) : null),
 				queued));
 
@@ -328,12 +310,6 @@ public sealed partial class MessageStatusService
 
 		await db.SaveChangesAsync(ct);
 
-		// Part 4d. Read, never created: a stint with no counter row has nothing to state, and answering
-		// zero there would be a number nobody vouches for. Taken AFTER the recomputation above, so the
-		// version named is the one that already accounts for the mark this transaction leaves behind -
-		// which is the whole of what the client's retirement proof rests on. The change tracker is asked
-		// first for the same reason every other row helper here does: the row may have been created or
-		// updated a moment ago by this very transaction.
 		long? unreadVersion = null;
 		if (stintSeen)
 		{

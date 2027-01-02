@@ -19,17 +19,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// <c>POST /chat/create-chat</c> as it is actually wired: the REAL <see cref="IChatService"/> resolved
-/// from the REAL <see cref="ServiceCollectionExtension.AddServices"/> registrations (so the repositories,
-/// the trust checker and the stage-07 membership writer are the production ones, sharing one
-/// <see cref="AppDbContext"/> and one transaction), over a real PostgreSQL. Only the two edges a test
-/// process cannot have are substituted: the live socket and, where the audience is asserted, the push task writer.
-///
-/// What these cases pin down is that the participant set is canonicalised ONCE: the contacts rule,
-/// the duplicate/blocking guard and the chat kind that is then persisted forever must all be decided
-/// over the same set, and everyone in it besides the creator must be the creator's accepted contact.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ChatCreationRulesTests(DatabaseFixture fixture)
 {
@@ -243,8 +232,6 @@ public class ChatCreationRulesTests(DatabaseFixture fixture)
 
 		ServiceCollection services = new();
 		services.AddLogging();
-		// Stage 12 gave AddServices the configuration it needs for the SignalR Redis backplane; an empty
-		// one means "no backplane, no broker", which is exactly this in-process harness.
 		services.AddServices(new ConfigurationBuilder().Build());
 		// ChatService, ChatRepository, the membership writer and the trust checker must share ONE
 		// context, because the chat insert, the membership projection and the trust lock are one

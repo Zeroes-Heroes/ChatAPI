@@ -1,4 +1,4 @@
-# Server data migrations (stage 02)
+# Server data migrations
 
 Schema migrations are a separate, explicitly invoked step, not something that runs implicitly on
 every API startup. This document covers the deployment step itself, the additive migration
@@ -31,17 +31,15 @@ connection, just without the rest of the application wired up.
 
 ### docker-compose example
 
-`docker-compose.yml` defines `chatserver.api` built from `./Turbo/Dockerfile` with `env_file: .env`
-(unchanged by this stage - no compose file edits were made, to keep this stage's footprint minimal).
-Since compose can no longer rely on implicit auto-migration, run the migration step once before
-bringing the API up:
+`docker-compose.yml` defines `chatserver.api` built from `./Turbo/Dockerfile` with `env_file: .env`.
+Run the migration step once before bringing the API up:
 
 ```sh
 # One-time (or per-deploy) schema migration step, using the same .env docker-compose already loads:
 docker compose run --rm chatserver.api dotnet Turbo.dll --migrate-only
 
 # Then start the API normally:
-docker compose up -d chatserver.api redis
+docker compose up -d
 ```
 
 `docker compose run --rm` reuses the `chatserver.api` image/env/volumes without publishing its ports
@@ -50,30 +48,27 @@ idempotent - already-applied migrations are skipped).
 
 ## Rolling, additive schema order
 
-Every stage-02 table is new (`Sync*`); no existing legacy table (`Users`, `Chats`, `Messages`,
-`MessagesStatus`, `UserDevices`, ...) is altered, and no existing column is added, dropped or
-renamed. Verify this for any future migration on this model with:
+The sync tables (`Sync*`) stand beside the legacy ones (`Users`, `Chats`, `Messages`, `MessagesStatus`,
+`UserDevices`, ...). The only legacy table a sync migration alters is `UserDevices`, which has an added
+nullable column. Check that a new migration covers every model change with:
 
 ```sh
 dotnet-ef migrations has-pending-model-changes --project Database/Database.csproj --startup-project Turbo/Turbo.csproj
 ```
 
-and by inspecting the generated migration for anything other than `CreateTable` (an `AlterColumn`,
-`DropColumn` or `RenameColumn` touching a pre-existing table is a sign the change is not additive
-and needs a different approach - e.g. add-then-backfill-then-switch across two deploys instead of a
-single in-place alter). This additive discipline is what makes "two simultaneously running versions"
-safe during a rolling deploy: an old-version replica that has never heard of the new `Sync*` tables
-simply never queries them, and a new-version replica finds them already created by the
-`--migrate-only` step that ran before it started.
+and inspect the generated migration for anything that is not additive (an `AlterColumn`, `DropColumn` or
+`RenameColumn` on a table in use needs a different approach - e.g. add-then-backfill-then-switch across two deploys instead of a
+single in-place alter). Additive changes are what lets two versions run at once during a rolling deploy: an
+old-version replica never queries a table or column it does not know, and a new-version replica finds it
+already created by the `--migrate-only` step that ran before it started. The sections below name the
+migrations that need more than that.
 
 ### Rollback caveats
 
-`dotnet-ef database update <previous-migration>` rolls back cleanly in this stage (verified: all 20
-`Sync*` tables drop, 0 legacy tables/columns touched) **only while no replica has written real data
-into the new tables yet**. Once any `SyncMessages`/`SyncOperationResults`/etc. row exists, rolling
-back drops that data permanently (the `Down()` migration is a straight `DropTable`, not an
-archive/export step). Only roll back before the first `--migrate-only` + deploy of a version that
-actually writes to these tables, or after confirming the data loss is acceptable (e.g. a disposable
+`dotnet-ef database update <previous-migration>` loses nothing **only while no replica has written data
+into what it removes**. Once a row exists, rolling back drops that data permanently (a `Down()` migration is a
+straight `DropTable`/`DropColumn`, not an archive/export step). Only roll back before the first deploy of a
+version that writes to these tables, or after confirming the data loss is acceptable (e.g. a disposable
 test database).
 
 ## Isolated PostgreSQL for `tests/ServerDataTests`
@@ -106,8 +101,8 @@ nothing about the tests requires state to persist across runs.
 ## Sequence and snapshot identity conventions
 
 These conventions are enforced at the database level (CHECK constraints, filtered unique indexes,
-composite foreign keys), not only in application code, so they hold even if a future stage's service
-layer gets them wrong:
+composite foreign keys), not only in application code, so they hold even if the service layer
+gets them wrong:
 
 - **0 is reserved for "nothing applied/sent in this stream yet"; the first real item is always 1.**
   `SyncChatSequenceCounterEntity.NextMessageSequence`/`NextChangeSequence` and
@@ -128,27 +123,21 @@ layer gets them wrong:
   constraint requires `EndedAtUtc >= CreatedAtUtc` when set. This allows a fresh account context for
   the same legacy phone/user while the old, blocked context and all its data are retained (never
   deleted) - see `RelationalIntegrityTests.Account_FreshContextAlongsideRetainedEndedContext_*` and
-  `Account_WithTwoCurrentContexts_ForSameLegacyUser_IsRejected`. Setting `EndedAtUtc` itself is a
-  later-stage (recovery/auth) responsibility; this stage only provides the schema shape.
+  `Account_WithTwoCurrentContexts_ForSameLegacyUser_IsRejected`. A fresh start sets `EndedAtUtc`
+  (`docs/recovery-module.md`).
 - **`HistoryRange.StateSnapshotId` has no dedicated storage column.** `SyncMembershipHistoryGrantEntity`
   does not store a `StateSnapshotId`: for a frozen range (`FrozenAtChangeSequence` set), the
   snapshot identity on the wire IS the grant's own `MembershipId` - the exact id
   `SyncMembershipMetadataSnapshotEntity` and `SyncMembershipMessageStatusSnapshotEntity` are already
-  keyed and foreign-keyed by, so the service layer that serializes `HistoryRange` for a frozen range
-  should emit `StateSnapshotId = MembershipId` rather than a second, separately-stored and
-  unconstrained identity for the same thing. A still-open (not yet frozen) range has no frozen
-  snapshot to name. No "live fixed view" snapshot mechanism exists anywhere else in this schema yet,
-  so this stage deliberately does not add a column that would claim to provide one; a later stage
-  that introduces a live-view snapshot concept should define and persist that identity explicitly at
-  that time, rather than this stage inventing a placeholder for it now.
-
+  keyed and foreign-keyed by. A still-open range is resolved at the sync session's fixed view, so
+  `SyncProjection` states that session's snapshot id (`SyncSessions`) for it.
 
 ## Receipt outbox discriminator (27 November 2026)
 
 `20261127120000_AddReceiptOutboxDiscriminator` adds `SyncOutbox.ChangeKind`
-(non-null integer, default `1` = `Message`) and nullable `SecondaryId` (up to 100
-characters). Existing outbox rows and older message producers retain message-delivery
-semantics. Receipt producers persist the status kind and recipient account/local-instance
+(non-null integer, default `1` = `Message`) and nullable `SecondaryId` (widened to 150
+characters by `20261229104354_WidenOutboxSecondaryId`, below). Rows written without a kind are message
+deliveries. Receipt producers persist the status kind and recipient account/local-instance
 reference in the same transaction as the status change. A delayed delivery therefore does
 not depend on a chat-journal row that retention may already have removed.
 

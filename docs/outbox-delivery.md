@@ -1,6 +1,6 @@
-# Outbox, RabbitMQ and live delivery (stage 12)
+# Outbox, RabbitMQ and live delivery
 
-`plan/12-outbox-delivery.md`. What happens AFTER the acceptance transaction of stage 11 commits: the
+What happens AFTER the acceptance transaction (`docs/message-acceptance.md`) commits: the
 outbox row it wrote is claimed under a lease, published to RabbitMQ, consumed by any replica, and
 turned into the v1 live event that carries the whole encrypted message, its key grant and the author's
 verification key to every device that may have it.
@@ -11,14 +11,14 @@ verification key to every device that may have it.
 | --- | --- |
 | `Services/Delivery` | the whole post-commit path: the outbox queue, the broker, and building/publishing the live event |
 | `Services/Membership` | who may receive it (`DescribeParticipantsAsync` + `ChatAccess.RangeAt`) |
-| `Services/Keys` | unwrapping the protected content key for one authorized delivery (first production caller of `UnwrapForAuthorizedDelivery`) |
+| `Services/Keys` | unwrapping the protected content key for one authorized delivery (`UnwrapForAuthorizedDelivery`) |
 | `Services/Authorship` | the `AuthorVerificationKey` that travels with every delivery |
 | `BaseHub` | a connection joins its own session group on connect |
 
 ## The path
 
 ```
-acceptance commit (stage 11)  ->  SyncOutbox row (Pending)
+acceptance commit  ->  SyncOutbox row (Pending)
   -> IOutboxPublishSignal.Notify()        (same replica; latency only, never correctness)
   -> OutboxPublisherHostedService          claim under lease -> IDeliveryBroker.PublishAsync
   -> RabbitMQ  chat.delivery (direct, durable) -> chat.delivery.live (durable, persistent messages)
@@ -133,15 +133,12 @@ queued, and the gap in front of it makes a device read the rest in HTTP pages.
 
 A status task may also be a deliberate no-op: a change produced under a FROZEN stint is answered
 `Delivered(0)` and addressed to nobody, because an archive's stream ends at its own fixed bound. The
-task is finished and acknowledged exactly like any other - the "no audience" outcome this stage already
-had for a message nobody is entitled to.
+task is finished and acknowledged exactly like any other, as is a message nobody is entitled to.
 
-## What this stage does not do
+## What delivery does not do
 
-- **No v1 receipts.** `SyncMessageDeviceStates` stays unwritten: a device reports `Received` only
-  after its own durable write and successful verify/decrypt, and that surface is a later stage (now
-  `docs/sync-receipts.md`). The server's part - handing over the package, the key and the author key so
-  the device CAN verify - is what this stage adds.
+- **No receipts.** Delivering a message writes no status. It hands over the package, the key and the author
+  key so the device can verify, and the device then reports through `docs/sync-receipts.md`.
 - **No push.** Push has its own durable queue in PostgreSQL (`SyncPushTasks`, docs/push.md).
   The broker handles live delivery and its invalid messages.
 - **No readiness of its own.** The consumer's connection is one input of the replica's live-path

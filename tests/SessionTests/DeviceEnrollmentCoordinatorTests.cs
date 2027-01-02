@@ -56,8 +56,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		await using AppDbContext db = fixture.CreateContext();
 		int legacyUserId = await CreateLegacyUserAsync(db);
-		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
-		// that same one.
 		string localInstanceId = new string('i', 96) + Guid.NewGuid().ToString("N");
 
 		var (spki, key) = TestData.NewDeviceKey();
@@ -87,8 +85,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		await using AppDbContext db = fixture.CreateContext();
 		int legacyUserId = await CreateLegacyUserAsync(db);
-		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
-		// that same one.
 		string localInstanceId = TestData.NewId("inst");
 
 		var (spkiA, keyA) = TestData.NewDeviceKey();
@@ -110,8 +106,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		await using AppDbContext db = fixture.CreateContext();
 		int legacyUserId = await CreateLegacyUserAsync(db);
-		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
-		// that same one.
 		string localInstanceId = TestData.NewId("inst");
 		string localInstanceIdB = TestData.NewId("inst-b");
 
@@ -136,9 +130,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 			challengeB.PublicKey.KeyId, DecodeBase64Url(challengeB.PublicKey.Spki)!, DecodeBase64Url(challengeB.Nonce)!, challengeB.ExpiresAtUtc);
 		byte[] approvalSignature = keyA.SignData(
 			DeviceProofVerifier.BuildSignedBytes("chat-device-approval-v1", bindingForApproval), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-		// Stage 06: the approving device's own session must still be live at commit, so the approval
-		// names device A's real session; every other claimed field stays deliberately bogus, because
-		// none of them is authority (the server re-reads trust/liveness from its own rows).
 		WireContracts.DeviceApproval approval = new(
 			challengeB.ChallengeId,
 			new WireContracts.SessionContext(
@@ -168,8 +159,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		await using AppDbContext db = fixture.CreateContext();
 		int legacyUserId = await CreateLegacyUserAsync(db);
-		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
-		// that same one.
 		string localInstanceId = TestData.NewId("inst");
 		string localInstanceIdB = TestData.NewId("inst-b");
 
@@ -202,18 +191,12 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task AlreadyTrustedDevice_WithADeadSessionAndNoApproval_ReauthenticatesWithJustItsOwnProof()
 	{
-		// "Known still-trusted device needs valid credential+proof reauthentication when its refresh
-		// session expires/requires login" - a single trusted device must be able to recover from a dead
-		// local session (e.g. its stored refresh token expired/was invalidated) WITHOUT another device's
-		// approval, since none could ever exist to provide it (it is the only trusted device here).
 		using var dir = new TestMasterSecretDirectory();
 		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
 		DeviceEnrollmentCoordinator coordinator = MakeCoordinator(dir, clock);
 
 		await using AppDbContext db = fixture.CreateContext();
 		int legacyUserId = await CreateLegacyUserAsync(db);
-		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
-		// that same one.
 		string localInstanceId = TestData.NewId("inst");
 
 		var (spki, key) = TestData.NewDeviceKey();
@@ -221,9 +204,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 		WireContracts.DeviceChallenge firstChallenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceId, "key-1", spki, localInstanceId);
 		await coordinator.RegisterDeviceAsync(db, await fixture.BootstrapAsync(legacyUserId), localInstanceId, SignProof(firstChallenge, key), approval: null);
 
-		// Simulate "its refresh session expires/requires login" - the device's own key/registration
-		// stays Trusted; only its session/local tokens are gone (same observable state as a user who
-		// force-quit the app long enough for the refresh token to expire).
 		WireContracts.DeviceChallenge secondChallenge = await coordinator.RequestEnrollmentChallengeAsync(db, legacyUserId, deviceId, "key-1", spki, localInstanceId);
 		Assert.Equal(WireContracts.ChallengePurpose.Enrollment, secondChallenge.Purpose); // NOT DeviceApproval.
 
@@ -250,8 +230,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 
 		await using AppDbContext db = fixture.CreateContext();
 		int legacyUserId = await CreateLegacyUserAsync(db);
-		// Stage 06: a challenge is bound to the local copy it was issued for, and register must present
-		// that same one.
 		string localInstanceId = TestData.NewId("inst");
 
 		var (spki, key) = TestData.NewDeviceKey();
@@ -273,11 +251,6 @@ public class DeviceEnrollmentCoordinatorTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task ChallengeIssuedBeforeAFreshStart_IsRefusedOutright_SoTheDeviceCanEnrollIntoTheNewContext()
 	{
-		// plan/06-recovery.md's "ново начало със същия номер", from the device that needed it: a second
-		// device is told to get an approval it cannot get, so the user starts over. Its kept challenge
-		// belongs to the context that just ended; registering it must be REFUSED (401 - the client then
-		// drops the record and asks for a fresh challenge), not answered "another device must approve",
-		// which would strand the device retrying the old context forever.
 		using var dir = new TestMasterSecretDirectory();
 		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
 		DeviceEnrollmentCoordinator coordinator = MakeCoordinator(dir, clock);

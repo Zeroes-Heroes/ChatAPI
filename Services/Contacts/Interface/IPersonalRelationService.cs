@@ -4,22 +4,6 @@ using Services.Utilities;
 
 namespace Services.Contacts.Interface;
 
-/// <summary>
-/// The single WRITER of the personal-relation model (plan/09-contacts-privacy.md). Every mutation here
-/// runs inside <see cref="Services.Sessions.Service.TrustedMutation"/> - the caller's own
-/// session/device/trust-version is re-validated, locked, immediately before the row commits - and
-/// broadcasts <c>personal-relation-changed</c> to BOTH parties strictly after a successful commit, so a
-/// rolled-back attempt publishes nothing and a device learns over SignalR exactly what
-/// <c>GET /friends</c> would tell it over HTTP.
-///
-/// All three operations are idempotent, because a lost response followed by a retry is the normal case:
-/// the block row's primary key is the ordered pair, so a second block updates one row instead of
-/// writing a second record, and unblocking an already-lifted block (or removing an already-removed
-/// contact) answers with the current state and writes nothing.
-///
-/// All three answer 404 for a person the caller has never met (no friend request, block or common chat,
-/// past ones included), exactly as for an id that does not exist.
-/// </summary>
 public interface IPersonalRelationService
 {
 	/// <summary>
@@ -29,12 +13,6 @@ public interface IPersonalRelationService
 	/// </summary>
 	Task<Result<PersonalRelationChange>> BlockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default);
 
-	/// <summary>
-	/// Lifts the caller's own block. "Отблокирането възстановява достъпа за новата лична кореспонденция"
-	/// - the underlying friendship status was never overwritten, so it simply applies again. A legacy
-	/// <c>Friendships.Status = Blocked</c> row written before this stage is restored to
-	/// <see cref="Database.Enums.FriendshipStatus.Accepted"/>, which is the status it replaced.
-	/// </summary>
 	Task<Result<PersonalRelationChange>> UnblockAsync(ClaimsPrincipal actingUser, int subjectLegacyUserId, CancellationToken ct = default);
 
 	/// <summary>

@@ -6,12 +6,6 @@ using Xunit;
 
 namespace ServerDataTests;
 
-/// <summary>
-/// The relational shape of the stage-17 clock evidence (docs/sync-clock.md), proved at the database level
-/// like every other composite binding in this suite: a sample can only ever name a registration of its own
-/// account and a SQLite copy of that same registration, and it can never carry a server interval that runs
-/// backwards. A "globally unique id" foreign key alone would catch none of these.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ClockSampleIntegrityTests(DatabaseFixture fixture)
 {

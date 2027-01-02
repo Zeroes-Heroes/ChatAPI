@@ -48,8 +48,6 @@ public sealed class AppSessionAuthorizationHandler(ISessionTrustChecker trustChe
 		}
 		else
 		{
-			// Diagnostics only - the HTTP response itself stays a uniform 401/403, never echoing
-			// FailureReason to the client (plan/05-device-sessions.md's fail-closed-uniformly rule).
 			logger.LogInformation("App session authorization failed: {Reason}", result.FailureReason);
 
 			// Only marked when the caller was genuinely authenticated (a validly-signed, unexpired JWT) -

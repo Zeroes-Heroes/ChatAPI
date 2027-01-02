@@ -1,6 +1,6 @@
-# Message acceptance (stage 11)
+# Message acceptance
 
-`plan/11-message-acceptance.md`. The v1 `SendText` operation: one PostgreSQL transaction writes the
+The v1 `SendText` operation: one PostgreSQL transaction writes the
 message, its protected key, the operation result, the OwnSend changes, the journal and the outbox, and
 the server ACK is this invocation's own return value, sent after the commit.
 
@@ -11,8 +11,8 @@ the server ACK is this invocation's own return value, sent after the commit.
 | `Services/Messaging` | the acceptance decision and the operation-identity lookup (`IMessageAcceptanceService`) |
 | `Services/Authorship` | the author-key registry (`IAuthorKeyRegistry`) - which SPKI a reference is bound to |
 | `Services/Crypto` | JWS parsing, ES256 verification, `PackageDigest` |
-| `Services/Keys` | wrapping the transient message key for storage (first production caller) |
-| `Services/Membership` | rights, the chat-row lock, the lazy projection of a pre-stage-07 chat |
+| `Services/Keys` | wrapping the transient message key for storage |
+| `Services/Membership` | rights, the chat-row lock, the lazy projection of a chat that has none (`docs/membership-module.md`) |
 | `Services/Statuses` | unread and the OwnSend marks of the accepted message |
 
 ## Surfaces
@@ -31,7 +31,6 @@ A JSON string rather than a hub-serialized object because the v1 encoding (camel
 names, `OperationResult`'s **leading** `outcome` discriminator) must hold regardless of the protocol
 the connection negotiated, and docs/sync-contract-v1.md forbids the legacy MessagePack resolver for v1
 payloads. It also makes `MaxHubMessageBytes` / `MaxSignedPackageBytes` enforceable on real wire bytes.
-A separately routed `/sync/v1` hub is a stage-14 transport concern.
 
 ## The author-key registry
 
@@ -57,7 +56,7 @@ Lock order, extending the established one and taking nothing out of order:
 
 ```
 TrustedMutation (account -> device -> session)
-  -> EnsureProjectedAsync   (projection advisory lock, only for a pre-stage-07 chat)
+  -> EnsureProjectedAsync   (projection advisory lock, only for a chat without a projection)
   -> LockChatAndAuthorizeAsync   (the chat's SyncChatSequenceCounters row, FOR UPDATE)
   -> advisory lock on the operation identity          <- taken last
   -> the operation result lookup
@@ -117,20 +116,17 @@ account context, registration and local instance can be named.
 
 ## Unread across two message spaces
 
-A chat can hold legacy `Messages` rows written before this stage and `SyncMessages` rows written after
-it. A membership stint still has exactly **one** unread counter; `SyncUnreadStates` keeps a pointer
+A chat can hold both legacy `Messages` rows and newer `SyncMessages` rows. A membership stint still has exactly **one** unread counter; `SyncUnreadStates` keeps a pointer
 pair for each space and `MessageStatusService.RecomputeUnreadAsync` counts both, so recomputing after a
 Seen in one space cannot erase the other's contribution.
 
-## What this stage does not do
+## Beyond the transaction
 
-- **Delivery is stage 12.** This transaction only writes the outbox row; claiming, publishing and the
+- **Delivery.** This transaction only writes the outbox row; claiming, publishing and the
   live fan-out are `docs/outbox-delivery.md`, which also wakes this replica's publisher from the hub
   right after the commit (`AcceptanceOutcome.OutboxId`).
-- **No v1 receipts.** `SyncMessageDeviceStates` stays unwritten - the v1 receipt surface arrives with
-  the device-side consumer. The legacy `message-receipt` method is unchanged and still operates on
-  legacy messages.
-- **No v1 history/sync.** The journal entries this stage writes are read by stage 13.
-- This is the only way to create a message. The legacy hub method `send-message`, which stored
-  plaintext, does not exist: SignalR answers a client that still invokes it with an error, and nothing
-  is stored. Existing legacy messages stay readable through `GET /chat/history`.
+- **Receipts.** Acceptance writes no `SyncMessageDeviceStates`; devices report through `sync-receipt`
+  (`docs/sync-receipts.md`). The `message-receipt` method operates on legacy messages.
+- **History and sync.** The journal entries written here are read by `docs/history-api.md`.
+- This is the only way to create a message. The hub has no `send-message` method: SignalR
+  answers a client that still invokes it with an error, and nothing is stored. Existing legacy messages stay readable through `GET /chat/history`.

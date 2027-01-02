@@ -10,14 +10,6 @@ using Xunit;
 
 namespace SessionTests;
 
-/// <summary>
-/// Exercises <see cref="SessionMaintenanceHostedService.RunOneMaintenanceTickAsync"/> directly (that
-/// method's own doc comment explains why it is public: so these tests never wait on the real 15s
-/// <c>PeriodicTimer</c>). Uses a small hand-rolled <see cref="IServiceScopeFactory"/> (no DI container
-/// package assumed beyond the <c>Microsoft.Extensions.DependencyInjection.Abstractions</c> types
-/// Services.csproj/BaseHub.cs already use throughout) so each simulated "tick" gets a scope resolving a
-/// real, fixture-backed <see cref="AppDbContext"/> and a real <see cref="ReplayPayloadCleanupService"/>.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 {
@@ -222,10 +214,6 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task RunOneMaintenanceTickAsync_AReplayCleanupFailure_StillAllowsConnectionRevalidationThatSameTickToRun()
 	{
-		// Connection revalidation (run FIRST, in its own try/catch - see this class's own doc comment)
-		// must still take effect even though the replay-cleanup half of this SAME tick is forced to throw
-		// via this fake IReplayPayloadCleanupService - proving the two are genuinely independent failure
-		// domains, not merely reordered.
 		await using AppDbContext db = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(db);
 		var (spki, _) = TestData.NewDeviceKey();
@@ -256,10 +244,6 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task RunOneMaintenanceTickAsync_WhenReplayCleanupNeverCompletesAndIgnoresCancellation_StillReturnsWithinTheDeadlineAndStillRevalidatesARevokedConnectionThatSameTick()
 	{
-		// Independent review finding: a shared tick try/catch does not bound a callee that simply never
-		// returns and never observes cancellation - only an internally-owned Task.WhenAny deadline does.
-		// This proves BOTH halves at once: (1) the hang is actually bounded (not awaited forever), and
-		// (2) it never suppresses that SAME tick's own connection revalidation (independent failure domains).
 		await using AppDbContext db = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(db);
 		var (spki, _) = TestData.NewDeviceKey();
@@ -361,10 +345,6 @@ public class SessionMaintenanceHostedServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task RunOneMaintenanceTickAsync_WhenAnAbandonedCleanupLaterCompletesFaulted_LogsTheFaultOnceObserved()
 	{
-		// Review3's non-blocking finding: a previously-abandoned operation that eventually completes FAULTED
-		// (not merely late-but-successful) was silently discarded - never observed/logged at all. The
-		// fail-closed path already ran at abandon-time regardless (this is a diagnostics-only gap), but a
-		// genuine fault must still be visible once this class does get around to disposing that operation.
 		SessionConnectionRegistry registry = new();
 		FakeTimeProvider clock = new(DateTimeOffset.UtcNow);
 		ControllableReplayPayloadCleanupService cleanup = new();

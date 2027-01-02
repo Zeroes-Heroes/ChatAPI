@@ -14,8 +14,6 @@ internal class SyncPersonalBlockConfiguration : IEntityTypeConfiguration<SyncPer
 			// make every "has anyone blocked me" query have to special-case the caller.
 			tb.HasCheckConstraint("CK_SyncPersonalBlocks_NotSelf", "\"BlockerUserId\" <> \"SubjectUserId\""));
 
-		// The ordered pair IS the identity, so a retried block updates one row instead of inserting a
-		// second record of the same fact - see the entity's own doc comment.
 		builder.HasKey(e => new { e.BlockerUserId, e.SubjectUserId });
 
 		builder.Property(e => e.CreatedAtUtc).IsRequired();

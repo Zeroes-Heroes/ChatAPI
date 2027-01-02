@@ -1,15 +1,5 @@
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// The message's random content key, wrapped (encrypted) under the server's key-protection module
-/// (<c>Services.Keys</c>, plan 04) with AES-256-GCM. 1:1 with the message and written in the same
-/// transaction, per the accepted decisions. <see cref="FormatVersion"/>, <see cref="KeyVersion"/>
-/// (the master secret version), <see cref="Purpose"/>, <see cref="ChatId"/> (owner context) and
-/// <see cref="MessageId"/> (key id) are all bound into the AES-GCM associated data by
-/// Services.Keys.Service.AesGcmMessageKeyProtector - see docs/key-module.md - so that copying a
-/// valid (Nonce, ProtectedKey, Tag) triple onto a different row fails authentication instead of
-/// silently decrypting under the wrong context.
-/// </summary>
 public class SyncMessageKeyEntity
 {
 	public SyncMessageKeyEntity(

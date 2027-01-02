@@ -11,12 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // One additive table; no existing column changes and no backfill. Rows that already reached
-            // FriendshipStatus.Blocked on the legacy Friendships table keep working exactly as before -
-            // Services/Contacts/PersonalRelationDirectory unions them in, deriving the blocker the way
-            // stage 07 did (the status can only be set by the row's TargetUserId). This table is what
-            // lets the request's SENDER block too, and what lets a block be lifted without guessing the
-            // status it replaced.
             migrationBuilder.CreateTable(
                 name: "SyncPersonalBlocks",
                 columns: table => new

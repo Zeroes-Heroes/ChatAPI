@@ -42,22 +42,6 @@ public class SyncMessageRecipientStateEntity
 	/// <summary>Commit order of the first public Seen, independent of the reported clock. Zero denotes pre-Seen-receipt marks.</summary>
 	public long? SeenAcceptedSequence { get; set; }
 
-	/// <summary>
-	/// Part 4d: the chat change position allocated by the transaction that wrote THIS ROW's own Seen -
-	/// the stint's actual exclusion transition, as opposed to <see cref="SeenAcceptedSequence"/>, which is
-	/// the person-wide CANONICAL first mark and is deliberately COPIED forward onto later stints'
-	/// rows (see <c>ApplyFirstSyncSeenAsync</c>).
-	///
-	/// The two answer different questions and only this one answers "from which committed position
-	/// onwards has this stint's unread counter stopped counting the message": a copied canonical marker
-	/// belongs to a transaction that never touched this stint at all, and is always LOWER than the
-	/// transition, so using it would retire a reader's local effect before the authoritative count
-	/// actually dropped.
-	///
-	/// Null for rows written before this column existed (an honest "cannot be proved"; it is never read
-	/// as "not seen"), and null whenever <see cref="SeenAtUtc"/> is. Nothing orders, decides or displays
-	/// by it - the canonical first-Seen rule, its instant, its reason and its order are untouched.
-	/// </summary>
 	public long? SeenScopeSequence { get; set; }
 
 	/// <summary>

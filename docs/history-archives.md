@@ -1,13 +1,13 @@
-# Shared history and frozen archives, server side (stage 08)
+# Shared history and frozen archives, server side
 
-Stage 08 only (plan/08-history-archives.md). Extends the stage-07 membership module with the period an
-adder shares, the snapshots a removal/leave freezes, and adds `Services/History/` - the one reader that
-resolves "current state vs frozen snapshot" and the one writer of the private per-device record of an
+The period an adder shares and the snapshots a removal/leave freezes, both written by the membership module
+(`docs/membership-module.md`), and `Services/History/` - for legacy messages the one reader that resolves
+"current state vs frozen snapshot" and the one writer of the private per-device record of an
 archive having been downloaded.
 
 ## Choosing and resolving a shared period
 
-`POST /chat/add-members` now carries `sharedHistory` (`None` | `Last24Hours` | `LastTenDays` |
+`POST /chat/add-members` carries `sharedHistory` (`None` | `Last24Hours` | `LastTenDays` |
 `CurrentCalendarDay`) and `timeZoneOffsetMinutes`. The server resolves the selected period at the time
 of the add in `Services/Membership/Models/SharedHistorySelection.cs`. For `CurrentCalendarDay` it
 uses the supplied UTC offset, clamped to ±14 hours, to find midnight at that fixed offset. The
@@ -26,9 +26,8 @@ messages in the chosen period gets its own grant. A message dated before the per
 An unused sequence number does not.
 
 Each resulting window is stored on `SyncMembershipSharedHistoryWindows` with the option that produced
-it and the change sequence of the `Added` event - "Изчислената граница се запазва за всички устройства."
-A `None` selection writes no window at all, which is exactly stage 07's behaviour, so a client that does
-not send the field changes nothing.
+it and the change sequence of the `Added` event, so every device gets the same boundary.
+A `None` selection, which is also what an absent field means, writes no window at all.
 
 The same transaction marks shared messages from other people logically **Seen** for the added member.
 For legacy messages, the new membership keeps the earliest Seen time across the person's memberships
@@ -39,28 +38,28 @@ Message rows and their keys are never touched.
 
 ## What a removal or a leave freezes
 
-`ChatMembershipService.FreezeAsync` already closed the stint's permitted range at the removal. Stage 08
-adds, in the same transaction and under the same chat lock:
+`ChatMembershipService.FreezeAsync` closes the stint's permitted range at the removal and writes, in the same
+transaction and under the same chat lock:
 
 - `SyncMembershipMetadataSnapshots` (+ `...Members`) - the chat's name/kind and the composition as of the
   exit: everyone still active, plus the departing member recorded as no longer taking part.
 - `SyncMembershipLegacyStatusSnapshots` - the public status of every permitted legacy message, for every
   recipient of it, so both the group proportions and the author's individual view stay rebuildable.
-  Stage 10 made that literal: a row is written for every person **entitled** to the message at the exit
+  A row is written for every person **entitled** to the message at the exit
   (author excluded), with null timestamps where that person had reached no status, so the row count is
   the proportion's denominator and not merely "who happened to have reported something"
   (`docs/recipient-status.md`, "Group proportions").
 
 Both exist because the live rows keep changing for the chat's remaining members: without the copies the
-archive would drift, and "Последващи съобщения, статуси, имена и промени в състава остават извън
-достъпа му" would be false.
+archive would drift, and the departed member would see statuses, names and composition changes from after
+the exit.
 
 ## Reading history: `Services/History/`
 
 `IChatHistoryService.ReadAsync` answers one bounded page of what the caller may read, newest first,
 keyset-paged by legacy message id:
 
-- authorization is `IChatAccessAuthority` (which composes the stage-06 fresh-start exclusion); a caller
+- authorization is `IChatAccessAuthority` (which composes the fresh-start exclusion, `docs/recovery-module.md`); a caller
   with no access gets the same 404 as for a chat that does not exist;
 - a message inside a window of an **Active** stint - including a newly shared period that overlaps an
   older archive - is answered with today's statuses; everything held only through an ended stint is
@@ -105,23 +104,19 @@ privately through `IChatHistoryService`. Reconnecting never changes frozen publi
 Three additive tables, no existing column changes, no backfill: `SyncMembershipSharedHistoryWindows`,
 `SyncMembershipLegacyStatusSnapshots`, `SyncArchiveDeviceDeliveries`. The first two are the
 legacy-stream counterparts of `SyncMembershipHistoryGrants` and
-`SyncMembershipMessageStatusSnapshots`, which are expressed over `SyncMessages` (stage 11+) and cannot
+`SyncMembershipMessageStatusSnapshots`, which are expressed over `SyncMessages` and cannot
 describe a window or a status over the legacy `Messages` table - `SyncMembershipHistoryGrants` in
 particular requires `FromMessageSequence > 0`, and a legacy message has no sequence at all.
 
-`SyncMembershipMetadataSnapshots`/`...Members` already existed (stage 02) and are written for the first
-time here.
-
-Like the inherited stage-02 constraint names, several of this migration's explicit FK/CHECK names exceed
+Several of this migration's explicit FK/CHECK names exceed
 PostgreSQL's 63-character identifier limit and are truncated at creation; the truncated prefixes are all
-distinct (verified in SQL).
+distinct.
 
 ## Concurrency and recovery
 
-- No new lock and no new lock order: every stage-08 write happens inside the existing
-  `AddMembersAsync`/`FreezeAsync` bodies, i.e. under the chat counter row this module already holds to
-  commit. Verified in SQL: two membership mutations on one chat still queue on that row (~2 s), and the
-  archive read + private confirmation never waits for it (~13 ms while it was held), with zero deadlocks.
+- Every write of a shared period or a snapshot happens inside `AddMembersAsync`/`FreezeAsync`, i.e. under the
+  chat counter row the membership module holds to commit. Two membership mutations on one chat queue on that
+  row; the archive read and the private confirmation never wait for it.
 - The period is resolved from the adder's windows **after** the chat lock is taken, so a concurrent
   removal of the adder either commits first (the add is then refused) or waits.
 - The status snapshot is taken in the same transaction as the freeze, so no status committed after the
@@ -140,8 +135,6 @@ distinct (verified in SQL).
 3. **`SyncMembershipMessageStatusSnapshots`** captures sequence-space statuses alongside the legacy
    snapshot. Both passes read up to 100 message headers at a time, flush the corresponding snapshots
    and detach those rows inside the same membership transaction.
-4. **Profile/unknown-identity filtering (stage 09)** — done: `Services/Contacts`'s `IProfileVisibility`
-   is the one resolver, and `GET /chat/history` now also carries stage 09's `canAuthorRevise`. The
-   history page and the frozen metadata snapshot still name participants by numeric id only, so any
-   later surface that renders those ids must route them through that resolver
-   (`docs/contacts-privacy.md`).
+4. **Profile/unknown-identity filtering.** `Services/Contacts`'s `IProfileVisibility` is the one resolver.
+   The history page and the frozen metadata snapshot name participants by numeric id only; a surface that
+   renders those ids must route them through that resolver (`docs/contacts-privacy.md`).

@@ -30,10 +30,6 @@ public sealed class SyncAccountProvisioningService : ISyncAccountProvisioningSer
 		db.SyncAccounts.Add(account);
 		db.SyncAccountCatalogCounters.Add(counter);
 
-		// The caller may own an open transaction (stage 07 provisions an account for every participant of
-		// the chat it is creating, inside that creation's own transaction). In PostgreSQL a failed
-		// statement aborts the whole transaction, so without a savepoint to roll back to, the recovery
-		// below could not run a single query - the "lost the race" path would raise 25P02 instead.
 		IDbContextTransaction? ambient = db.Database.CurrentTransaction;
 		if (ambient is not null)
 		{

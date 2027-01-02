@@ -1,7 +1,7 @@
 # Replicas, readiness and rollout
 
 How one API replica reports its health, leaves a rolling update without dropping its clients, and
-gives up part of its connections when replicas are added (MESSAGE_SYNC_ANALYSIS.md, plan/21).
+gives up part of its connections when replicas are added.
 
 ## Dependency health
 

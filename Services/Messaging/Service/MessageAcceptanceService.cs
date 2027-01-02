@@ -123,7 +123,6 @@ public sealed class MessageAcceptanceService(
 			return await RefuseChatAsync(identity, ct);
 		}
 
-		// Fresh start (plan/06): a new account context may never publish into the old context's chats.
 		if (await boundary.IsLegacyChatExcludedAsync(caller, legacyChatId, ct))
 		{
 			return await RefuseChatAsync(identity, ct);
@@ -245,9 +244,6 @@ public sealed class MessageAcceptanceService(
 		TrustCheckResult trust = await TrustedMutation.RunAsync(db, trustChecker, caller,
 			() => membership.LockMembershipAccountsAsync(legacyChatId, [], ct), async () =>
 		{
-			// The message, its key, its journal entries and its outbox row all point at SyncChats /
-			// SyncChatSequenceCounters, so a pre-stage-07 chat is projected first - the membership
-			// module's own lazy projection, under its own advisory lock.
 			try
 			{
 				await membership.EnsureProjectedAsync(legacyChatId, ct);
@@ -268,10 +264,6 @@ public sealed class MessageAcceptanceService(
 			// with an earlier time than the change it follows.
 			DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
-			// Consulted BEFORE any rights check: an own accepted operation is recognised after a
-			// membership change ("Удостоверена собствена приета операция се разпознава и след промяна на
-			// членството"), and a concurrent retry that lost the race for these locks observes the
-			// committed result here instead of accepting a second time.
 			if (await FindOwnAnswerAsync(identity, digest, ct) is OperationResult own)
 			{
 				answer = own;
@@ -425,17 +417,9 @@ public sealed class MessageAcceptanceService(
 
 		return string.Equals(stored.PackageDigest, digest, StringComparison.Ordinal)
 			? await DescribeStoredAsync(identity, stored, ct)
-			// "различен пакет със същата идентичност се отхвърля" - and the stored result is
-			// neither deleted nor replaced.
 			: new RejectedOperation(identity, OperationErrorCode.OperationConflict);
 	}
 
-	/// <summary>
-	/// The committed result as an <see cref="OperationResult"/>. An Accepted row is described from the
-	/// MESSAGE it points at, so a retry gets the original MessageId, creation instant and sequences -
-	/// including <c>OwnSendThroughSequence</c>, which IS that message's own MessageSequence and therefore
-	/// cannot move ("OwnSend запазва първоначалната граница при повторения").
-	/// </summary>
 	private async Task<OperationResult> DescribeStoredAsync(
 		OperationIdentity identity, SyncOperationResultEntity stored, CancellationToken ct)
 	{

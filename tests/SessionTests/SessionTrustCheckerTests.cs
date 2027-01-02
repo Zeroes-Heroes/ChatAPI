@@ -11,12 +11,6 @@ namespace SessionTests;
 [Collection(DatabaseCollection.Name)]
 public class SessionTrustCheckerTests(DatabaseFixture fixture)
 {
-	/// <summary>
-	/// `legacyUserId`/`localInstanceId`/`exp` default to values that make the "happy path" claims
-	/// well-formed and not-yet-expired, so every pre-existing test (which only varies
-	/// accountId/sessionId/deviceId/trustVersion) keeps exercising exactly the branch it always did,
-	/// not incidentally tripping over one of the three checks added for this stage's fix.
-	/// </summary>
 	private static ClaimsPrincipal Principal(
 		string? purpose, string? accountId, string? sessionId, string? deviceId, string? trustVersion,
 		string? legacyUserId = "1", string? localInstanceId = "inst-default", string? exp = null)
@@ -150,10 +144,6 @@ public class SessionTrustCheckerTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task CheckAsync_RejectsAnExpiredAccessToken_EvenWithEveryOtherClaimStillCorrect()
 	{
-		// The one gap this stage's fix closes: a SignalR hub only authenticates/authorizes once, at
-		// connect, so for a long-lived connection nothing else ever re-validates `exp` for a later
-		// frame - this checker must, using its own injected TimeProvider (not DateTime.UtcNow, so this
-		// is deterministic rather than racing the real clock).
 		await using AppDbContext db = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(db);
 		var (spki, _) = TestData.NewDeviceKey();
@@ -199,10 +189,6 @@ public class SessionTrustCheckerTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task CheckAsync_RejectsALegacySubjectMismatch()
 	{
-		// The token's NameIdentifier no longer corresponds to the account's own LegacyUserId - e.g. a
-		// forged/stale claim, or (defense in depth) a server-side identity remap this stage's own
-		// invariants never actually produce. Must fail the same as a revoked device, not be silently
-		// accepted because every session/device/trust-version field still matches.
 		await using AppDbContext db = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(db);
 		var (spki, _) = TestData.NewDeviceKey();

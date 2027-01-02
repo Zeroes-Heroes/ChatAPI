@@ -33,26 +33,6 @@ public readonly record struct PublicRecipientState(
 	SyncSeenReason? SeenReason,
 	long? SeenAcceptedSequence = null)
 {
-	/// <summary>
-	/// Folds one person's rows for one message. The earliest Received and first COMMITTED Seen win, which is the rule
-	/// the status model already states everywhere else: "the first device that proves it owns the
-	/// moment" for Received, and "the first accepted Seen transition fixes reason and time for good" for
-	/// Seen - so a later stint repeating a mark never moves a recorded time, and a person's public state
-	/// never goes backwards because a newer stint has not repeated an older mark.
-	///
-	/// SeenAcceptedSequence orders first acceptance even when a later offline observation has an earlier clock time.
-	/// Sequence zero retains the historical timestamp tie-break for marks predating observed Seen.
-	/// This is a read-side fold over facts that are immutable once set. It mutates nothing, it
-	/// invents no Seen (a mark is only taken when it carries its reason), and an empty set folds to the
-	/// explicit "nothing is known" state, which is the same answer the single-row readers gave before.
-	///
-	/// Seen WITHOUT Received is a legitimate v1 answer, not a defect to be papered over. A logical mark
-	/// (HistoryShared, OwnSend) says the person is treated as having read the message; it is no evidence
-	/// that any device of theirs ever stored and verified a copy, and plan/10 makes a durable, key-verified
-	/// write the condition for Received. So the two fields are folded independently and neither is derived
-	/// from the other here. (The LEGACY rows keep their own historical back-fill, which predates this rule
-	/// and is not re-litigated by this fold.)
-	/// </summary>
 	public static PublicRecipientState Fold(IEnumerable<PublicRecipientState> rows)
 	{
 		long version = 0;

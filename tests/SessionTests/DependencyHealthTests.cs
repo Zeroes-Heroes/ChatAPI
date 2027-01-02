@@ -21,11 +21,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace SessionTests;
 
-/// <summary>
-/// D-14: readiness needs PostgreSQL alone; Redis and the broker consumer, when configured, decide only the
-/// live path; draining turns both off. Redis is probed only at an unreachable address, so nothing is
-/// written to the shared Redis.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class DependencyHealthTests(DatabaseFixture fixture)
 {

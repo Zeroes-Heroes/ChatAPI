@@ -2,16 +2,6 @@ using System.Security.Claims;
 
 namespace Services.Sessions.Interface;
 
-/// <summary>
-/// The fresh-start boundary at the legacy surfaces. The legacy chat/message tables key on the legacy
-/// user id alone, so a NEW account context for the same phone would otherwise still read the old
-/// context's chats (plan/06-recovery.md: a new beginning is "без стара история"). This is the one place
-/// that answers "may this caller's context touch this legacy chat", used by the real reachable surfaces
-/// (<see cref="Services.Chat.Interface.IChatService"/> and the hub), not only by new sync tables.
-///
-/// For a first/only context - every account that has never done a fresh start - every method here is a
-/// no-op, so nothing about existing behaviour changes.
-/// </summary>
 public interface IAccountContextBoundary
 {
 	/// <summary>Legacy chat ids the caller's current context must not see, or an empty set when it is not a fresh-start context.</summary>

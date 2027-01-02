@@ -94,9 +94,6 @@ public sealed partial class MessageStatusService(
 		int senderLegacyUserId = sender.Id();
 		IReadOnlyList<ChatParticipantAccess> participants = await accessAuthority.DescribeParticipantsAsync(legacyChatId, ct);
 
-		// "Получателите се броят по хора, като подателят е изключен" - everyone whose own windows permit
-		// this exact message, author excluded. A member added later is not in it; a removed member whose
-		// archive covers the message still is.
 		ChatParticipantAccess[] recipients = [.. participants
 			.Where(p => p.LegacyUserId != senderLegacyUserId && p.Access.PermitsMessageAt(message.CreatedAt))];
 
@@ -121,9 +118,6 @@ public sealed partial class MessageStatusService(
 			await IncrementUnreadAsync(stintId, SyncChatIdentity.IdOf(legacyChatId), message, ct);
 		}
 
-		// "При първия успешен commit на собствено ново съобщение по-старите входящи в текущия разрешен
-		// обхват на чата се маркират логически прочетени за подателя." The boundary is this message's own
-		// creation instant, so later incoming messages stay unread.
 		IReadOnlyList<RecipientStatusMark> ownSend = await MarkOwnSendSeenAsync(
 			sender, senderAccess, legacyChatId, message.CreatedAt, syncBoundary: null, markedSyncMessageIds: null, ct);
 
@@ -164,10 +158,6 @@ public sealed partial class MessageStatusService(
 			{
 				state.LatestUnreadCreatedAtUtc = message.CreatedAtUtc;
 			}
-			// Part 4d: this transaction has already allocated the message's own ChangeSequence, so the
-			// marker lands at or above it - which is precisely the fact a reader needs to know that this
-			// count includes this message ("arrival position <= marker"), and the reason the arrival
-			// position needs no field of its own: it IS the message's published version.
 			state.AccountedThroughChangeSequence = await CommittedChangeSequenceAsync(message.ChatId, ct);
 			state.Version++;
 			state.AccountedThroughUnreadVersion = state.Version;
@@ -191,17 +181,11 @@ public sealed partial class MessageStatusService(
 		return new NewMessageStatusEffects(recipientCount, ownSend, unreadChanged, ownSendSyncMessageIds);
 	}
 
-	/// <summary>
-	/// The sender's own older v1 incoming messages, strictly BELOW this message's own sequence, inside
-	/// its current (non-frozen) ranges. Produces nothing to publish: live delivery of a v1 status change
-	/// is the journal's and stage 12's business, not the legacy status event's.
-	/// </summary>
 	private async Task MarkOwnSendSeenInSequenceSpaceAsync(
 		string stintId, string accountId, ChatAccess access, SyncMessageEntity message, List<string> markedMessageIds, CancellationToken ct)
 	{
 		foreach (UnreadMessage earlier in await UnseenSyncInCurrentRangesAsync(access, message.ChatId, accountId, stintId, ct))
 		{
-			// "Повторението на операцията запазва същата граница; по-късните входящи остават непрочетени."
 			if (earlier.MessageSequence >= message.MessageSequence)
 			{
 				continue;
@@ -218,10 +202,6 @@ public sealed partial class MessageStatusService(
 			// allocation per marked message.
 			await ApplyFirstSyncSeenAsync(state, message.CreatedAtUtc, SyncSeenReason.OwnSend,
 				message.ChangeSequence, null, ct);
-			// Deliberately NO ReceivedAtUtc: replying is proof that this person READ the older message on
-			// some device, not proof that the server ever got a durable, key-verified copy confirmation
-			// from one. "Received изисква устойчив запис, ключ и успешна криптографска проверка" - only a
-			// real Received receipt, or an OBSERVED Seen, may set the public Received.
 			state.Version++;
 			markedMessageIds.Add(earlier.Id);
 		}
@@ -369,9 +349,6 @@ public sealed partial class MessageStatusService(
 			}
 		}
 
-		// Deliberately no unread change: "Споделените стари съобщения се маркират логически Seen за
-		// новия участник, без unread и известия за ново входящо" - the new stint's counter starts at zero
-		// and this marking must not move it in either direction.
 		return Group(applied);
 	}
 
@@ -392,9 +369,6 @@ public sealed partial class MessageStatusService(
 
 		string[] chatIds = [.. legacyChatIds.Select(SyncChatIdentity.IdOf)];
 
-		// Only the CURRENT (active) stint's counter: a frozen archive's unread is its own stint's row and
-		// is excluded from the current state ("Непрочетеното само в замразения архив след rejoin се
-		// изключва от текущия unread и sync приоритета").
 		var counters = await db.SyncUnreadStates.AsNoTracking()
 			.Where(u => chatIds.Contains(u.ChatId)
 				&& u.Membership.AccountId == accountId
@@ -485,8 +459,6 @@ public sealed partial class MessageStatusService(
 				}
 
 				MessageStatusEntity? received = rows.FirstOrDefault(s => s.Status == MessageStatus.Received);
-				// A pre-stage-10 row carries no reason at all, and one is not invented here: the legacy
-				// log never recorded WHY something was seen.
 				statuses.Add(new RecipientStatus(recipient, state?.ReceivedAtUtc ?? received?.Timestamp, seen?.Timestamp, SeenReason: null));
 			}
 
@@ -571,9 +543,6 @@ public sealed partial class MessageStatusService(
 
 		if (window.MembershipId is null)
 		{
-			// A chat with no membership projection (created before stage 07) has no stint to key a logical
-			// row by. Its legacy marks keep working exactly as they did, so this is an honest degradation
-			// rather than a silent loss: the public projection is written, nothing new-model is.
 			return await ApplyLegacyOnlyAsync(caller, message, receipt, now, applied, ct);
 		}
 
@@ -584,10 +553,6 @@ public sealed partial class MessageStatusService(
 		bool isOwnMessage = message.SenderId == caller.Id();
 		if (isOwnMessage || window.IsFrozen || receipt.Kind == ReceiptKind.CiphertextStored)
 		{
-			// Private progress only. An author is not its own recipient (it is excluded from every
-			// proportion), a frozen archive's public marks are fixed at the removal
-			// ("Публичните отметки и unread в замразения чат остават непроменени"), and stored ciphertext
-			// is explicitly not readiness ("Записването само на ciphertext се отчита отделно").
 			return new MessageReceiptOutcome(
 				message.Id,
 				changed ? ReceiptDisposition.Applied : ReceiptDisposition.AlreadyApplied,
@@ -617,13 +582,6 @@ public sealed partial class MessageStatusService(
 			state.Version);
 	}
 
-	/// <summary>
-	/// The pre-stage-07 chat fallback: no stint exists, so the legacy log is both the projection and the
-	/// whole state. It is applied with exactly the monotonicity of the projected path - the pair's rows
-	/// are read first, a recorded Seen already implies the person has the message, and only a real
-	/// transition publishes anything - so a retried or late receipt can neither duplicate a row nor move
-	/// the author's view backwards.
-	/// </summary>
 	private async Task<MessageReceiptOutcome> ApplyLegacyOnlyAsync(
 		ClaimsPrincipal caller, LegacyMessage message, MessageReceipt receipt, DateTime now, List<AppliedMark> applied, CancellationToken ct)
 	{
@@ -714,8 +672,6 @@ public sealed partial class MessageStatusService(
 
 	private static bool ApplyReceived(SyncLegacyMessageRecipientStateEntity state, DateTime now)
 	{
-		// "На автора „Изпратено“ за даден получател се показва след Received от поне едно негово
-		// устройство" - the first device that proves it owns the moment; later devices change nothing.
 		if (state.ReceivedAtUtc is not null)
 		{
 			return false;
@@ -730,8 +686,6 @@ public sealed partial class MessageStatusService(
 	{
 		if (state.SeenAtUtc is not null)
 		{
-			// "Следващите device Seen записи запазват този общ час" - a second device's observation never
-			// replaces the fixed one, and never decrements unread again.
 			return false;
 		}
 
@@ -751,15 +705,6 @@ public sealed partial class MessageStatusService(
 		state.Version++;
 	}
 
-	/// <summary>
-	/// The sender's own older incoming messages, inside its CURRENT windows only - "Замразеният архив
-	/// извън новосподеления период запазва статусите си".
-	/// </summary>
-	/// <param name="syncBoundary">
-	/// Set only for a v1 send: the accepted message, whose own <c>MessageSequence</c> is the boundary for
-	/// the sequence-space half of the same marking. Both halves and the single unread recomputation that
-	/// follows them stay in one place, because a stint has exactly one counter covering both spaces.
-	/// </param>
 	private async Task<IReadOnlyList<RecipientStatusMark>> MarkOwnSendSeenAsync(
 		ClaimsPrincipal sender, ChatAccess access, int legacyChatId, DateTime boundaryUtc,
 		SyncMessageEntity? syncBoundary, List<string>? markedSyncMessageIds, CancellationToken ct)
@@ -777,8 +722,6 @@ public sealed partial class MessageStatusService(
 		{
 			if (message.CreatedAt >= boundaryUtc)
 			{
-				// "Повторението на операцията запазва същата граница; по-късните входящи остават
-				// непрочетени."
 				continue;
 			}
 
@@ -810,11 +753,6 @@ public sealed partial class MessageStatusService(
 		return Group(applied);
 	}
 
-	/// <summary>
-	/// Incoming messages inside this caller's still-open windows that carry no logical Seen yet. The
-	/// legacy log is consulted as well, so a message this person read before stage 10 is not resurrected
-	/// as unread by the new model.
-	/// </summary>
 	private async Task<IReadOnlyList<LegacyMessage>> UnseenInCurrentWindowsAsync(
 		ChatAccess access, int legacyChatId, int legacyUserId, string accountId, CancellationToken ct)
 	{
@@ -845,15 +783,6 @@ public sealed partial class MessageStatusService(
 		return [.. candidates.Where(m => current.Any(w => w.Contains(m.CreatedAt)))];
 	}
 
-	/// <summary>
-	/// The unread counter of this caller's CURRENT stint, recomputed from what it actually still has
-	/// unread. Deriving it (instead of decrementing) is what makes "намалява еднократно" true under a
-	/// retried receipt, two devices reporting at once, and a restart in between: the value cannot drift.
-	///
-	/// Both message spaces are counted into the ONE counter the stint has: a chat holds legacy rows
-	/// written before stage 11 and v1 rows written after it, and recomputing from only one of them would
-	/// silently erase the other's contribution. Each space keeps its own pair of pointers.
-	/// </summary>
 	private async Task RecomputeUnreadAsync(
 		ChatAccess access, int legacyChatId, int legacyUserId, string accountId, CancellationToken ct)
 	{
@@ -898,20 +827,6 @@ public sealed partial class MessageStatusService(
 		state.AccountedThroughUnreadVersion = state.Version;
 	}
 
-	/// <summary>
-	/// Part 4d: the chat's highest COMMITTED change position as this transaction sees it - the exact
-	/// marker <see cref="SyncUnreadStateEntity.AccountedThroughChangeSequence"/> records.
-	///
-	/// Correct only because of where it is called from: every writer of an unread row already holds the
-	/// chat's <c>SyncChatSequenceCounters</c> row (taken <c>FOR UPDATE</c> by
-	/// <see cref="IChatAccessAuthority.LockChatAndAuthorizeAsync"/>, or by the allocator itself), so no
-	/// other transaction can hold an uncommitted allocation at this moment, and this transaction's own
-	/// allocations are included. <c>NextChangeSequence - 1</c> is therefore literally "every position at
-	/// or below this one has committed, and none above it exists".
-	///
-	/// <c>AsNoTracking</c> on purpose: the allocator updates this row through a raw command on the same
-	/// transaction, which a tracked entity would not reflect.
-	/// </summary>
 	private async Task<long?> CommittedChangeSequenceAsync(string chatId, CancellationToken ct)
 	{
 		long? next = await db.SyncChatSequenceCounters.AsNoTracking()
@@ -937,11 +852,6 @@ public sealed partial class MessageStatusService(
 		state.OldestUnreadLegacyMessageId ??= message.Id;
 		state.LatestUnreadLegacyMessageId = message.Id;
 		state.LatestUnreadCreatedAtUtc = message.CreatedAt;
-		// Part 4d. A legacy message has no change-stream position of its own, and that is exactly why the
-		// marker still moves here: the statement it makes is about the CHANGE STREAM ("this count accounts
-		// for every change-stream commit at or below this position"), and raising it over a legacy
-		// increment keeps that statement true rather than leaving it understated - which is the direction
-		// that would let a reader keep subtracting a reading the server had already subtracted.
 		state.AccountedThroughChangeSequence = await CommittedChangeSequenceAsync(chatId, ct);
 		state.Version++;
 		state.AccountedThroughUnreadVersion = state.Version;

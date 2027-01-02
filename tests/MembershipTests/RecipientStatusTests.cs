@@ -15,13 +15,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/10-recipient-status.md against a real PostgreSQL and the real services: stored ciphertext,
-/// readiness and a device's own observation are kept apart from the person's logical state; the first
-/// accepted Seen fixes reason and time and takes the message out of unread exactly once; a late
-/// receipt that no longer applies ends with a final answer; and the group proportions count the people
-/// entitled to that exact message, the author excluded.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class RecipientStatusTests(DatabaseFixture fixture)
 {
@@ -80,8 +73,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 			group.Second.Principal, group.Chat.Id, [new MessageReceipt(message.Id, ReceiptKind.CiphertextStored)]);
 
 		Assert.Equal(ReceiptDisposition.Applied, Assert.Single(result.Data.Outcomes).Disposition);
-		// "Записването само на ciphertext се отчита отделно": the device row moves, the person's state
-		// does not, and the author is told nothing.
 		Assert.Empty(result.Data.Marks);
 		Assert.Empty(await db.SyncLegacyMessageRecipientStates.AsNoTracking()
 			.Where(s => s.LegacyMessageId == message.Id).ToListAsync());
@@ -111,8 +102,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 		Result<ReceiptBatchResult> result = await context.Statuses(db).AcceptReceiptsAsync(
 			otherDevice.Principal, group.Chat.Id, [new MessageReceipt(message.Id, ReceiptKind.Received)]);
 
-		// The new device's own row is created ("Ново устройство доказва собствената си доставка"), while
-		// the person's logical state keeps the moment its first device proved.
 		Assert.Equal(ReceiptDisposition.Applied, Assert.Single(result.Data.Outcomes).Disposition);
 		Assert.Equal(2, await db.SyncLegacyMessageDeviceStates.AsNoTracking()
 			.CountAsync(s => s.LegacyMessageId == message.Id));
@@ -195,7 +184,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 		Result<ReceiptBatchResult> result = await context.Statuses(db).AcceptReceiptsAsync(
 			group.Second.Principal, group.Chat.Id, [new MessageReceipt(message.Id, ReceiptKind.Seen)]);
 
-		// "Публичните отметки и unread в замразения чат остават непроменени."
 		Assert.Equal(ReceiptDisposition.Applied, Assert.Single(result.Data.Outcomes).Disposition);
 		Assert.Empty(result.Data.Marks);
 		Assert.Empty(await db.SyncLegacyMessageRecipientStates.AsNoTracking()
@@ -317,7 +305,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 
 		SyncLegacyMessageRecipientStateEntity state = await RecipientStateAsync(db, group, group.Outsider, older.Id);
 		Assert.Equal(SyncSeenReason.HistoryShared, state.SeenReason!.Value);
-		// "без unread и известия за ново входящо"
 		Assert.Equal(0L, await UnreadOfAsync(context, db, group, group.Outsider));
 	}
 
@@ -440,8 +427,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 		Assert.True((await context.Membership(db).AddMembersAsync(
 			group.Founder.Principal, group.Chat.Id, [group.Second.LegacyUserId])).IsSuccess);
 
-		// "Непрочетеното само в замразения архив след rejoin се изключва от текущия unread": the new
-		// stint starts with no counter of its own at all, and the old one's rows are untouched.
 		IReadOnlyDictionary<int, long> rejoined = await context.Statuses(db).UnreadCountsAsync(group.Second.Principal, [group.Chat.Id]);
 		Assert.True(!rejoined.ContainsKey(group.Chat.Id) || rejoined[group.Chat.Id] == 0);
 
@@ -521,8 +506,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 
 		TestMember author = await context.CreateMemberAsync(db);
 		TestMember reader = await context.CreateMemberAsync(db);
-		// Deliberately NOT projected: a chat that predates stage 07 has no stint to key a logical row by,
-		// so the legacy MessagesStatus log is both the projection and the whole state there.
 		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(
 			db, "Legacy", author.LegacyUserId, reader.LegacyUserId);
 
@@ -584,8 +567,6 @@ public class RecipientStatusTests(DatabaseFixture fixture)
 		MessageEntity message = await SendThroughTheChatAsync(context, db, group, group.Founder, "hello");
 		Assert.Equal(2, (await context.Statuses(db).DescribeAsync(group.Chat.Id, [message.Id]))[message.Id].RecipientCount);
 
-		// The third member starts over (plan/06): its account context ends while its stint rows stay
-		// exactly where they are - that context can never read this chat again.
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		SyncAccountEntity superseded = await db.SyncAccounts.SingleAsync(a => a.Id == group.Third.Account.Id);
 		superseded.EndedAtUtc = context.Clock.GetUtcNow().UtcDateTime;

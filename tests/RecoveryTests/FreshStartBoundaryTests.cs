@@ -10,10 +10,6 @@ using Xunit;
 
 namespace RecoveryTests;
 
-/// <summary>
-/// "Ново начало със същия номер": a new account context for the same phone, with the old context's
-/// legacy chats out of reach at the surfaces that actually serve them.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class FreshStartBoundaryTests(DatabaseFixture fixture)
 {
@@ -107,7 +103,6 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 		IAccountContextBoundary boundary = new AccountContextBoundary(db, new StubConnections());
 		LegacyRecipients delivery = await boundary.ResolveLegacyRecipientsAsync([account.LegacyUserId], chat.Id);
 
-		// Exactly the pre-stage-06 behaviour: plain user-id fan-out, no per-connection work at all.
 		Assert.Equal([account.LegacyUserId], delivery.UserIds);
 		Assert.Empty(delivery.ConnectionIds);
 	}
@@ -160,7 +155,6 @@ public class FreshStartBoundaryTests(DatabaseFixture fixture)
 			[other.LegacyUserId],
 			await boundary.NotifiableLegacyUserIdsAsync([old.LegacyUserId, other.LegacyUserId], oldChat.Id));
 
-		// A chat created after the fresh start notifies everyone, exactly as before stage 06.
 		ChatEntity newChat = await CreateLegacyChatAsync(db, user, peer);
 		Assert.Equal(
 			[old.LegacyUserId, other.LegacyUserId],

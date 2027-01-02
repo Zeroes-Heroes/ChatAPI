@@ -203,12 +203,6 @@ public sealed class LiveDeliveryService(
 
 	// ---------------------------------------------------------------- statuses
 
-	/// <summary>
-	/// The public per-person mark. Its audience is re-derived from CURRENT rights, exactly like a
-	/// message's, and then narrowed: a frozen archive is resolved at its own snapshot and must not receive
-	/// anything that happened after it was frozen ("Последващи съобщения, статуси ... остават извън
-	/// достъпа му"), so only still-open stints are addressed.
-	/// </summary>
 	private async Task<DeliveryOutcome> DeliverRecipientStateAsync(
 		SyncOutboxEntity row, SyncMessageEntity message, int legacyChatId, CancellationToken ct)
 	{
@@ -298,9 +292,6 @@ public sealed class LiveDeliveryService(
 			return DeliveryOutcome.Delivered(0);
 		}
 
-		// The stint the row itself recorded: confirming the download of an ARCHIVE is exactly the case this
-		// private record exists for ("Техническото потвърждение за сваляне на архив на ново устройство
-		// обновява частния device sync запис") - but that confirmation is a durable write, not a live hop.
 		var stint = await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.Id == deviceRow.MembershipId && m.ChatId == message.ChatId)
 			.Select(m => new { m.RightsVersion, m.State })

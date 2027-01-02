@@ -55,14 +55,6 @@ public sealed class ChatHistoryService(
 		IQueryable<MessageEntity> scan = db.Messages.AsNoTracking()
 			.Where(m => m.ChatId == legacyChatId && (beforeMessageId == null || m.Id < beforeMessageId));
 
-		// "Skip what this device already stored" has to happen IN the scan, not after it: a restore that
-		// scans pageSize ids and then throws the confirmed ones away spends its whole page budget
-		// re-reading what it already has, so an archive longer than that budget never reaches its older
-		// messages. Pre-filtering is only EQUIVALENT to the per-message rule below while the caller holds
-		// no open window at all - then every window is frozen, so "has a private record" and "frozen and
-		// has a private record" select the same rows. With an open window (a rejoin whose newly shared
-		// period overlaps the old archive) the post-filter below stays the only judge, and the overlap is
-		// answered with today's state as the stage requires.
 		if (missingOnThisDeviceOnly && !string.IsNullOrEmpty(localInstanceId) && frozenStints.Length > 0
 			&& access.Windows.All(w => w.IsFrozen))
 		{
@@ -100,9 +92,6 @@ public sealed class ChatHistoryService(
 
 		IReadOnlyDictionary<int, MessageStatusSummary> resolved = await ResolveStatusesAsync(legacyChatId, permitted, ct);
 
-		// Stage 09: the author rights a future edit/delete will need, decided by the one authority rather
-		// than by each surface comparing sender ids. A frozen window still produces them - that is the
-		// "собствено съобщение в архив" case.
 		IReadOnlySet<int> revisable = authorship.RevisableByAuthor(
 			caller, access, [.. permitted.Select(m => new AuthoredMessage(m.Id, m.SenderId, m.CreatedAt))]);
 
@@ -240,13 +229,6 @@ public sealed class ChatHistoryService(
 			.ToListAsync(ct)];
 	}
 
-	/// <summary>
-	/// Two resolution rules, unchanged in spirit from stage 08: a frozen window answers from its own
-	/// stint's snapshot ("Резолюцията на архивните метаданни и статуси е към посочения snapshot, не към
-	/// днешното състояние"), everything else from today's state. Stage 10 makes the second half the
-	/// status module's answer rather than a second reading of the legacy log, and adds the proportions'
-	/// denominator - the people with the right to each message, author excluded.
-	/// </summary>
 	private async Task<IReadOnlyDictionary<int, MessageStatusSummary>> ResolveStatusesAsync(
 		int legacyChatId,
 		IReadOnlyList<(int Id, int SenderId, string Content, DateTime CreatedAt, LegacyHistoryWindow Window)> permitted,
@@ -295,11 +277,6 @@ public sealed class ChatHistoryService(
 				.Where(s => stintOf.TryGetValue(s.LegacyMessageId, out string? stint) && string.Equals(stint, s.MembershipId, StringComparison.Ordinal))
 				.GroupBy(s => s.LegacyMessageId))
 			{
-				// The archive's own denominator. The freeze writes one row per person ENTITLED to that
-				// message back then - including the ones that had reached no status at all, whose row
-				// carries two null timestamps (ChatMembershipService.CaptureLegacyStatusArchiveAsync) - so the row
-				// count IS "хората с право върху съответното съобщение". The author is excluded here as
-				// well as there: a stray self-status row must not inflate a proportion.
 				int senderId = senderOf.TryGetValue(byMessage.Key, out int sender) ? sender : 0;
 				result[byMessage.Key] = new MessageStatusSummary(
 					byMessage.Select(s => s.RecipientLegacyUserId).Where(id => id != senderId).Distinct().Count(),
@@ -317,10 +294,6 @@ public sealed class ChatHistoryService(
 	/// <summary>What one message's statuses resolved to, before they are put on the page.</summary>
 	private sealed record MessageStatusSummary(int RecipientCount, IReadOnlyList<ChatHistoryStatus> Statuses);
 
-	/// <summary>
-	/// The legacy-shaped projection of one person's logical state: Seen implies Received, so the page
-	/// carries the highest one reached, exactly as the pre-stage-10 log did.
-	/// </summary>
 	private static ChatHistoryStatus ToStatus(RecipientStatus status) =>
 		status.SeenAtUtc is DateTime seenAt
 			? new ChatHistoryStatus(status.RecipientLegacyUserId, MessageStatus.Seen, seenAt)

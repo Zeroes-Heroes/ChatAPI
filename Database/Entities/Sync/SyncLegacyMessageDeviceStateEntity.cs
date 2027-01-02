@@ -1,25 +1,5 @@
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// The PHYSICAL progress of one SQLite copy for one legacy message - the stage-10 counterpart of
-/// <see cref="SyncMessageDeviceStateEntity"/> over the legacy <c>Messages</c> table.
-///
-/// Three distinct facts, deliberately not collapsed into one
-/// (plan/10-recipient-status.md: "Разделят се записан ciphertext, готовност за четене и реално
-/// наблюдавано Seen на устройство от логическото състояние на получателя"):
-/// <list type="bullet">
-/// <item><see cref="CiphertextStoredAtUtc"/> - the package is on disk, but not yet readable (no key /
-/// not yet verified). Alone it never produces a logical Received.</item>
-/// <item><see cref="ReceivedAtUtc"/> - durable write plus, from stage 11, an available key and a
-/// successful signature/decrypt check.</item>
-/// <item><see cref="ObservedSeenAtUtc"/> - this device really observed the message. The person's
-/// logical Seen is a separate row and keeps its first accepted time.</item>
-/// </list>
-///
-/// Keyed by LocalInstanceId (one SQLite copy), which is what makes "Ново устройство доказва собствената
-/// си доставка" true: a newly authorized device - or the same device after its data was cleared - has
-/// no row here even though the person's public marks say the message arrived long ago.
-/// </summary>
 public class SyncLegacyMessageDeviceStateEntity
 {
 	public SyncLegacyMessageDeviceStateEntity(

@@ -11,9 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // One additive table; no existing column changes and no backfill. Stage 11's acceptance path
-            // verifies a signed package against THIS registry and nothing else, so an empty table simply
-            // means no author context has been published yet - never a package accepted unverified.
             migrationBuilder.CreateTable(
                 name: "SyncAuthorKeys",
                 columns: table => new

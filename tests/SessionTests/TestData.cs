@@ -6,7 +6,6 @@ using Database.Enums.Sync;
 
 namespace SessionTests;
 
-/// <summary>Minimal seeding helpers for this suite - a separate copy from ServerDataTests/KeyModuleTests's own TestData.cs, per this task's "keep inherited test projects untouched" convention.</summary>
 internal static class TestData
 {
 	public static string NewId(string prefix) => $"{prefix}-{Guid.NewGuid():N}";

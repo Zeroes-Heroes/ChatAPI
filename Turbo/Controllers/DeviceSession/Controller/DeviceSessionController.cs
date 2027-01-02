@@ -12,22 +12,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace Turbo.Controllers.DeviceSession.Controller;
 
-/// <summary>
-/// Stage 05 device/session endpoints (plan/05-device-sessions.md). Deliberately thin - every action
-/// composes one of the focused Services/Sessions primitives/coordinators and translates its outcome
-/// into an HTTP response; no business rule lives in this file. The enrollment pair uses the narrow
-/// "Bootstrap" policy (legacy SMS/PIN credential only, no session yet); the refresh pair is
-/// [AllowAnonymous] because a session legitimately needs to refresh after its access token has expired
-/// (account/device/session are always resolved server-side from SessionId, never trusted from the
-/// request - see <see cref="ISessionRefreshCoordinator"/>); the device list, revoke and logout
-/// require the default app-session policy, since only an already-trusted device may see or revoke its
-/// siblings or log itself out.
-///
-/// Authorization is declared per action, with no class-level [Authorize] (stage 06 fix): ASP.NET Core
-/// ANDs controller and action policies, and this project's app-session and bootstrap requirements are
-/// mutually exclusive token purposes - a class-level default policy made the enrollment pair
-/// unreachable for the bootstrap tokens it exists to serve.
-/// </summary>
 [ApiController]
 [Route("device-session")]
 public class DeviceSessionController(
@@ -189,9 +173,6 @@ public class DeviceSessionController(
 		IReadOnlyList<string> endedSessionIds;
 		try
 		{
-			// RevokeDeviceAsync commits its own transaction internally (see its own doc comment) - no
-			// further db.SaveChangesAsync() is needed or correct here; this controller has no other
-			// tracked changes of its own.
 			endedSessionIds = await trustService.RevokeDeviceAsync(
 				db, accountId, actingDeviceRegistrationId, long.Parse(actingTrustVersionClaim),
 				request.TargetDeviceRegistrationId, timeProvider.GetUtcNow().UtcDateTime, actingSessionId, ct);

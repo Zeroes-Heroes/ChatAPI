@@ -23,12 +23,6 @@ using static MembershipTests.SyncHistoryApiTests;
 
 namespace MembershipTests;
 
-/// <summary>
-/// Block 6 of the v1 surface against a real PostgreSQL and the real services: the author's recipient
-/// set per message (MESSAGE_SYNC_ANALYSIS:45), the per-account send right of a chat with its journal
-/// change when a personal block or contact removal flips it (:125-129), and member identities under the
-/// unknown rule (:129).
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 {
@@ -184,8 +178,6 @@ public class SyncRecipientsAndCapabilitiesTests(DatabaseFixture fixture)
 			new MembershipScope(stint.ChatId, stint.Id, stint.RightsVersion.ToString()),
 			reported.Message.MessageId, ReceiptKind.Received, null))).IsSuccess);
 
-		// The third member starts over (plan/06) and its fresh context is in no chat: the old context keeps
-		// its stint and its reported row.
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		await new SyncAccountProvisioningService().StartNewAccountContextAsync(
 			db, await fixture.BootstrapAsync(group.Third.LegacyUserId), $"fresh-{Guid.NewGuid():N}", context.Clock.GetUtcNow().UtcDateTime);

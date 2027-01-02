@@ -215,9 +215,6 @@ public sealed class SyncSessionService(
 			return [];
 		}
 
-		// Fresh start (plan/06): a chat this context is excluded from is not its history at all. The
-		// projection already refuses to create such a stint; this keeps the catalog identical to every
-		// other surface's answer even for a stint that predates the exclusion.
 		HashSet<string> excluded = [.. (await db.SyncLegacyContextExclusions.AsNoTracking()
 			.Where(e => e.AccountId == accountId)
 			.Select(e => e.LegacyChatId)
@@ -257,10 +254,6 @@ public sealed class SyncSessionService(
 					Rank = priorityRank.TryGetValue(s.ChatId, out int rank) ? rank : int.MaxValue,
 					Activity = lastActivity.TryGetValue(s.ChatId, out DateTime at) ? at : s.CreatedAtUtc,
 				})
-				// Priority chats first, in priority order; the rest by their own most recent activity,
-				// which is the "наборът се допълва с последните активни чатове" order. A chat's stints stay
-				// adjacent (same chat key), oldest stint first, so an archive and its successor are
-				// enumerated together.
 				.OrderBy(x => x.Rank)
 				.ThenByDescending(x => x.Activity)
 				.ThenBy(x => x.Stint.ChatId, StringComparer.Ordinal)
@@ -278,13 +271,6 @@ public sealed class SyncSessionService(
 		];
 	}
 
-	/// <summary>
-	/// The up-to-ten priority chats: "Приоритетът се определя от най-скорошното входящо логически
-	/// непрочетено съобщение за потребителя в сървърното състояние... Сравнението е по CreatedAtUtc, с
-	/// MessageId при равенство. Когато тези чатове са под 10, наборът се допълва с последните активни без
-	/// повторения." Only the CURRENT (active) stint's counter takes part, so unread left behind in a
-	/// frozen archive after a rejoin never drives the priority.
-	/// </summary>
 	private async Task<IReadOnlyList<string>> SelectPriorityChatsAsync(
 		string accountId, string[] chatIds, Dictionary<string, DateTime> activity, CancellationToken ct)
 	{
@@ -326,11 +312,6 @@ public sealed class SyncSessionService(
 		return priority;
 	}
 
-	/// <summary>
-	/// The most recent message instant per chat, over BOTH message spaces: a chat may hold legacy rows
-	/// written before stage 11 and sequence-space rows written after it, and "latest active" is one fact
-	/// about the chat, not two.
-	/// </summary>
 	private async Task<Dictionary<string, DateTime>> LastActivityAsync(string[] chatIds, CancellationToken ct)
 	{
 		Dictionary<string, DateTime> activity = new(StringComparer.Ordinal);

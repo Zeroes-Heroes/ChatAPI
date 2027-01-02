@@ -1,13 +1,12 @@
-# Recovery and device approval, server side (stage 06)
+# Recovery and device approval, server side
 
-Stage 06 only (plan/06-recovery.md). Adds `Services/Recovery/` (recovery envelope storage + the
-bootstrap recovery route), extends `Services/Sessions/` with approval grants, author-key handoff and the
-fresh-start boundary, and adds `Turbo/Controllers/Recovery/`. Message acceptance, sync and membership
-remain out of scope.
+`Services/Recovery/` owns recovery envelope storage and the bootstrap recovery route; `Services/Sessions/` owns
+approval grants, author-key handoff and the fresh-start boundary; the endpoints are in
+`Turbo/Controllers/Recovery/`.
 
 ## Two ways back in, one trust decision
 
-`MESSAGE_SYNC_ANALYSIS.md:153` offers the recovery secret **or** an approval from another trusted device.
+An untrusted device gets in with the recovery secret **or** an approval from another trusted device.
 Both end at the same owner of the rule, `DeviceTrustService.TryTrustPendingDeviceAsync`:
 
 | account state | approval | recovery proof |
@@ -91,7 +90,7 @@ recover none of the authorship created since. `SyncAuthorKeyEscrows` closes that
 The approving and requesting devices have no channel between them, so the server carries the approval:
 `SyncDeviceApprovalGrants` (PK = the challenge id). The signature itself binds challenge, purpose,
 account, requesting device, its key id and SPKI, nonce and expiry; the requesting **local instance** is
-bound through the challenge row (`SyncDeviceChallenges.LocalInstanceId`, new in this stage) because the
+bound through the challenge row (`SyncDeviceChallenges.LocalInstanceId`) because the
 pinned v1 array has no field for it. Registration re-compares the grant against the challenge it actually
 consumed, re-verifies the signature against the approver's *current* key, and claims the grant with a
 single conditional `UPDATE` (replay-safe). Approval locks the account and then the challenge until the
@@ -136,8 +135,7 @@ because SignalR addresses users by legacy id - recipient-side delivery (`Resolve
 switches an affected phone to per-connection targeting). Push is the same problem without a connection
 to target: the push dispatcher addresses a person's CURRENT context only, and `NotifiableLegacyUserIdsAsync`
 drops any phone whose current context excludes the chat (docs/push.md). An ended context has no live
-session left either way, so nothing legitimate is lost. For every account that never started over, all of this is empty and behaviour is
-unchanged.
+session left either way, so nothing legitimate is lost. For every account that never started over, all of this is empty.
 
 `POST /recovery/new-context` is **idempotent per the caller's own operation id**. The device mints and
 durably stores that id before it sends the request (`Services/Recovery/PendingFreshStart.ts`), and the
@@ -175,8 +173,8 @@ the old context's content - the fail-closed side of that limitation.
 
 ## Logout
 
-`POST /device-session/logout` (app session, no body) logs the caller's own device out
-(MESSAGE_SYNC_ANALYSIS.md:91-95). `DeviceTrustService.LogOutDeviceAsync`, in one transaction that locks
+`POST /device-session/logout` (app session, no body) logs the caller's own device out.
+`DeviceTrustService.LogOutDeviceAsync`, in one transaction that locks
 account → device → sessions:
 
 - ends every live session of the registration and clears its refresh capability;
@@ -194,14 +192,14 @@ the barrier is down, never `Blocked` because of a logout.
 
 Both recovery-relevant controllers declare authorization **per action**, with no class-level
 `[Authorize]`: ASP.NET Core ANDs controller and action policies, and this project's app-session and
-bootstrap requirements demand mutually exclusive token purposes, so a class-level default policy made
-every bootstrap endpoint unreachable. This also fixed the inherited `DeviceSessionController`.
-`AllowAnonymous` is not used to work around it anywhere.
+bootstrap requirements demand mutually exclusive token purposes, so a class-level default policy would
+make every bootstrap endpoint unreachable. `DeviceSessionController` follows the same rule.
 
 | endpoint | policy |
 | --- | --- |
-| `GET/POST /recovery/envelope`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack`, `GET /device-session/devices`, `POST /device-session/revoke`, `POST /device-session/logout` | default (currently trusted app session) |
+| `GET/POST /recovery/envelope`, `POST /recovery/envelope/confirm`, `GET/POST /recovery/author-keys`, `GET /recovery/approval-requests`, `POST /recovery/approvals`, `GET /recovery/handoff`, `POST /recovery/handoff/ack`, `GET /device-session/devices`, `POST /device-session/revoke`, `POST /device-session/logout` | default (currently trusted app session) |
 | `POST /device-session/challenge`, `POST /device-session/register`, `POST /recovery/bootstrap-challenge`, `POST /recovery/bootstrap-register`, `POST /recovery/new-context` | `Bootstrap` (current SMS verification for this device) |
+| `POST /device-session/session-binding-challenge`, `POST /device-session/refresh` | anonymous: a session refreshes after its access token has expired; the refresh token and the device proof are the credentials |
 
 Registration commits only after the SMS send succeeds. Outside development, only Twilio's
 `approved` check issues a login code. Each verification replaces the code and verification ID
@@ -220,12 +218,10 @@ Each API process allows three SMS sends per minute per phone across registration
 checks per minute per phone across verification and login, and ten binding challenges per minute
 per session. Excess requests return HTTP 429.
 
-## Tests and what is not proven here
+## Tests
 
 `tests/RecoveryTests/` (envelope storage/validation/commit-time authority, the recovery-proof route and
 the barrier matrix, approval binding/expiry/replay/revoked approver/concurrency, handoff retry+ack,
 fresh-start isolation and recipient boundary) and `tests/CryptoTests/CrossLanguageRecoveryFixtureTests.cs`
-(AAD parity and AES-GCM interop against the real client-produced fixture) are **authored but not
-executed**: this stage prohibits builds, so no `dotnet build/test` was run. Schema/DDL behaviour was
-verified instead by applying the migration's own DDL to a disposable PostgreSQL and exercising the
-constraints with direct SQL. Native Argon2id timing on real phones remains an on-device check.
+(AAD parity and AES-GCM interop against the client-produced fixture) run in the PR and promotion workflows.
+Native Argon2id timing on real phones has not been measured.

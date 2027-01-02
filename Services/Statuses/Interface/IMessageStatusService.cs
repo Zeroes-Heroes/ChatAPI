@@ -7,37 +7,6 @@ using Services.Utilities;
 
 namespace Services.Statuses.Interface;
 
-/// <summary>
-/// The ONE owner of what a message's status means (plan/10-recipient-status.md). Three things that
-/// used to be the same thing are kept apart here:
-/// <list type="bullet">
-/// <item><b>device progress</b> - per SQLite copy: ciphertext stored, readable/received, really
-/// observed. Written only from a device's own receipt, never inferred from presence or from the server
-/// having sent the message.</item>
-/// <item><b>the person's logical state</b> - per membership stint: Received once ANY of that person's
-/// devices proved it, and Seen with the reason that first produced it (Observed, HistoryShared or
-/// OwnSend). The first accepted Seen transition fixes reason and time for good.</item>
-/// <item><b>unread</b> - per membership stint, decremented exactly once per message by that first
-/// logical Seen.</item>
-/// </list>
-/// The acceptance result is proof the server stored the message, and nothing about any recipient.
-///
-/// Every write here goes through <see cref="Services.Membership.Interface.IChatAccessAuthority"/>
-/// (rights, fresh-start boundary, per-message windows) and - for the paths that own their transaction -
-/// through <see cref="Services.Sessions.Service.TrustedMutation"/>, taking the chat's counter row
-/// before any status row, which is the same order every membership mutation uses.
-///
-/// Everything the legacy hub produces is expressed over the LEGACY <c>Messages</c> table - the rows are
-/// <c>SyncLegacyMessageRecipientStates</c> / <c>SyncLegacyMessageDeviceStates</c> and the legacy
-/// <c>MessagesStatus</c> log is kept as a projection for the surfaces that still read it. Stage 11 adds
-/// the first message in the SEQUENCE space (<c>SyncMessages</c>), whose unread and OwnSend marks live on
-/// <c>SyncMessageRecipientStates</c> / <c>SyncUnreadStates</c>' sequence pointers; receipts over v1
-/// messages (the device-state half of that space) are <see cref="AcceptSyncReceiptAsync"/> below.
-///
-/// A person's PUBLIC mark is stored per stint, so one person can hold more than one row for one message
-/// after a rejoin. <see cref="Services.Statuses.Models.PublicRecipientState"/> is the one fold that
-/// turns those rows into the single fact every reader shows.
-/// </summary>
 public interface IMessageStatusService
 {
 	/// <summary>
@@ -67,15 +36,6 @@ public interface IMessageStatusService
 	Task<Sync.Models.SyncResult<ReceiptAcceptance>> AcceptSyncReceiptAsync(
 		ClaimsPrincipal caller, Sync.Contracts.ReceiptRequest request, CancellationToken ct = default, string? receiptConnectionId = null);
 
-	/// <summary>
-	/// Accepts one bounded batch of this device's receipts for one chat. Idempotent per
-	/// (message, device) and per (message, person): a retry after a lost response answers
-	/// <see cref="Sync.Contracts.ReceiptDisposition.AlreadyApplied"/> with the same StateVersion, never
-	/// a second unread decrement and never a moved Seen time. A message this caller holds no window for
-	/// is <see cref="Sync.Contracts.ReceiptDisposition.NotApplicable"/> - terminal, so the device's queue
-	/// can drop it instead of retrying forever; a message held only through a FROZEN window updates the
-	/// private device row alone ("Публичните отметки и unread в замразения чат остават непроменени").
-	/// </summary>
 	Task<Result<ReceiptBatchResult>> AcceptReceiptsAsync(
 		ClaimsPrincipal caller, int legacyChatId, IReadOnlyCollection<MessageReceipt> receipts, CancellationToken ct = default);
 
@@ -94,30 +54,9 @@ public interface IMessageStatusService
 	Task<NewMessageStatusEffects> RecordNewMessageAsync(
 		ClaimsPrincipal sender, ChatAccess senderAccess, int legacyChatId, MessageEntity message, CancellationToken ct = default);
 
-	/// <summary>
-	/// The same status half for a v1 (sequence-space) message, called INSIDE the acceptance transaction
-	/// of <see cref="Services.Messaging.Interface.IMessageAcceptanceService"/>, which already holds the
-	/// chat row and has already allocated <paramref name="message"/>'s sequences. It raises every eligible
-	/// recipient's unread and marks the sender's own older incoming messages Seen with reason OwnSend.
-	///
-	/// The OwnSend boundary is <paramref name="message"/>'s own <c>MessageSequence</c> - which is exactly
-	/// what the wire contract returns as <c>OwnSendThroughSequence</c> - so a retry that returns the
-	/// original accepted result returns the original boundary with it, and a later incoming message stays
-	/// unread. Both message spaces are marked: a chat may hold legacy rows written before this stage and
-	/// v1 rows written after it, and the person's "I have read everything older than my own send" is one
-	/// fact, not two.
-	/// </summary>
-	/// <exception cref="InvalidOperationException">No explicit transaction is open on the shared DbContext.</exception>
 	Task<NewMessageStatusEffects> RecordNewSyncMessageAsync(
 		ClaimsPrincipal sender, ChatAccess senderAccess, int legacyChatId, SyncMessageEntity message, CancellationToken ct = default);
 
-	/// <summary>
-	/// Marks the older messages a membership change just shared logically Seen for the added member,
-	/// with reason HistoryShared and no unread ("Споделените стари съобщения се маркират логически Seen
-	/// за новия участник, без unread и известия за ново входящо"). Called INSIDE the membership
-	/// mutation's own transaction, under the chat row it already holds.
-	/// </summary>
-	/// <exception cref="InvalidOperationException">No explicit transaction is open on the shared DbContext.</exception>
 	Task<IReadOnlyList<RecipientStatusMark>> MarkHistorySharedSeenAsync(
 		string membershipId, string accountId, int legacyChatId, int targetLegacyUserId, DateTime atUtc,
 		IReadOnlyCollection<int> legacyMessageIds, CancellationToken ct = default);

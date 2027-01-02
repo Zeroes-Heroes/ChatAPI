@@ -91,9 +91,6 @@ public class SessionConnectionRegistryTests
 	[Fact]
 	public void AbortSession_WhenOneConnectionsAbortThrows_StillAbortsEveryOtherConnection()
 	{
-		// Review3's blocking finding: a per-connection Abort() failure must never skip any other
-		// connection, for THIS session or - since AbortSession is called once per session in a multi-session
-		// revoke batch - implicitly never leave the caller unable to move on to the next session either.
 		SessionConnectionRegistry registry = new();
 		int abortedOther = 0;
 		registry.Register(Connection("conn-throws", "sess-target", () => throw new InvalidOperationException("simulated transport failure")));

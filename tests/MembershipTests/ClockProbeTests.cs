@@ -12,17 +12,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// The `sync-clock-probe` exchange of stage 17 part 3 (docs/sync-clock.md) against a real PostgreSQL and
-/// the real services: the answer is evidence because the row behind it is committed first, bound to the
-/// authenticated device tuple and to the PHYSICAL connection the hub answered on, with the client's
-/// claimed send time stored as claimed and the server's own instants truncated to the canonical
-/// millisecond the wire carries.
-///
-/// The selector used by Seen acceptance checks that a probe this device really took is
-/// usable evidence for an observation on that same connection, and another device's probe is not
-/// evidence at all - the read is scoped to the caller's own (account, registration, local instance).
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ClockProbeTests(DatabaseFixture fixture)
 {
@@ -205,8 +194,6 @@ public class ClockProbeTests(DatabaseFixture fixture)
 		Assert.Equal(SyncErrorCode.SessionExpired, result.Failure!.Code);
 		Assert.Equal(0, await SampleCountAsync(db, member));
 	}
-
-	// ---------------------------------------------------------------- the part-4 seam
 
 	[Fact]
 	public async Task Selector_AcceptsAnObservationBackedByThisDevicesOwnProbe()

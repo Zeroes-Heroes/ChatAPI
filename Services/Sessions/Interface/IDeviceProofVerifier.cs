@@ -21,7 +21,5 @@ public interface IDeviceProofVerifier
 	/// <exception cref="DeviceProofInvalidException">The signature does not verify, is the wrong length, or <paramref name="approvingDeviceSpki"/> is not a valid P-256 key.</exception>
 	void VerifyDeviceApproval(DeviceProofBinding binding, byte[] approvingDeviceSpki, byte[] signature);
 
-	/// <summary>Stage 06: verifies a chat-recovery-proof-v1 signature over the same binding fields with the recovery verification key stored alongside the envelope - the server's only proof that the recovery secret was actually opened.</summary>
-	/// <exception cref="DeviceProofInvalidException">The signature does not verify, is the wrong length, or the key is not a valid P-256 key.</exception>
 	void VerifyRecoveryProof(DeviceProofBinding binding, byte[] recoveryVerificationSpki, byte[] signature);
 }

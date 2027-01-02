@@ -37,18 +37,9 @@ namespace Turbo.Controllers.Chat.Controller
 			return StatusCode(result.StatusCode, result.Error);
 		}
 
-		/// <summary>
-		/// Stage 07 group composition (plan/07-membership.md). Each action is a thin translation of one
-		/// <see cref="IChatMembershipService"/> outcome - every rule, lock and broadcast lives in that
-		/// service, which re-validates the caller's own trust at the moment of the write. The committed
-		/// change is returned so the caller's own UI applies it without waiting for its live event.
-		/// </summary>
 		[HttpPost("add-members")]
 		public async Task<ActionResult<ChatMembershipChange>> AddMembers(AddChatMembersRequest request, CancellationToken ct)
 		{
-			// Stage 08: the period travels as the adder's CHOICE plus its own UTC offset; the boundary it
-			// means is resolved on the server, from the server clock, and intersected with what the adder
-			// may itself read - a client cannot name a start of its own.
 			SharedHistorySelection selection = new(request.SharedHistory, request.TimeZoneOffsetMinutes);
 
 			Result<ChatMembershipChange> result = await membershipService.AddMembersAsync(User, request.ChatId, request.UserIds, selection, ct);
@@ -69,11 +60,6 @@ namespace Turbo.Controllers.Chat.Controller
 			return Translate(result);
 		}
 
-		/// <summary>
-		/// Stage 08 (plan/08-history-archives.md): the one read of permitted history - newly shared older
-		/// messages and frozen archives alike. Every rule (which windows, current state vs frozen snapshot)
-		/// lives in <see cref="IChatHistoryService"/>; this action only carries the bounded page through.
-		/// </summary>
 		[HttpGet("history")]
 		public async Task<ActionResult<ChatHistoryPage>> GetHistory(
 			[FromQuery] int chatId, [FromQuery] int? beforeMessageId, [FromQuery] int limit, [FromQuery] bool missingOnThisDeviceOnly, CancellationToken ct)

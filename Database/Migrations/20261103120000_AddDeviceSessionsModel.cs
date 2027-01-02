@@ -11,10 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // SyncDeviceRegistrations has never been written to by any shipped code (stage 02 created
-            // it as an identity anchor only, explicitly deferring trust - see its own doc comment).
-            // Fail loudly here, the same way AddMessageKeyAadFields does for SyncMessageKeys, instead
-            // of letting a pre-existing row silently collide with the NOT NULL columns below.
             migrationBuilder.Sql(@"
                 DO $$
                 BEGIN

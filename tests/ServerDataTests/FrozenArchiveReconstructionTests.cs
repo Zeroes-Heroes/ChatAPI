@@ -58,9 +58,6 @@ public class FrozenArchiveReconstructionTests(DatabaseFixture fixture)
 		aliceMembership.EndReason = SyncMembershipEndReason.Removed;
 		aliceMembership.EndedByAccountId = bob.Id;
 
-		// StateSnapshotId is not a stored column (Finding 4): for a frozen range, the snapshot
-		// identity IS this grant's own MembershipId - the same id SyncMembershipMetadataSnapshotEntity
-		// and SyncMembershipMessageStatusSnapshotEntity below are keyed/FK'd by.
 		db.SyncMembershipHistoryGrants.Add(new SyncMembershipHistoryGrantEntity(aliceMembership.Id, fromMessageSequence: 1, throughMessageSequence: 2)
 		{
 			FrozenAtChangeSequence = removalChangeSequence

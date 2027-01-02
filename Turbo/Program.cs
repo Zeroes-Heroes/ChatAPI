@@ -9,16 +9,6 @@ namespace Turbo;
 
 public class Program
 {
-	/// <summary>
-	/// Schema migrations are a separate, explicitly invoked step (plan 02): normal API startup
-	/// never touches the schema, so multiple replicas never race to migrate concurrently and a
-	/// new version's migrations can be applied, verified, and rolled out before any replica of
-	/// that version starts serving traffic. Run this once, before the first replica of a new
-	/// version starts, e.g. as a Kubernetes Job/initContainer or manually:
-	///   dotnet Turbo.dll --migrate-only
-	/// This only brings up configuration and the database connection - none of the application's
-	/// other dependencies (Redis, Twilio, Firebase, SignalR) are initialized for this path.
-	/// </summary>
 	private const string MigrateOnlyArg = "--migrate-only";
 
 	public static void Main(string[] args)

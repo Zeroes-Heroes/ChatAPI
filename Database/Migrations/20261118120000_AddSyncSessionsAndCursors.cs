@@ -11,11 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // Stage 13 (plan/13-history-api.md). Four additive tables plus three additive columns; no
-            // existing column changes and no backfill. Everything a sync depends on after the handshake
-            // lives here rather than in a replica's memory, which is what lets the handshake arrive on one
-            // API replica and every HTTP page be served by another.
-
             // The durable initial-restore marker, per local instance: null means every handshake for this
             // SQLite copy is still a Full one, including after a restart. A new copy gets a new row and is
             // therefore Full again even on a known device registration.

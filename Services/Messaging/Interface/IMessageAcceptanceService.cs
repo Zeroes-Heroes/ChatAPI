@@ -5,26 +5,6 @@ using Services.Utilities;
 
 namespace Services.Messaging.Interface;
 
-/// <summary>
-/// The v1 <c>SendText</c> acceptance (plan/11-message-acceptance.md): "SignalR приема подписания
-/// криптиран пакет след проверка на устройството, автора и правата. Една PostgreSQL транзакция записва
-/// съобщението, защитения ключ, първоначалния резултат, OwnSend промените, журнала и outbox. Server ACK
-/// се изпраща след commit."
-///
-/// One transaction, in this order: <see cref="Services.Sessions.Service.TrustedMutation"/> (account →
-/// device/session) → the chat's own counter row
-/// (<see cref="Services.Membership.Interface.IChatAccessAuthority.LockChatAndAuthorizeAsync"/>, which is
-/// what serializes acceptance with removal/leave/blocking) → a transaction-scoped advisory lock on the
-/// operation identity → the result lookup → verification → the writes. Nothing takes these locks in any
-/// other order.
-///
-/// The operation identity is the whole tuple (account context, device registration, local instance,
-/// clientOperationId), and it is the primary key of <c>SyncOperationResults</c>. It is read INSIDE the
-/// transaction and BEFORE any rights check, which is what makes "Удостоверена собствена приета операция
-/// се разпознава и след промяна на членството" true: an already accepted operation answers with its
-/// original result - same MessageId, same time, same sequences, same OwnSend boundary - whatever has
-/// happened to the membership since.
-/// </summary>
 public interface IMessageAcceptanceService
 {
 	/// <summary>

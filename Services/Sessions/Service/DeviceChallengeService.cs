@@ -50,9 +50,6 @@ public sealed class DeviceChallengeService(TimeProvider timeProvider) : IDeviceC
 			registration = new SyncDeviceRegistrationEntity(deviceRegistrationId, accountId, now, keyId, spki, isFirstDevice: false, approvedByDeviceRegistrationId: null);
 			db.SyncDeviceRegistrations.Add(registration);
 		}
-		// Else: reuse the existing row's own key - see this method's doc comment. A Trusted
-		// registration can still request a fresh Enrollment/DeviceApproval challenge (e.g. retrying an
-		// interrupted re-approval after revocation); its key never changes here.
 
 		return await CreateChallengeAsync(db, purpose, accountId, registration, registration.KeyId, registration.PublicKeySpki, now, sessionId: null, refreshOperationId: null, localInstanceId, ct);
 	}

@@ -142,9 +142,6 @@ public sealed class DeviceApprovalService(IDeviceProofVerifier proofVerifier) : 
 			challenge.LocalInstanceId, approvingDeviceRegistrationId, approvingSessionId, signature,
 			challenge.ExpiresAtUtc, now));
 
-		// Authorship handoff rides the same commit as the grant: approval alone must restore the
-		// original author keys, without the recovery secret (MESSAGE_SYNC_ANALYSIS.md:153). Opaque to
-		// the server - sealed to the requesting device's own public key.
 		if (request.Handoff is not null)
 		{
 			db.SyncAuthorKeyHandoffs.Add(BuildHandoff(challenge, accountId, request.Handoff, now));

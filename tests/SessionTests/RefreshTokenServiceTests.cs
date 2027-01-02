@@ -506,13 +506,6 @@ public class RefreshTokenServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task RevokeDeviceAsync_RacedAgainstAConcurrentReuseDetectionForTheActingSession_NeverRevokesOnAStaleLiveRead()
 	{
-		// Review3's blocking finding: DeviceTrustService.RevokeDeviceAsync's acting-session-liveness check
-		// used to be a plain (non-`FOR UPDATE`) read, which cannot serialize against RotateAsync's own
-		// reuse-detection commit for that exact session - a revoke could observe "still live" a moment
-		// before a concurrent reuse-detection ends that very session. The acting device here (the actor)
-		// is NEVER the device being revoked (a separate, third-party "target" device is) - RotateAsync's
-		// own device-trust check for the actor's device is therefore unaffected by the revoke outcome,
-		// isolating this test to the session-lock interaction alone.
 		using var dir = new TestMasterSecretDirectory();
 		var (refreshService, _, _) = MakeService(dir);
 		DeviceTrustService trustService = new();

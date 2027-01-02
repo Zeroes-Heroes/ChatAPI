@@ -18,11 +18,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Recovery.Service;
 
-/// <summary>
-/// See <see cref="IRecoveryEnvelopeService"/>. Thin over two existing seams: the stage-04 key module for
-/// at-rest protection (purpose <see cref="KeyProtectionPurposes.RecoveryEnvelope"/>) and the stage-05
-/// trust checker for commit-time authority.
-/// </summary>
 public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISessionTrustChecker trustChecker,
 	IMasterSecretCheck masterSecretCheck, ILogger<RecoveryEnvelopeService> logger) : IRecoveryEnvelopeService
 {
@@ -121,10 +116,6 @@ public sealed class RecoveryEnvelopeService(IMessageKeyProtector protector, ISes
 		await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
 		await LockAndRequireTrustedAsync(db, caller, accountId, tx, ct);
 
-		// plan/06 asks for ONE recovery password per account context, not a rotation protocol: once a
-		// version is confirmed, a second setup could only put a second secret in the same password-
-		// manager entry and make one of them unrecoverable. A fresh start (new context) is the way to
-		// start over.
 		if (await ConfirmedVersionAsync(db, accountId, ct) is not null)
 		{
 			throw new RecoveryAlreadySetUpException("This account context already has a confirmed recovery password.");

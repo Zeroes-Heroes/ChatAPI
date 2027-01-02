@@ -11,13 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // Part 3 of stage 17 (plan/continuation-03-clock.md). ONE additive table; no existing column
-            // changes or backfill. Apply before serving the new probe method: part 3 already writes
-            // evidence even though Seen acceptance waits for part 4. Stop/roll back probe writers
-            // before dropping this table; dropping evidence makes referencing observations fall back.
-            //
-            // The original client observation column on SyncMessageRecipientStates is deliberately NOT
-            // added here: it belongs to the write that accepts a Seen, which part 3 does not perform.
             migrationBuilder.CreateTable(
                 name: "SyncClockSamples",
                 columns: table => new
@@ -71,8 +64,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // Evidence only: dropping the table cannot corrupt an accepted Seen, because part 3 accepts
-            // none. Rolling back after part 4 would, which is that part's own ordering concern.
             migrationBuilder.DropTable(
                 name: "SyncClockSamples");
         }

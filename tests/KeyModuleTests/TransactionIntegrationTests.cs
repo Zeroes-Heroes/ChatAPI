@@ -9,13 +9,6 @@ using Xunit;
 
 namespace KeyModuleTests;
 
-/// <summary>
-/// Proves the plan's central transactional requirement against a real PostgreSQL: "Protected key
-/// rows share SAME PostgreSQL transaction with caller data using stage02 DbContext/model (no
-/// separate hidden SaveChanges/transaction/commit)". <see cref="IProtectedMessageKeyStore.Stage"/>
-/// only calls <c>DbSet.Add</c> - there is no SaveChanges inside the key module at all, so every test
-/// here drives the one caller-owned <c>AppDbContext</c>/transaction itself.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class TransactionIntegrationTests(DatabaseFixture fixture)
 {

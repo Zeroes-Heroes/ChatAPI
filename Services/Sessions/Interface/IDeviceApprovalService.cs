@@ -3,18 +3,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Sessions.Interface;
 
-/// <summary>
-/// The trusted device's side of plan/06-recovery.md's approval flow: see the exact pending
-/// registrations for this account, and record an approval signature for exactly one of them. Holds no
-/// trust rules of its own - the decision that an approval is required, and the commit-time re-check of
-/// the approver, stay in <see cref="IDeviceTrustService"/>; this service
-/// only carries the approver's signature from one device to the registration commit, bound to the one
-/// challenge row it was produced for.
-///
-/// Every account/device/session identifier here comes from the approver's own authenticated session
-/// claims. The request body contributes only the challenge id and the signature - deliberately not the
-/// approving session (docs/sync-contract-v1.md: "supplied ApprovingSession is not authority").
-/// </summary>
 public interface IDeviceApprovalService
 {
 	/// <summary>Pending (unconsumed, unexpired) approval-purpose requests for this account context, with every field the pinned chat-device-approval-v1 array is built from.</summary>

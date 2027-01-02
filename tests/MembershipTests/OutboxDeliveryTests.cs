@@ -23,14 +23,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/12-outbox-delivery.md against a real PostgreSQL and the real services: the outbox is claimed
-/// with a bounded lease, success is recorded only after the publish actually succeeded, the live event
-/// carries the whole encrypted message with the key grant and the author's verification key, and only
-/// the accounts whose historical rights permit the message - through devices that are trusted right now
-/// - receive it. The broker itself is the one seam a test process cannot have; everything above it runs
-/// for real.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class OutboxDeliveryTests(DatabaseFixture fixture)
 {
@@ -388,13 +380,6 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		Assert.Equal("live delivery", Encoding.UTF8.GetString(plaintext));
 	}
 
-	/// <summary>
-	/// Part 4d (plan/continuation-04d-visible-seen-unread.md): a brand-new incoming message has no
-	/// recipient-state row and therefore no <c>RecipientState</c> change of its own, so the ONLY place a
-	/// device can learn "this stint's row has not stopped counting it" at arrival time is the delivery
-	/// itself. It is stated per RECIPIENT - never once for the whole audience - and never for the sender,
-	/// whose own send was never in their own count.
-	/// </summary>
 	[Fact]
 	public async Task Delivery_CarriesTheRecipientsOwnStintProof_AndNeverTheSendersOwn()
 	{
@@ -450,8 +435,6 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 			s => s.Audience.Single() == $"session:{authorsSecondDevice.Session.Id}");
 		LiveEvent live = EventOf(toOtherDevice);
 
-		// "Всички устройства на акаунта получават собствените съобщения с пълно съдържание" - including
-		// the key, so the other device can read it rather than see an undecryptable record.
 		Assert.Equal(group.Founder.Account.Id, live.AccountContextId);
 		Assert.Equal(accepted.Message.MessageId, live.Change.Message!.Message.MessageId);
 		Assert.False(string.IsNullOrEmpty(live.Change.Message!.Key.MessageKey));
@@ -541,8 +524,6 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		SharedHistoryTests.Group group = await SharedHistoryTests.Group.CreateAsync(context, db);
 		Accepted accepted = await SendAsync(context, db, group.Founder, group.Chat.Id);
 
-		// That phone started over (plan/06): the old context keeps its rows, and can never read this chat
-		// again - so it is not a recipient and its devices are not addressed.
 		SyncAccountEntity ended = await db.SyncAccounts.SingleAsync(a => a.Id == group.Third.Account.Id);
 		ended.EndedAtUtc = context.Clock.GetUtcNow().UtcDateTime;
 		await db.SaveChangesAsync();
@@ -568,8 +549,6 @@ public class OutboxDeliveryTests(DatabaseFixture fixture)
 		await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
 		await context.Delivery(consumer).DeliverAsync(TaskFor(accepted));
 
-		// A republished or redelivered task is safe precisely because the event id is derived from the
-		// chat change, not minted per attempt ("Устойчивите event IDs позволяват безопасни повторения").
 		string[] eventIds = [.. MessageEvents(context).Select(s => EventOf(s).Change.EventId).Distinct()];
 		Assert.Equal($"{accepted.Message.ChatId}:{accepted.Message.ChangeSequence}", Assert.Single(eventIds));
 		Assert.Equal(6, MessageEvents(context).Length);

@@ -21,18 +21,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/13-history-api.md against a real PostgreSQL and the real services: the handshake fixes the
-/// catalog boundary, the priority set and the whole boundary set durably; the HTTP pages answer
-/// permitted chats, messages, keys, statuses and metadata inside those fixed bounds; cursors are
-/// idempotent and non-skipping while messages keep arriving; a frozen archive answers from its own
-/// snapshot; a rights change, a foreign cursor and a pruned journal are refused with the contract's own
-/// codes; and the position exchanges are what make a session ready and complete an initial restoration.
-///
-/// Nothing here is a stand-in: the services under test are composed exactly as
-/// <see cref="Services.Extensions.ServiceCollectionExtension"/> composes them, over the real access
-/// authority, the real author-key registry, the real key module and the real trust checker.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class SyncHistoryApiTests(DatabaseFixture fixture)
 {
@@ -222,11 +210,9 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 
 		SyncHandshakeResponse handshake = await HandshakeAsync(context, db, owner, "conn-priority");
 
-		// "Приоритетът се определя от най-скорошното входящо логически непрочетено съобщение", newest first.
 		Assert.Equal(chats[1].Id.ToString(), handshake.PriorityChatIds[0]);
 		Assert.Equal(chats[0].Id.ToString(), handshake.PriorityChatIds[1]);
 
-		// "Когато тези чатове са под 10, наборът се допълва с последните активни без повторения."
 		Assert.Contains(chats[2].Id.ToString(), handshake.PriorityChatIds);
 		Assert.Equal(handshake.PriorityChatIds.Distinct().Count(), handshake.PriorityChatIds.Count);
 	}
@@ -443,13 +429,6 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		Assert.Null(await context.Projection(db).RecipientStateAsync(scope, sent.Message.MessageId, group.Founder.Account.Id, default));
 	}
 
-	/// <summary>
-	/// Part 4d: the same per-recipient own-stint proof live delivery carries (see
-	/// <c>OutboxDeliveryTests.Delivery_CarriesTheRecipientsOwnStintProof_AndNeverTheSendersOwn</c>) also
-	/// travels on BOTH HTTP surfaces, so a device that was offline when the message arrived can decide a
-	/// reading of it without waiting for some later status page. The delta surface resolves it without
-	/// any extra journal entry - it rides on the message change that already exists.
-	/// </summary>
 	[Fact]
 	public async Task MessageDelivery_CarriesTheOwnStintProof_OnHistoryAndOnDelta()
 	{
@@ -791,8 +770,6 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
 		Accepted second = await SendAsync(context, db, group.Third, group.Chat.Id, "second");
 
-		// The precondition that makes this archive purely sequence-space: stage 11 acceptance writes
-		// SyncMessages only, so this chat has no legacy Messages row the time-addressed pass could find.
 		Assert.False(await db.Messages.AsNoTracking().AnyAsync(m => m.ChatId == group.Chat.Id));
 
 		context.Clock.Advance(TimeSpan.FromMinutes(1));
@@ -856,8 +833,6 @@ public class SyncHistoryApiTests(DatabaseFixture fixture)
 			new SharedHistorySelection(SyncSharedHistoryPeriod.Last24Hours, 0));
 		Assert.True(added.IsSuccess);
 
-		// "Ново разрешение за стара история задейства сваляне независимо от текущия курсор": the fixed
-		// view is no longer the current one, whatever position the device had reached.
 		SyncResult<SyncPage> stale = await context.SyncPages(db).ReadCatalogAsync(
 			group.Outsider.Principal, new SyncPageRequest(SyncProtocol.Version, before.SyncSessionId, before.CatalogBoundary, null, 50));
 		Assert.Equal(SyncErrorCode.RightsChanged, stale.Failure!.Code);

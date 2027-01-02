@@ -8,20 +8,6 @@ using Services.Membership;
 
 namespace Services.Contacts.Service;
 
-/// <summary>
-/// Journals a flip of the per-account send right of a personal chat (<c>ChatSnapshot.CanSendNewMessages</c>)
-/// for both streams. Groups are never touched - "Личното блокиране запазва активното участие и
-/// кореспонденцията в общи групи".
-///
-/// Two concurrent relation changes can lift a suspension only together (both people unblock, or one
-/// unblocks while the other accepts again). Under READ COMMITTED each would read the other's state as
-/// uncommitted and see no flip, so <see cref="LockPairAndReadSuspensionAsync"/> serialises every relation
-/// write of the pair before the "before" state is read.
-///
-/// Lock order stays account -&gt; device -&gt; session -&gt; pair -&gt; chat -&gt; catalog: the caller already
-/// holds its device/session rows, chat counters are taken in ascending chat id and catalog counters
-/// last, in ascending legacy user id, as the membership writer takes them.
-/// </summary>
 public static class PersonalCorrespondenceJournal
 {
 	public static async Task<bool> LockPairAndReadSuspensionAsync(

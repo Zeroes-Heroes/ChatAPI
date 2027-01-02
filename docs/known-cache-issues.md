@@ -1,9 +1,7 @@
 # Presence and push suppression
 
 Presence decides whether a push is sent: a recipient with at least one online device receives no push
-on any of its devices (MESSAGE_SYNC_ANALYSIS.md: "При поне едно онлайн устройство на получателя push
-се потиска за всички негови устройства"). The owner is `IPresenceService`
-(`Services/PresenceService`), stored in Redis through its own `IConnectionMultiplexer`.
+on any of its devices. The owner is `IPresenceService` (`Services/PresenceService`), stored in Redis through its own `IConnectionMultiplexer`.
 
 ## Model
 

@@ -5,7 +5,6 @@ using System.Text.Json.Serialization;
 
 namespace Services.Sync.Contracts;
 
-/// <summary>Opt-in v1 wire contract; the legacy hub is not changed by this stage.</summary>
 public static class SyncProtocol
 {
 	public const int Version = 1;
@@ -24,11 +23,6 @@ public static class SyncProtocol
 	/// <summary>ThroughMessageSequence of a range that is still open: it covers every later message of the stint.</summary>
 	public const string OpenRangeEnd = "9223372036854775807";
 
-	// Recovery KDF (stage 06). docs/sync-contract-v1.md pins the algorithm/output/salt and the
-	// candidate resource parameters ("memory=65536KiB, iterations=3, parallelism=1 require phone
-	// measurement") and requires resource parameters to be "bound before derivation" - the Min/Max
-	// values below are exactly that bound, shared by the client (which refuses to derive outside them)
-	// and the server (which refuses to store outside them).
 	public const int RecoveryKdfSaltBytes = 16;
 	public const int RecoveryKdfOutputBytes = 32;
 	public const int RecoveryKdfVersion = 19;

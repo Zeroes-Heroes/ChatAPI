@@ -27,22 +27,6 @@ using static Services.Utilities.Statics.LiveEvents;
 
 namespace Services.Membership.Service;
 
-/// <summary>
-/// See <see cref="IChatMembershipService"/>. Every mutation here follows the same shape:
-/// <see cref="TrustedMutation"/> (account -&gt; device -&gt; session locks, so a concurrent revoke of the
-/// caller serializes against the write and the broadcast only ever runs after a successful commit)
-/// wrapping a body that locks the chat, re-reads the rights under that lock, writes the stint change,
-/// its journal entries and its catalog entries, and refuses by throwing - which rolls the whole
-/// attempt back rather than leaving a half-applied change behind.
-///
-/// The one lock order of this module, extending stage 05's: account -&gt; device -&gt; session -&gt; chat
-/// (the <c>SyncChatSequenceCounters</c> row) -&gt; the touched accounts' <c>SyncAccountCatalogCounters</c>
-/// rows <b>in ascending legacy user id</b>. The last step matters because this is the first module that
-/// locks more than one account-scoped counter in a single transaction: two mutations on DIFFERENT chats
-/// (so the chat row does not serialize them) with overlapping participants would otherwise take those
-/// rows in the order each client happened to list them, and deadlock. Every multi-account loop below
-/// therefore iterates a sorted set.
-/// </summary>
 public sealed class ChatMembershipService(
 	AppDbContext db,
 	ISyncAccountProvisioningService accounts,
@@ -113,11 +97,6 @@ public sealed class ChatMembershipService(
 
 		int[] members = [.. memberLegacyUserIds.Distinct().Order()];
 
-		// plan/07-membership.md: "Отказва се дублиран точен състав независимо от името." The advisory lock
-		// is the serialization point for that rule - two concurrent creations of the same set cannot both
-		// read "no such chat" and then both insert. It is deliberately NOT a unique index over the
-		// composition: a group keeps its ChatId through composition changes, so a later removal must never
-		// be rejected because the resulting set matches some other chat.
 		await SyncChatIdentity.LockKeyAsync(db, SyncChatIdentity.MemberSetKey(members), ct);
 
 		if (await FindChatWithExactActiveMemberSetAsync(members, ct) is int existing)
@@ -126,8 +105,6 @@ public sealed class ChatMembershipService(
 				$"A chat with exactly these participants already exists (chat {existing}).");
 		}
 
-		// MESSAGE_SYNC_ANALYSIS.md: "Ако А е блокирал Б, Б не може да добавя А" - the creator is the one
-		// adding everyone else here.
 		IReadOnlySet<int> blockers = await blocks.WhoBlockedAsync(creatorLegacyUserId, members, ct);
 		if (blockers.Count > 0)
 		{
@@ -162,8 +139,6 @@ public sealed class ChatMembershipService(
 		ClaimsPrincipal actingUser, int legacyChatId, IReadOnlyCollection<int> targetLegacyUserIds,
 		SharedHistorySelection? sharedHistory = null, CancellationToken ct = default)
 	{
-		// Distinct (a repeated id is one participant) and ascending - the module's lock order for the
-		// per-account rows this add touches, see the type's own doc comment.
 		int[] targets = [.. targetLegacyUserIds.Distinct().Order()];
 		if (targets.Length == 0)
 		{
@@ -240,10 +215,6 @@ public sealed class ChatMembershipService(
 
 			bool archived = own.All(m => m.State != SyncMembershipState.Active);
 
-			// An active stint sees the current composition; a frozen one sees the composition as of its own
-			// removal - "Последващи съобщения, статуси, имена и промени в състава остават извън достъпа му"
-			// (MESSAGE_SYNC_ANALYSIS.md) - which is what its freeze recorded. A stint frozen before freezes
-			// recorded it is derived from the stint rows by time.
 			int[] members;
 			if (!archived)
 			{
@@ -287,7 +258,6 @@ public sealed class ChatMembershipService(
 		Func<MutationContext, CancellationToken, Task<MutationOutcome>> body,
 		CancellationToken ct, int[]? additions = null)
 	{
-		// A superseded account context must not touch the old context's chats at all (stage 06).
 		if (await contextBoundary.IsLegacyChatExcludedAsync(actingUser, legacyChatId, ct))
 		{
 			return Result<ChatMembershipChange>.Failure("Chat not found.", HttpStatusCode.NotFound);
@@ -327,8 +297,6 @@ public sealed class ChatMembershipService(
 		return Result<ChatMembershipChange>.Success(applied.Change);
 	}
 
-	/// <summary><paramref name="Changed"/> is false for an idempotent retry that found the change already applied - nothing was written, and nothing is broadcast a second time.</summary>
-	/// <param name="SharedHistorySeen">Stage 08: the logical Seen marks the committed add produced on already-existing messages, to be reported to their authors - "Тази промяна се отразява в разрешените статуси при останалите участници."</param>
 	private sealed record MutationOutcome(
 		ChatMembershipChange Change,
 		IReadOnlyList<int> NotifyLegacyUserIds,
@@ -399,8 +367,6 @@ public sealed class ChatMembershipService(
 			throw new ChatMembershipRefusedException("Unknown participant.", HttpStatusCode.NotFound);
 		}
 
-		// "Активен участник не се добавя повторно за разширяване на историята" - refused, never a second
-		// active stint (also enforced by IX_SyncMemberships_ChatId_AccountId_Active).
 		List<int> alreadyActive = await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.ChatId == context.Chat.Id
 				&& m.State == SyncMembershipState.Active
@@ -419,11 +385,6 @@ public sealed class ChatMembershipService(
 			throw new ChatMembershipForbiddenException("That participant has blocked you.");
 		}
 
-		// Stage 08: what this add actually shares - the chosen period, resolved from the SERVER clock,
-		// intersected with the history the adder itself may read, under the chat lock this mutation
-		// already holds. Computed once for the whole add: every target of one request gets the same
-		// period, and a concurrent removal of the adder either commits first (RequireActiveActor above
-		// then refuses) or waits for this transaction.
 		(IReadOnlyList<SharedWindow> sharedWindows, IReadOnlyList<MessageSequenceRange> sharedRanges) =
 			await ResolveSharedHistoryAsync(context, selection, ct);
 
@@ -435,11 +396,6 @@ public sealed class ChatMembershipService(
 			// A new account has no membership here, so its fresh start never waits for this chat's counter.
 			SyncAccountEntity account = (await LockActiveAccountsAsync([target], ct))[target];
 
-			// Fresh start (stage 06): this phone's CURRENT context is excluded from this legacy chat, so
-			// granting it a stint here would hand the successor context rights over a chat its own
-			// exclusion snapshot says it must not see. Refused rather than silently granted-and-ignored;
-			// re-admitting a context that started over is a later stage's decision (it needs the exclusion
-			// itself to be revisited), never a side effect of an ordinary add.
 			if (await IsContextExcludedAsync(account.Id, LegacyChatIdOf(context), ct))
 			{
 				throw new ChatMembershipForbiddenException("That participant cannot be added to this chat.");
@@ -475,9 +431,6 @@ public sealed class ChatMembershipService(
 			db.SyncMembershipHistoryGrants.AddRange(
 				sharedRanges.Select(r => new SyncMembershipHistoryGrantEntity(stint.Id, r.From, r.Through)));
 
-			// "Споделените стари съобщения се маркират логически Seen за новия участник, без unread и
-			// известия за ново входящо" - inside this same transaction, so a crash cannot leave a member
-			// holding shared history that counts as unread.
 			seenMarks.AddRange(await MarkSharedHistorySeenAsync(context, stint, account.Id, target, sharedWindows, sharedRanges, ct));
 
 			await AppendCatalogAsync(account.Id, context.Chat.Id, stint.Id, context.Now, ct);
@@ -494,14 +447,6 @@ public sealed class ChatMembershipService(
 
 	private sealed record SharedRun(long From, long Through);
 
-	/// <summary>
-	/// The chosen period intersected with the adder's own permitted history
-	/// (MESSAGE_SYNC_ANALYSIS.md: "Споделя се пресечната част на избрания период и историята, разрешена
-	/// на добавящия. Недостъпните за него междини остават недостъпни"). The adder's windows are read
-	/// through the one shared access check, so a period can never reach into something the adder itself
-	/// holds no right to - including the gap of its own rejoin. Legacy messages are shared by those time
-	/// windows, v1 messages by the adder's sequence ranges, and only the period's own start is a time.
-	/// </summary>
 	private async Task<(IReadOnlyList<SharedWindow> Windows, IReadOnlyList<MessageSequenceRange> Ranges)> ResolveSharedHistoryAsync(
 		MutationContext context, SharedHistorySelection selection, CancellationToken ct)
 	{
@@ -595,13 +540,6 @@ public sealed class ChatMembershipService(
 		return shared;
 	}
 
-	/// <summary>
-	/// Which already-existing messages this add actually shared with the added member, so the status
-	/// module can mark them logically Seen with reason HistoryShared. The decision of WHAT was shared is
-	/// this module's (the clipped windows and ranges); what a Seen mark means, whether one already exists and what
-	/// it does to unread is <see cref="IMessageStatusService"/>'s - stage 10 moved that half out of here
-	/// so one owner decides it for every surface.
-	/// </summary>
 	private async Task<IReadOnlyList<RecipientStatusMark>> MarkSharedHistorySeenAsync(
 		MutationContext context, SyncMembershipEntity stint, string accountId, int targetLegacyUserId,
 		IReadOnlyList<SharedWindow> windows, IReadOnlyList<MessageSequenceRange> ranges, CancellationToken ct)
@@ -722,24 +660,11 @@ public sealed class ChatMembershipService(
 			}
 		}
 
-		// Stage 08: the archive itself - the chat as it looked and the public statuses as they stood at
-		// this exact moment - captured in the SAME transaction, under the SAME chat lock. Anything
-		// committed after this point belongs to the chat, not to this archive; nothing committed before
-		// it can be missed. The ranges just closed above travel with it: they exist only in the change
-		// tracker at this point, so a query would not see them.
 		await CaptureArchiveAsync(context, stint, changeSequence, justClosed, ct);
 
 		await AppendCatalogAsync(stint.AccountId, context.Chat.Id, stint.Id, context.Now, ct);
 	}
 
-	/// <summary>
-	/// Freezes what a just-ended stint keeps (plan/08-history-archives.md: "Премахване и напускане
-	/// замразяват разрешените съобщения, статуси и метаданни"): the chat's metadata and composition as of
-	/// the exit, plus a copy of the public status of every permitted message. The copies exist because
-	/// the live rows keep changing for the chat's still-active members - without them the archive would
-	/// drift after the fact, and "Последващи съобщения, статуси, имена и промени в състава остават извън
-	/// достъпа му" would be false.
-	/// </summary>
 	private async Task CaptureArchiveAsync(
 		MutationContext context,
 		SyncMembershipEntity stint,
@@ -771,17 +696,10 @@ public sealed class ChatMembershipService(
 		// Who was entitled to what at this instant - the denominator both status passes below need.
 		IReadOnlyList<ChatParticipantAccess> participants = await accessAuthority.DescribeParticipantsAsync(context.LegacyChat.Id, ct);
 
-		// The two message spaces are archived independently: a chat whose messages are all v1 has no
-		// legacy rows at all, and one that predates stage 11 has no sequence-space rows, so neither
-		// pass's empty result may stop the other.
 		await CaptureSequenceSpaceArchiveAsync(context, stint, justClosedGrants, participants, ct);
 		await CaptureLegacyStatusArchiveAsync(context, stint, changeSequence, participants, ct);
 	}
 
-	/// <summary>
-	/// The archive's public statuses for the messages that predate stage 11, which live in the legacy
-	/// <c>Messages</c>/<c>MessagesStatus</c> tables and are addressed by time rather than by sequence.
-	/// </summary>
 	private async Task CaptureLegacyStatusArchiveAsync(
 		MutationContext context,
 		SyncMembershipEntity stint,
@@ -817,10 +735,6 @@ public sealed class ChatMembershipService(
 			List<SyncMembershipLegacyStatusSnapshotEntity> snapshots = [];
 			int[] permittedIds = [.. permitted.Select(m => m.Id)];
 
-			// Every recipient's status, not only the departing member's own: the archive has to keep showing
-			// the group's Received/Seen proportions and the author's individual view
-			// (MESSAGE_SYNC_ANALYSIS.md: "Премахнатият участник запазва разрешените съобщения, статуси и
-			// метаданни в състоянието им към премахването").
 			List<MessageStatusEntity> live = await db.MessagesStatus.AsNoTracking()
 				.Where(s => permittedIds.Contains(s.MessageId))
 				.ToListAsync(ct);
@@ -835,14 +749,6 @@ public sealed class ChatMembershipService(
 						pair.Where(s => s.Status == MessageStatus.Received).Select(s => (DateTime?)s.Timestamp).FirstOrDefault(),
 						pair.Where(s => s.Status == MessageStatus.Seen).Select(s => (DateTime?)s.Timestamp).FirstOrDefault()));
 
-			// Stage 10: the archive's own DENOMINATOR, which only the freeze can know. A row is written for
-			// every person entitled to that exact message at this instant - author excluded - whether or not
-			// that person had reached any status yet, so a row with both timestamps null means "had the right
-			// to it, never reported anything". Writing only the pairs the status log happened to carry would
-			// make the archive claim 1/1 for a message three of four entitled people never received, and the
-			// reconnect sweep that used to manufacture those rows is gone (plan/10: Received proves a durable
-			// write on a real device). Anyone who DID reach a status is kept regardless, because the archive
-			// is evidence and a recorded status must not be dropped.
 			ILookup<int, int> reportedFor = live.ToLookup(s => s.MessageId, s => s.ReceiverId);
 
 			foreach (var message in permitted)
@@ -871,17 +777,6 @@ public sealed class ChatMembershipService(
 		}
 	}
 
-	/// <summary>
-	/// The same archive in SEQUENCE space (<c>SyncMessages</c>), for the stage-13 sync surfaces: a frozen
-	/// scope resolves its statuses at its own snapshot, so without these rows a v1 message in an archive
-	/// would come back with no statuses at all once the live rows moved on. The legacy pass above is its
-	/// twin for the messages that predate stage 11; both are written in this same transaction, under this
-	/// same chat lock, so an archive is captured whole or not at all.
-	///
-	/// Ranges are exactly what the stint is allowed to keep: the participation range this freeze has just
-	/// closed, plus every older window already closed when it was shared - and nothing in the gap of a
-	/// rejoin, which no grant covers.
-	/// </summary>
 	private async Task CaptureSequenceSpaceArchiveAsync(
 		MutationContext context,
 		SyncMembershipEntity stint,
@@ -1078,8 +973,6 @@ public sealed class ChatMembershipService(
 
 	private async Task SendToLegacyUsersAsync<T>(int[] legacyUserIds, int legacyChatId, string eventName, T payload, CancellationToken ct)
 	{
-		// Same fresh-start recipient isolation as every other live send (stage 06): SignalR addresses
-		// users by legacy id, which cannot tell a phone's superseded context from its current one.
 		LegacyRecipients delivery = await contextBoundary.ResolveLegacyRecipientsAsync(legacyUserIds, legacyChatId, ct);
 		if (delivery.UserIds.Count > 0)
 		{
@@ -1092,12 +985,6 @@ public sealed class ChatMembershipService(
 		}
 	}
 
-	/// <summary>
-	/// Reports the added member's Seen marks only for shared messages whose authors see live statuses
-	/// (MESSAGE_SYNC_ANALYSIS.md: "Тази промяна се отразява в разрешените статуси при останалите
-	/// участници"). Strictly after the commit, exactly like every other broadcast here, so a rolled-back
-	/// add publishes nothing.
-	/// </summary>
 	private async Task BroadcastSharedHistorySeenAsync(int legacyChatId, IReadOnlyList<RecipientStatusMark> marks, CancellationToken ct)
 	{
 		foreach (RecipientStatusMark mark in await statuses.FilterLiveMarksAsync(legacyChatId, marks, ct))
@@ -1109,19 +996,10 @@ public sealed class ChatMembershipService(
 		}
 	}
 
-	/// <summary>
-	/// The lazy projection of a pre-stage-07 chat, shared by every mutation that opens one
-	/// (<see cref="OpenAsync"/>) and by <see cref="EnsureProjectedAsync"/> - one implementation, so the
-	/// projection lock and the "project exactly what the legacy row says" rule cannot diverge between
-	/// callers. Idempotent: a chat that already has a projection is returned untouched.
-	/// </summary>
 	private async Task<SyncChatEntity> ProjectIfMissingAsync(ChatEntity legacyChat, CancellationToken ct, int[]? additions = null)
 	{
 		string chatId = SyncChatIdentity.IdOf(legacyChat.Id);
 
-		// Serializes concurrent first-time projections of the same pre-stage-07 chat; taken before the
-		// counter row (which does not exist yet for such a chat) and always in this order, so it cannot
-		// deadlock against another membership mutation.
 		await SyncChatIdentity.LockKeyAsync(db, SyncChatIdentity.ProjectionKey(legacyChat.Id), ct);
 
 		SyncChatEntity? chat = await db.SyncChats.FirstOrDefaultAsync(c => c.Id == chatId, ct);
@@ -1130,9 +1008,6 @@ public sealed class ChatMembershipService(
 			return chat;
 		}
 
-		// A chat created before stage 07 carries no membership history: project exactly what the legacy
-		// row says - its current participants, with full history of the chat - so every later decision
-		// comes from the membership model instead of the legacy user list.
 		chat = await ProjectAsync(
 			legacyChat.Id, SyncChatIdentity.ProjectName(legacyChat.Name), [.. legacyChat.Users.Select(u => u.Id)], timeProvider.GetUtcNow().UtcDateTime, ct, additions);
 		await db.SaveChangesAsync(ct);
@@ -1144,9 +1019,6 @@ public sealed class ChatMembershipService(
 	{
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
 
-		// The canonical participant set: distinct, because a repeated id is one participant and the kind
-		// below must be decided over the real set, and ascending, because the loop takes one per-account
-		// counter lock per member (the module's lock order - see the type's own doc comment).
 		int[] members = [.. memberLegacyUserIds.Distinct().Order()];
 
 		// A first add also projects the founders. Order provisioning and counter locks over
@@ -1160,8 +1032,6 @@ public sealed class ChatMembershipService(
 
 		Dictionary<int, SyncAccountEntity> locked = await ProvisionAndLockAccountsAsync(ordered, now, ct);
 
-		// plan/07-membership.md: a personal chat is created for exactly two friends, a group for more than
-		// two - and the kind is then kept for the chat's whole life, whatever happens to its composition.
 		SyncChatKind kind = members.Length == 2 ? SyncChatKind.Direct : SyncChatKind.Group;
 
 		SyncChatEntity chat = new(chatId, kind, chatName, now);
@@ -1184,10 +1054,6 @@ public sealed class ChatMembershipService(
 				continue;
 			}
 
-			// Fresh start (stage 06): if this phone's CURRENT context is excluded from this legacy chat,
-			// the legacy participant row belongs to the context it replaced - projecting a stint for the
-			// successor would reattach the old context's membership to it. The row is left exactly as it
-			// is; the successor simply has no membership here.
 			if (await IsContextExcludedAsync(account.Id, legacyChatId, ct))
 			{
 				continue;
@@ -1237,10 +1103,6 @@ public sealed class ChatMembershipService(
 
 	private async Task AppendCatalogAsync(string accountId, string chatId, string membershipId, DateTime now, CancellationToken ct)
 	{
-		// Takes this account's catalog counter row and holds it until commit. It is the LAST lock of the
-		// module's order and the only one a single transaction can take more than one of, so every caller
-		// that touches several accounts must reach it in ascending legacy user id - see the type's doc
-		// comment. Otherwise two adds on different chats with overlapping participants deadlock here.
 		long sequence = await SyncSequenceAllocator.AllocateCatalogSequenceAsync(db, accountId, ct);
 		db.SyncCatalogEntries.Add(new SyncCatalogEntryEntity(accountId, sequence, chatId, SyncChangeKind.Membership, now)
 		{
@@ -1250,7 +1112,6 @@ public sealed class ChatMembershipService(
 
 	private static int LegacyChatIdOf(MutationContext context) => context.LegacyChat.Id;
 
-	/// <summary>Whether this account context is one the stage-06 fresh-start snapshot keeps out of this legacy chat.</summary>
 	private Task<bool> IsContextExcludedAsync(string accountId, int legacyChatId, CancellationToken ct) =>
 		db.SyncLegacyContextExclusions.AsNoTracking()
 			.AnyAsync(e => e.AccountId == accountId && e.LegacyChatId == legacyChatId, ct);
@@ -1307,8 +1168,6 @@ public sealed class ChatMembershipService(
 					.Where(m => string.Equals(m.ChatId, chatId, StringComparison.Ordinal))
 					.Select(m => m.LegacyUserId)
 					.ToHashSet()
-				// No projection (a chat created before this stage) - its legacy participant list is its
-				// current composition.
 				: candidate.UserIds.ToHashSet();
 
 			if (effective.SetEquals(wanted))
@@ -1324,8 +1183,6 @@ public sealed class ChatMembershipService(
 	{
 		if (context.Chat.Kind != SyncChatKind.Group)
 		{
-			// "Личният чат ... запазва личния си тип": a personal chat is never turned into a group, and
-			// nobody is removed from it - blocking/removing a contact (stage 09) is the path for that.
 			throw new ChatMembershipRefusedException("A personal chat's participants cannot be changed.", HttpStatusCode.Conflict);
 		}
 	}
@@ -1334,8 +1191,6 @@ public sealed class ChatMembershipService(
 	{
 		if (context.ActorStint is null)
 		{
-			// Includes the frozen-archive holder and the member of a group with zero active members: the
-			// archive is read-only (plan/07-membership.md).
 			throw new ChatMembershipForbiddenException("Only an active participant can change this chat's participants.");
 		}
 	}

@@ -3,23 +3,6 @@ using Services.Sessions.Models;
 
 namespace Services.Sessions.Interface;
 
-/// <summary>
-/// The one shared "is this app token still currently trusted right now" check, per
-/// plan/05-device-sessions.md: "Current trust/session/account state checked EVERY HTTP+SignalR
-/// operation, not merely on connect/token issuance." Used by exactly two call sites - the default
-/// HTTP authorization policy's requirement handler (one check per HTTP request) and the SignalR hub
-/// filter (one check per hub invocation, including OnConnectedAsync, since a hub connection's
-/// ASP.NET Core authorization otherwise only runs once at connect) - so there is one implementation of
-/// "current trust" to keep correct, not two independently-maintained copies. Signature/issuer/audience
-/// are the JwtBearer handshake/HTTP auth pipeline's responsibility, never re-verified here. <c>exp</c>
-/// is NOT solely that pipeline's responsibility, though: a SignalR hub only runs authentication/
-/// authorization once, at connect, so nothing else ever re-validates a connect-time-valid token's
-/// expiry for a later frame on that same long-lived connection - this checker re-checks <c>exp</c>
-/// itself, using an injected <see cref="TimeProvider"/>, on every single invocation. It also binds the
-/// token's claimed identity (legacy subject, LocalInstanceId) back to the server's own authoritative
-/// session/account rows, not only TrustState/TrustVersion - see <see cref="Service.SessionTrustChecker"/>'s
-/// own doc comment for the exact fields.
-/// </summary>
 public interface ISessionTrustChecker
 {
 	Task<TrustCheckResult> CheckAsync(ClaimsPrincipal principal, CancellationToken ct = default);

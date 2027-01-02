@@ -18,11 +18,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/19-push.md against a real PostgreSQL and the real rights, boundary, profile and registration
-/// services; only presence and the provider are fakes. Every event writes one durable task, and the
-/// checks run when the task is due: rights, read state, trust, device setting and presence.
-/// </summary>
 [Collection(PushDatabaseCollection.Name)]
 public class PushDispatchTests(PushDatabaseFixture fixture)
 {

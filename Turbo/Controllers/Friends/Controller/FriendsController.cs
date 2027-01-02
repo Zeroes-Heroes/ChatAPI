@@ -49,15 +49,6 @@ public class FriendsController(IFriendshipService friendshipService, IPersonalRe
 		return StatusCode(result.StatusCode, result.Error);
 	}
 
-	/// <summary>
-	/// Stage 09 personal relations (plan/09-contacts-privacy.md). Each action is a thin translation of
-	/// one <see cref="IPersonalRelationService"/> outcome - every rule, the trust re-check at the moment
-	/// of the write and both live copies live in that service. The committed relation is returned so the
-	/// caller's own UI applies it without waiting for its `personal-relation-changed` event.
-	///
-	/// Unlike the legacy status endpoint above, these are available to EITHER party: an accepted contact
-	/// could previously only be acted on by the person who received the original request.
-	/// </summary>
 	[HttpPost("block")]
 	public Task<ActionResult<PersonalRelationChange>> Block([Required] int userId, CancellationToken ct) =>
 		Translate(personalRelations.BlockAsync(User, userId, ct));

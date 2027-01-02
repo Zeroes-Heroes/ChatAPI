@@ -13,13 +13,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/11-message-acceptance.md against a real PostgreSQL, real ES256 packages and the real services:
-/// one transaction writes the message, the protected key, the operation result, the OwnSend changes,
-/// the journal and the outbox; the server ACK describes exactly what committed; and a lost ACK, a
-/// concurrent repeat and a membership change afterwards all still leave ONE MessageId and ONE logical
-/// effect.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class MessageAcceptanceTests(DatabaseFixture fixture)
 {
@@ -409,10 +402,6 @@ public class MessageAcceptanceTests(DatabaseFixture fixture)
 			.SingleAsync(s => s.MessageId == older.MessageId && s.AccountId == group.Founder.Account.Id);
 		Assert.Equal(SyncSeenReason.OwnSend, state.SeenReason);
 		Assert.NotNull(state.SeenAtUtc);
-		// A LOGICAL Seen is not physical proof of possession: replying says this person read the older
-		// message on some device, never that the server received a durable, key-verified confirmation from
-		// one. Public Received in the sequence space comes only from a real Received receipt or an
-		// OBSERVED Seen ("Received изисква устойчив запис, ключ и успешна криптографска проверка").
 		Assert.Null(state.ReceivedAtUtc);
 		Assert.False(await read.SyncMessageDeviceStates.AsNoTracking()
 			.AnyAsync(s => s.MessageId == older.MessageId && s.AccountId == group.Founder.Account.Id));

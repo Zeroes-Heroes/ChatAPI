@@ -37,26 +37,12 @@ internal class ChatService(
 		if (SyncChatIdentity.ProjectName(createChatRequest.ChatName) != createChatRequest.ChatName)
 			return Result.Failure($"Chat names may contain at most {Database.Entities.Sync.SyncChatEntity.MaxNameLength} characters.", HttpStatusCode.BadRequest);
 
-		// One canonical participant set for the whole creation: the contacts rule, the duplicate and
-		// blocking guard, the chat's persisted kind and the notification audience are all decided over
-		// THIS set. Keying any of them on the raw request instead lets a repeated id ("me, you, you")
-		// count as a group while still producing - and durably persisting - a personal chat
-		// between exactly two people (plan/07-membership.md: "личен чат между двама приятели").
 		int[] participants = [.. createChatRequest.UserIds.Distinct()];
 
 		Result? refusal = ValidateCreateChatRequest(participants, chatCreatorId);
 		if (refusal is not null)
 			return refusal;
 
-		// Re-validated (session/device/trust-version), locked, immediately before the insert actually
-		// commits - the controller's own [Authorize] already ran once, on request entry, but a concurrent
-		// revoke of this exact caller can still commit in the gap between that check and this mutation; see
-		// TrustedMutation's own doc comment. The broadcast below only ever runs after a successful commit.
-		//
-		// Stage 07: the membership rules that must hold AT the insert - no existing chat with exactly this
-		// active participant set, and nobody being invited has blocked the creator - are checked inside this
-		// same transaction, under the participant-set advisory lock, and the sync chat/membership rows are
-		// projected here too, so the chat, its membership and its push task commit together or not at all.
 		ChatEntity? chatEntity = null;
 		TrustCheckResult trust;
 		try
@@ -105,9 +91,6 @@ internal class ChatService(
 		if (participants.Length < 2)
 			return Result.Failure("Can't create a chat with less than two users.", HttpStatusCode.BadRequest);
 
-		// plan/07-membership.md: the creator is one of the participants of the chat it creates - a personal
-		// chat for two friends, a group for more than two. A request that does not contain its own creator
-		// would otherwise produce a chat with a membership the caller itself is not part of.
 		if (!participants.Contains(chatCreatorId))
 			return Result.Failure("The chat's participants must include you.", HttpStatusCode.BadRequest);
 
@@ -128,13 +111,9 @@ internal class ChatService(
 		ChatEntity[] chats = await chatRepository.GetChats(userId);
 		int[] chatIds = [.. chats.Select(c => c.Id)];
 
-		// One shared check for the whole list (stage 07): it answers None both for a chat belonging to a
-		// superseded account context (the stage-06 exclusion, which it composes) and for a chat this
-		// context never joined, and Frozen for one it only holds as a read-only archive.
 		IReadOnlyDictionary<int, ChatAccess> access = await accessAuthority.GetManyAsync(actingUser, chatIds);
 		IReadOnlyDictionary<int, ChatMembershipView> views = await membershipService.DescribeAsync(actingUser, chatIds);
 
-		// Stage 10: the server's own unread counter per chat, for the chats it actually keeps one for.
 		IReadOnlyDictionary<int, long> unread = await statuses.UnreadCountsAsync(actingUser, chatIds);
 
 		List<GetChatsResponse> chatsResponse = [];
@@ -145,15 +124,11 @@ internal class ChatService(
 				continue;
 			}
 
-			// A chat created before stage 07 has no membership projection yet; its legacy participant list
-			// is its composition and it is nobody's archive, exactly as before.
 			if (!views.TryGetValue(chat.Id, out ChatMembershipView? view))
 			{
 				view = new ChatMembershipView(chat.Users.Count > 2, IsArchived: false, [.. chat.Users.Select(u => u.Id)]);
 			}
 
-			// Stage 09: the same authority answers whether new correspondence is possible, so the list and
-			// the message acceptance's refusal can never disagree about one chat.
 			chatsResponse.Add(new GetChatsResponse(
 				chat.Id, chat.Name!, [.. view.MemberLegacyUserIds], view.IsGroup, view.IsArchived, chatAccess.CanSendNewMessages,
 				// Absent (null), not zero, for a chat with no counter: the client keeps its own local count

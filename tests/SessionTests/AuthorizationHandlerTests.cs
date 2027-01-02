@@ -10,14 +10,6 @@ using Xunit;
 
 namespace SessionTests;
 
-/// <summary>
-/// Unit-level proof that the two authorization handlers (the ones the default policy and the
-/// "Bootstrap" policy actually run - Services/Extensions/ServiceCollectionExtension.cs) correctly
-/// succeed/fail the requirement given a fake ISessionTrustChecker, using ASP.NET Core's own public
-/// AuthorizationHandlerContext constructor - this does not require a running Kestrel/TestServer. Real
-/// end-to-end "a request with this JWT actually gets a 401/403" behavior is a native/integration gap
-/// noted in the stage report (no dotnet run available in this environment).
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class AuthorizationHandlerTests(DatabaseFixture fixture)
 {

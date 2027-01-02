@@ -121,9 +121,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 				// long-lived connection, not by any one transient Hub instance) rather than an implicit
 				// `this` keeps this delegate from pinning this particular Hub instance alive.
 				HubCallerContext callerContext = Context;
-				// ExpiresAtUtc lets SessionMaintenanceHostedService abort an idle connection whose token has
-				// since naturally expired without ever being revoked - a DB-independent, always-available
-				// check (see that class's own doc comment).
 				DateTimeOffset expiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(expSeconds);
 				liveConnection = new LiveSessionConnection(callerContext.ConnectionId, accountId, sessionId, deviceRegistrationId, user.Id(), trustVersion, expiresAtUtc, DateTimeOffset.UtcNow, () => callerContext.Abort())
 				{
@@ -133,17 +130,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			}
 		}
 
-		// Stage 10 (plan/10-recipient-status.md): this sweep used to mark every undelivered message
-		// Received for the reconnecting user and publish that to its authors. Reconnecting is not
-		// evidence of anything about a message - "Received доказва, че конкретно устройство е записало
-		// съобщението устойчиво, разполага с ключа и успешно е проверило и разшифровало съдържанието" -
-		// and the device whose connection this is may never have held the message at all. The mark now
-		// comes from that device's own receipt (the `message-receipt` method below), so nothing public is
-		// written here any more and the author sees "sent" until a device really proves delivery.
-		//
-		// The authoritative trust recheck still runs: a connection admitted a moment before a concurrent
-		// revoke's commit must not be left registered and addressable (see
-		// ISessionTrustChecker.CheckAndLockDeviceForMutationAsync's own doc comment).
 		TrustCheckResult trust = await trustChecker.CheckAsync(user, Context.ConnectionAborted);
 
 		if (!trust.IsTrusted)
@@ -189,10 +175,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		return closed.Task;
 	}
 
-	/// <summary>
-	/// Per-user live delivery with the fresh-start boundary applied (plan/06): SignalR addresses users by
-	/// legacy id, which cannot tell a phone's superseded context from its current one.
-	/// </summary>
 	private static async Task SendToLegacyUsersAsync<T>(
 		IHubCallerClients clients, IAccountContextBoundary boundary, int[] legacyUserIds, int legacyChatId,
 		string eventName, T payload, CancellationToken ct)
@@ -257,21 +239,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		}
 	}
 
-	/// <summary>
-	/// Stage 10 (plan/10-recipient-status.md): THE way a device proves what it holds - stored ciphertext,
-	/// a readable/received copy, or a real observation. Every rule (idempotence, the first Seen fixing
-	/// reason and time, unread, a frozen archive updating only private device progress, a terminal
-	/// NotApplicable for a stale receipt) lives in <see cref="IMessageStatusService"/>; this method only
-	/// translates the payload and publishes what was committed.
-	///
-	/// A new device proves its OWN delivery here: the row is keyed by this session's local instance, so
-	/// the person's existing public marks never stand in for a copy this device does not have.
-	///
-	/// Answers the invocation with the per-message outcome, which is what makes a stale receipt actually
-	/// terminate for the device that sent it - a refused batch answers null, the same "nothing to act on"
-	/// every other mutating hub method gives. Nothing on the client queues receipts yet (that queue is
-	/// stage 16); what this method owes the contract is a final answer, and it now returns one.
-	/// </summary>
 	// Named ReportMessageReceipts, not MessageReceipt: a method whose name equals the
 	// Services.Statuses.Models.MessageReceipt type this body uses would shadow that type inside this
 	// class. The wire name clients call is unchanged.
@@ -286,9 +253,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		if (user == null || batch?.Receipts is null)
 			return null;
 
-		// A new account context never reports about the old context's chats (plan/06 fresh start). The
-		// access check below would refuse it anyway; this keeps the refusal identical to every other
-		// surface's.
 		IAccountContextBoundary contextBoundary = serviceProvider.GetRequiredService<IAccountContextBoundary>();
 		if (await contextBoundary.IsLegacyChatExcludedAsync(user, batch.ChatId, Context.ConnectionAborted))
 		{
@@ -346,20 +310,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		};
 	}
 
-	/// <summary>
-	/// Stage 11 (plan/11-message-acceptance.md), the three v1 surfaces this stage makes reachable. They
-	/// exchange the pinned contract DTOs as JSON strings encoded with
-	/// <see cref="SyncProtocol.CreateJsonOptions"/>, NOT as hub-serialized objects: the v1 encoding
-	/// (camelCase, exact enum names, the leading <c>outcome</c> discriminator of
-	/// <see cref="OperationResult"/>) has to hold regardless of which protocol this connection negotiated,
-	/// and docs/sync-contract-v1.md forbids the legacy MessagePack resolver for v1 payloads. It also makes
-	/// <see cref="SyncProtocol.MaxHubMessageBytes"/> enforceable on the real wire bytes rather than on a
-	/// deserialized shape. A separately routed/versioned v1 hub is a stage-14 transport concern; the
-	/// encoding, the limits and every authorization rule below are already the v1 ones.
-	///
-	/// Publishing the author context is deliberately its own method: the package is verified against the
-	/// registry, so a key arriving WITH the package it signs could never be an authorization input.
-	/// </summary>
 	[HubMethodName("sync-register-author-key")]
 	public async Task<string?> RegisterAuthorKey(string requestJson)
 	{
@@ -407,13 +357,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		return WriteSync(new AuthorKeyRegistrationResult(result.Data.Reference, result.Data.AlreadyRegistered));
 	}
 
-	/// <summary>
-	/// The v1 send. Everything it decides lives in <see cref="IMessageAcceptanceService"/>; this method
-	/// only enforces the transport limit, hands the request over, and - strictly AFTER the commit - sends
-	/// the server ACK back as this invocation's own return value and publishes the status marks the
-	/// acceptance committed. Live delivery of the message itself is the outbox's (stage 12), which this
-	/// transaction has already queued.
-	/// </summary>
 	[HubMethodName("sync-send-message")]
 	public async Task<string?> SyncSendMessage(string requestJson)
 	{
@@ -454,9 +397,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 
 		if (result.Data.OutboxId is not null)
 		{
-			// Stage 12: this acceptance queued a row, so wake this replica's publisher instead of letting
-			// live delivery wait for its next poll. Latency only - the row itself is what makes the message
-			// deliverable, from any replica, after any crash.
 			serviceProvider.GetRequiredService<IOutboxPublishSignal>().Notify();
 		}
 
@@ -534,21 +474,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		return WriteSync(result.Data.Result);
 	}
 
-	/// <summary>
-	/// Part 3 of stage 17 (plan/continuation-03-clock.md): one bounded clock probe on THIS physical
-	/// connection, answered with a JSON-string <c>ClockProbeResult</c> or a <c>SyncFailure</c>, in the same
-	/// v1 encoding and under the same byte limit as every other v1 method here.
-	///
-	/// Three things make the answer evidence rather than an echo. The two server instants come from the
-	/// server's own clock; the row carrying them - plus the client's claimed send time and this
-	/// invocation's <see cref="HubCallerContext.ConnectionId"/> - is COMMITTED before the answer leaves;
-	/// and the connection id is read here, from the hub context, never from the request body, because the
-	/// offline rule is "a probe from before the drop and a probe from a different transport after it".
-	///
-	/// The client fills its own receive time in locally to form the existing <c>ClockSample</c>. This
-	/// exchange itself still writes no status: it only mints the evidence that <c>sync-receipt</c> resolves
-	/// a <see cref="ReceiptKind.Seen"/> observation against, through <see cref="ISeenTimestampSelector"/>.
-	/// </summary>
 	[HubMethodName("sync-clock-probe")]
 	public async Task<string?> SyncClockProbe(string requestJson)
 	{
@@ -647,15 +572,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 		return WriteSync(result.Value.Result);
 	}
 
-	/// <summary>
-	/// Stage 13 (plan/13-history-api.md): the handshake that fixes this connection's sync, the
-	/// enumeration of what it fixed, the position exchanges and the readiness they produce. Same v1 JSON
-	/// string encoding as the stage-11 methods above.
-	///
-	/// "Handshake authenticates SessionContext and installs connection addressing before fixing
-	/// boundaries": <see cref="OnConnectedAsync"/> joins the session group for live messages and
-	/// public statuses before the handshake fixes the boundaries.
-	/// </summary>
 	[HubMethodName("sync-handshake")]
 	public async Task<string?> SyncHandshake(string requestJson)
 	{
@@ -827,7 +743,6 @@ public class BaseHub(IServiceScopeFactory serviceScopeFactory) : Hub
 			return;
 		}
 
-		// Stage 07: a read-only archive publishes nothing, this caller's presence in it included.
 		IChatAccessAuthority accessAuthority = serviceProvider.GetRequiredService<IChatAccessAuthority>();
 		ChatAccess access = await accessAuthority.GetAsync(user, chatId, Context.ConnectionAborted);
 		if (!access.CanSend)

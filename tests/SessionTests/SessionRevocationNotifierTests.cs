@@ -142,9 +142,6 @@ public class SessionRevocationNotifierTests
 	[Fact]
 	public async Task NotifySessionRevokedAsync_AbortsRegisteredConnections_EvenWhenTheCourtesySendNeverObservesCancellationAtAll()
 	{
-		// The exact failure mode review3 flagged: a transport that does not honor the CancellationToken
-		// passed to SendAsync at all (not even eventually) must still never hold up enforcement, and this
-		// class's own bound must come from an internally-owned Task.Delay, never from trusting the token.
 		SessionConnectionRegistry registry = new();
 		int aborted = 0;
 		registry.Register(Connection("conn-1", "sess-1", () => aborted++));
@@ -198,10 +195,6 @@ public class SessionRevocationNotifierTests
 	[Fact]
 	public async Task NotifyAllSessionsRevokedAsync_SendsEverySessionsCourtesyNotice_ConcurrentlyNotSequentially()
 	{
-		// A per-session 3s sequential delay before the LAST session's own enforcement is exactly what
-		// review3 flagged - this proves sessions' courtesy sends overlap in wall-clock time rather than
-		// running one full attempt after another. Enforcement itself is unconditional/synchronous (see the
-		// ordering test above) so this test only needs to measure the courtesy-send half.
 		TimeSpan perSendDelay = TimeSpan.FromMilliseconds(400);
 		SessionConnectionRegistry registry = new();
 		SessionRevocationNotifier notifier = new(new FakeHubContext(new DelayingClientProxy(perSendDelay)), registry, NullLogger<SessionRevocationNotifier>.Instance);

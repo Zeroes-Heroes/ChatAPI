@@ -4,12 +4,6 @@ using Xunit;
 
 namespace SessionTests;
 
-/// <summary>
-/// Same pattern as ServerDataTests/KeyModuleTests's own DatabaseFixture.cs - a real disposable
-/// PostgreSQL the full migration chain is applied to once. Defaults to this task's own dedicated
-/// instance/port (55434) and database name so this suite never shares rows with ServerDataTests
-/// (55432) or KeyModuleTests (55433).
-/// </summary>
 public sealed class DatabaseFixture : IDisposable
 {
 	public string ConnectionString { get; }

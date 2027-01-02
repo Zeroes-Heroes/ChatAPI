@@ -19,12 +19,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// Stage 09 (plan/09-contacts-privacy.md): personal blocking/removal, the correspondence gate it closes
-/// and the profile visibility it changes - over the REAL relation writer, the REAL access authority and
-/// the REAL profile resolver against a real PostgreSQL. Only push delivery is a no-op sink (it leaves
-/// the process).
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class PersonalRelationTests(DatabaseFixture fixture)
 {
@@ -82,9 +76,6 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 			Assert.False(access.CanSendNewMessages);
 			Assert.True(access.PersonalCorrespondenceSuspended);
 
-			// ...and the things it must NOT close: the archive is not frozen, the chat stays readable and
-			// the stint stays active, which is what keeps Seen/Received flowing for what already exists
-			// ("Разрешените стари съобщения остават достъпни и продължават да получават статусни промени").
 			Assert.Equal(ChatAccessState.Active, access.State);
 			Assert.True(access.CanRead);
 			Assert.True(access.CanSend);
@@ -157,7 +148,6 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 
 		await context.PersonalRelations(db).BlockAsync(a.Principal, b.LegacyUserId);
 
-		// "Личното блокиране запазва активното участие и кореспонденцията в общи групи."
 		foreach (TestMember side in new[] { a, b, c })
 		{
 			ChatAccess access = await context.Authority(db).GetAsync(side.Principal, group.Id);
@@ -266,7 +256,6 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 		TestMember blocker = await context.CreateMemberAsync(db);
 		TestMember blocked = await context.CreateMemberAsync(db);
 
-		// Exactly what the pre-stage-09 API could write: Status = Blocked, blocker = TargetUserId.
 		await MembershipTestContext.BlockAsync(db, blocker.LegacyUserId, blocked.LegacyUserId);
 
 		PersonalBlockPair pair = await MembershipTestContext.Relations(db).BlocksBetweenAsync(blocked.LegacyUserId, blocker.LegacyUserId);
@@ -1001,11 +990,6 @@ public class PersonalRelationTests(DatabaseFixture fixture)
 	}
 }
 
-/// <summary>
-/// Stage 09's prepared author rights (plan/09-contacts-privacy.md). The operations stay a later stage;
-/// what is checked here is the RIGHT, including the case the plan names explicitly - an own message
-/// inside a read-only archive.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class MessageAuthorshipTests(DatabaseFixture fixture)
 {
@@ -1048,7 +1032,6 @@ public class MessageAuthorshipTests(DatabaseFixture fixture)
 				new Services.Authorship.Models.AuthoredMessage(later.Id, later.SenderId, later.CreatedAt),
 			]);
 
-		// "включително за собствените съобщения в архив само за четене"
 		Assert.Contains(mine.Id, revisable);
 		// Somebody else's message is never the caller's to revise...
 		Assert.DoesNotContain(theirs.Id, revisable);

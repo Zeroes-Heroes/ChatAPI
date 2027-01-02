@@ -12,11 +12,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/07-membership.md, against a real PostgreSQL and the real services: creation rules, the three
-/// composition mutations, the preserved chat kind/ChatId, the blocking restriction, the no-re-add rule
-/// and the idempotence of a retried mutation.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ChatMembershipServiceTests(DatabaseFixture fixture)
 {
@@ -113,7 +108,6 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 
 		Assert.Equal(SyncChatKind.Direct, (await db.SyncChats.AsNoTracking().SingleAsync(c => c.Id == chat.Id.ToString())).Kind);
 
-		// "Личният чат запазва типа си": no adding, no removing, no leaving.
 		Result<ChatMembershipChange> add = await context.Membership(db).AddMembersAsync(first.Principal, chat.Id, [outsider.LegacyUserId]);
 		Result<ChatMembershipChange> leave = await context.Membership(db).LeaveAsync(first.Principal, chat.Id);
 		Result<ChatMembershipChange> remove = await context.Membership(db).RemoveMemberAsync(first.Principal, chat.Id, second.LegacyUserId);
@@ -286,7 +280,6 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		Assert.Equal(StatusCodes.Status403Forbidden, refused.StatusCode);
 		Assert.Equal(0, await db.SyncMemberships.CountAsync(m => m.ChatId == chat.Id.ToString() && m.Account.LegacyUserId == blocker.LegacyUserId));
 
-		// "друг участник, когото А не е блокирал, може да го добави"
 		Result<ChatMembershipChange> allowed = await context.Membership(db).AddMembersAsync(other.Principal, chat.Id, [blocker.LegacyUserId]);
 		Assert.True(allowed.IsSuccess);
 		Assert.Contains(blocker.LegacyUserId, allowed.Data.ActiveUserIds);
@@ -388,7 +381,6 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		await context.Membership(db).LeaveAsync(b.Principal, chat.Id);
 		await context.Membership(db).RemoveMemberAsync(a.Principal, chat.Id, c.LegacyUserId);
 
-		// One active participant left: it may still add people (plan/07: "При един останал той може да изпраща и добавя").
 		Result<ChatMembershipChange> add = await context.Membership(db).AddMembersAsync(a.Principal, chat.Id, [d.LegacyUserId]);
 		Assert.True(add.IsSuccess);
 
@@ -496,8 +488,6 @@ public class ChatMembershipServiceTests(DatabaseFixture fixture)
 		TestMember c = await context.CreateMemberAsync(db);
 		TestMember d = await context.CreateMemberAsync(db);
 		await MembershipTestContext.BefriendAsync(db, a.LegacyUserId, d.LegacyUserId);
-		// A legacy chat with no projection at all - exactly what exists in a database migrated from before
-		// this stage.
 		ChatEntity chat = await MembershipTestContext.CreateLegacyChatAsync(db, "Old group", a.LegacyUserId, b.LegacyUserId, c.LegacyUserId);
 		Assert.False(await db.SyncChats.AnyAsync(x => x.Id == chat.Id.ToString()));
 

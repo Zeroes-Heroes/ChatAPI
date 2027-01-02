@@ -11,11 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // SyncDeviceChallenges has never been written to by any shipped code (stage 05 added the
-            // table, which is not deployed). The new LocalInstanceId column is NOT NULL for every
-            // enrollment/approval purpose, so fail loudly here instead of letting a pre-existing row
-            // collide with the check constraint below - same precondition style as
-            // AddDeviceSessionsModel/AddMessageKeyAadFields.
             migrationBuilder.Sql(@"
                 DO $$
                 BEGIN

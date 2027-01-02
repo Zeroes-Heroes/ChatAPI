@@ -16,9 +16,6 @@ internal class SyncDeviceChallengeConfiguration : IEntityTypeConfiguration<SyncD
 			// server-side-bound to a SessionId/RefreshOperationId pair per docs/sync-contract-v1.md.
 			tb.HasCheckConstraint("CK_SyncDeviceChallenges_SessionBindingFieldsMatchPurpose",
 				"(\"Purpose\" = 2 AND \"SessionId\" IS NOT NULL AND \"RefreshOperationId\" IS NOT NULL) OR (\"Purpose\" != 2 AND \"SessionId\" IS NULL AND \"RefreshOperationId\" IS NULL)");
-			// Stage 06: the mirror rule for the local-context binding - every enrollment/approval
-			// challenge carries the requesting local copy, a SessionBinding challenge never does (see
-			// SyncDeviceChallengeEntity.LocalInstanceId's own doc comment).
 			tb.HasCheckConstraint("CK_SyncDeviceChallenges_LocalInstanceMatchesPurpose",
 				"(\"Purpose\" = 2 AND \"LocalInstanceId\" IS NULL) OR (\"Purpose\" != 2 AND \"LocalInstanceId\" IS NOT NULL)");
 		});
@@ -42,8 +39,6 @@ internal class SyncDeviceChallengeConfiguration : IEntityTypeConfiguration<SyncD
 		// the client sees - belt-and-braces alongside the ConsumedAtUtc atomic-claim column.
 		builder.HasIndex(e => e.Nonce).IsUnique().HasDatabaseName("IX_SyncDeviceChallenges_Nonce");
 
-		// Supports the atomic conditional UPDATE's WHERE clause (claim-by-id-and-unconsumed) and the
-		// expiry sweep a future stage may add.
 		builder.HasIndex(e => new { e.Id, e.ConsumedAtUtc }).HasDatabaseName("IX_SyncDeviceChallenges_Id_ConsumedAtUtc");
 
 		builder

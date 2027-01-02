@@ -70,10 +70,6 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task DetermineEnrollmentRequirement_ForADeviceThatIsItselfAlreadyTrusted_IsReauthenticationNotApproval()
 	{
-		// "Known still-trusted device needs valid credential+proof reauthentication when its refresh
-		// session expires/requires login" - plan/05-device-sessions.md. A single trusted device could
-		// never recover its own session if this fell into ApprovalRequired instead (nothing else could
-		// ever approve it).
 		await using AppDbContext db = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(db);
 		var (spki, _) = TestData.NewDeviceKey();
@@ -285,8 +281,6 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 		var session = await TestData.CreateSessionAsync(db, account, device, instance, "raw-token-1");
 
 		long originalTrustVersion = device.TrustVersion;
-		// Self-revoke (acting device == target device) - RevokeDeviceAsync commits its own transaction
-		// internally (see its own doc comment), so no further db.SaveChangesAsync() here.
 		IReadOnlyList<string> ended = await _service.RevokeDeviceAsync(db, account.Id, device.Id, originalTrustVersion, device.Id, DateTime.UtcNow, session.Id);
 
 		Assert.Contains(session.Id, ended);
@@ -476,12 +470,6 @@ public class DeviceTrustServiceTests(DatabaseFixture fixture)
 	[Fact]
 	public async Task RevokeDevice_RacedAgainstAConcurrentEnrollmentForTheSameAccount_NeverLetsTheNewDeviceBecomeTrusted()
 	{
-		// Independent review finding: revoking an account's only trusted device, concurrently with a
-		// new device's enrollment decision for that SAME account, must genuinely serialize (both now
-		// take the account row lock, in the same order) rather than interleave as four independent
-		// auto-committing statements. Whichever operation's account lock acquisition wins, the other
-		// must observe its FULLY-COMMITTED result, never a transient in-between state - so the new
-		// device must NEVER end up Trusted/FirstDevice no matter which order the two actually run in.
 		await using AppDbContext seedDb = fixture.CreateContext();
 		var account = await TestData.CreateAccountAsync(seedDb);
 		var (ownerSpki, _) = TestData.NewDeviceKey();

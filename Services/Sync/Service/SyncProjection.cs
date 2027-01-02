@@ -165,9 +165,6 @@ public sealed class SyncProjection(
 				byte[]? found = await authorKeys.FindSpkiAsync(reference, ct);
 				if (found is null)
 				{
-					// An isolated unreadable record: reported with diagnostics and skipped, never delivered
-					// without the key that proves its authorship ("Пропуснат изолиран повреден ... запис се
-					// отчита с диагностика и не блокира останалия набор").
 					logger.LogWarning(
 						"Sync page skipped message {MessageId}: its author key reference is not bound to a key.", message.Id);
 					continue;
@@ -264,22 +261,6 @@ public sealed class SyncProjection(
 		}
 	}
 
-	/// <summary>
-	/// Per-person logical statuses: today's rows for an active scope, and the stint's own frozen copies
-	/// for an archive - "Публичните отметки ... в замразения чат остават непроменени", so an archive's
-	/// view cannot drift with the chat's later life.
-	///
-	/// Exactly ONE record per (message, person) either way. The stored rows are per STINT, and a rejoined
-	/// person legitimately holds more than one of them for the same message, so the live branch folds them
-	/// through <see cref="PublicRecipientState"/> - the same fold the frozen capture uses. A frozen
-	/// status can use the current fold's version only if its own version is missing and all public
-	/// values still match.
-	///
-	/// Part 4d adds ONE record beside that fold rather than changing it:
-	/// <see cref="MessageRecipientState.ScopeSeen"/>, what the SCOPE's own stint row says. It is the
-	/// per-membership provenance a device's local unread effect needs and the fold structurally cannot
-	/// carry; nothing about which mark is shown, or when, changes.
-	/// </summary>
 	private async Task<ILookup<string, MessageRecipientState>> FoldedRecipientStatesAsync(
 		SyncScopeContext scope, string[] messageIds, string? scopeAccountId, CancellationToken ct)
 	{
@@ -365,18 +346,6 @@ public sealed class SyncProjection(
 				PublicRecipientState state = PublicRecipientState.Fold(rows.Select(
 					r => new PublicRecipientState(r.Version, r.ReceivedAtUtc, r.SeenAtUtc, r.SeenReason, r.SeenAcceptedSequence)));
 
-				// Part 4d: the one PER-STINT fact a reader cannot derive from the fold above - what THIS
-				// scope's OWN row says. Stated only when the server is really speaking about that row:
-				// a live (non-frozen) scope, and the caller's own account, so it is never somebody
-				// else's per-stint detail and never an archive's view of a chat that moved on. Present
-				// with a null sequence is the meaningful answer "that row carries no mark", which is
-				// what lets a reader tell it apart from "nobody said"; absent is always the second.
-				//
-				// The sequence is the row's OWN transition (SeenScopeSequence), never the canonical
-				// SeenAcceptedSequence, which ApplyFirstSyncSeenAsync copies forward from an older
-				// stint and which therefore names a transaction that never touched this one. A mark
-				// without its reason is not a usable mark, and a pre-provenance row has no transition
-				// to state - both answer a null sequence. See ScopeSeenProvenance.
 				bool ownScope = scopeAccountId is not null
 					&& string.Equals(rows.Key.AccountId, scopeAccountId, StringComparison.Ordinal);
 				var ownRow = !ownScope
@@ -431,9 +400,6 @@ public sealed class SyncProjection(
 	private async Task<ILookup<string, MessageRecipientState>> RecipientStatesAsync(
 		SyncScopeContext scope, string[] messageIds, CancellationToken ct)
 	{
-		// Part 4d: whose per-stint row this page may speak about - the scope's own stint belongs to
-		// exactly one account, and that is the only account whose row-level detail this caller is
-		// entitled to (and the only one it has any use for). One keyed read per page.
 		string? scopeAccountId = await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.Id == scope.MembershipId)
 			.Select(m => m.AccountId)
@@ -443,14 +409,6 @@ public sealed class SyncProjection(
 		return await WithSupersededContextsAsync(scope, scopeAccountId, states, ct);
 	}
 
-	/// <summary>
-	/// "Получателите се броят по хора": a person's earlier context stays a recipient of its old messages,
-	/// in a delivered recipient set or a state row, until the person's fresh context is counted for the
-	/// same message (<see cref="MessageRecipients"/>). Once the fresh context reports about that message,
-	/// the author's copy of its state names the earlier contexts it replaces, so the device can retire
-	/// them instead of counting the person twice. Only the author's own messages, and only a current
-	/// context naming ended contexts of the same person in this chat.
-	/// </summary>
 	private async Task<ILookup<string, MessageRecipientState>> WithSupersededContextsAsync(
 		SyncScopeContext scope, string? scopeAccountId, ILookup<string, MessageRecipientState> states, CancellationToken ct)
 	{
@@ -740,9 +698,6 @@ public sealed class SyncProjection(
 			kind = Kind(chat.Kind);
 		}
 
-		// The newest message this scope may actually read, which is what a catalog entry previews. Only
-		// the sequence space: a legacy message has no v1 identity and is served by the stage-08 legacy
-		// history surface, not by this stream.
 		long messageBound = await MessageBoundAsync(scope, ct);
 		var last = await PermittedMessagesAsync(scope, from: 0, through: messageBound, limit: 1, newestFirst: true, ct);
 
@@ -804,23 +759,6 @@ public sealed class SyncProjection(
 			scope.IsFrozen ? scope.MembershipId : scope.SnapshotId);
 	}
 
-	/// <summary>
-	/// This stint's unread counter. A stint that has never been incremented has no row; the answer is
-	/// then an explicit zero at version 0, because a catalog entry always states the count it knows.
-	///
-	/// Part 4d: the count is also given its PROVENANCE, and it is carried ON THE ROW rather than derived
-	/// here. Every writer of that row records, inside its own transaction and while holding the chat's
-	/// counter row, the chat change position its value accounts for
-	/// (<c>SyncUnreadStateEntity.AccountedThroughChangeSequence</c>). Reading the chat's live maximum
-	/// here instead would give only an UPPER bound - the count could be older than it - and the position
-	/// the change is delivered at gives only a LOWER one; both leave an interval in which a reader can
-	/// decide neither "still counted" nor "already excluded". The stored marker is exact in both
-	/// directions, which is the whole point (see the contract comment and the client's
-	/// docs/unread-reconciliation.md).
-	///
-	/// A stint that has never been written has no row and therefore no marker: an explicit zero at
-	/// version 0 with "unknown" provenance, which a reader answers by publishing no overlay.
-	/// </summary>
 	public async Task<UnreadState> UnreadAsync(SyncScopeContext scope, CancellationToken ct)
 	{
 		var row = await db.SyncUnreadStates.AsNoTracking()

@@ -2,20 +2,6 @@ using Database.Enums.Sync;
 
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// One disjoint window of <b>older</b> history that was shared with a membership stint at the moment
-/// it was added (plan/08-history-archives.md). A stint's whole permission is its participation window
-/// (<see cref="SyncMembershipEntity.LegacyHistoryFromUtc"/> .. <see cref="SyncMembershipEntity.EndedAtUtc"/>)
-/// plus every row here; several rows exist exactly when the adder's own history had inaccessible gaps
-/// inside the chosen period, which stay inaccessible ("Недостъпните за него междини остават недостъпни").
-///
-/// Why not a <see cref="SyncMembershipHistoryGrantEntity"/> row: that table is MessageSequence space
-/// over <c>SyncMessages</c> (stage 11+) and its <c>FromMessageSequence &gt; 0</c> check cannot represent
-/// a window over legacy <c>Messages</c>, which carry no sequence at all. The same add still writes a
-/// sequence-space grant whenever the window actually contains <c>SyncMessages</c>, so the two stay
-/// consistent; this row is the legacy-stream counterpart, exactly as
-/// <see cref="SyncMembershipEntity.LegacyHistoryFromUtc"/> is for the participation window.
-/// </summary>
 public class SyncMembershipSharedHistoryWindowEntity
 {
 	public SyncMembershipSharedHistoryWindowEntity(

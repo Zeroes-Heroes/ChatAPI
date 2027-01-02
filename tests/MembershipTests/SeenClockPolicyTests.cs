@@ -7,20 +7,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// The clock policy of stage 17 part 3 (docs/sync-clock.md), as a pure decision over server-held rows -
-/// no database and no services, which is the whole point of keeping
-/// <see cref="SeenClockPolicy"/> free of both.
-///
-/// Every case here is one sentence of the contract: the 60 s bound is inclusive at BOTH endpoints of the
-/// conservative offset interval, a missing/foreign/tampered/uncertain sample selects server receipt time,
-/// an observation outside the message's lifetime is REPLACED rather than clamped, an online observation
-/// needs a probe from its own connection, an offline one needs two probes from two different physical
-/// connections bracketing it, age is never an input, and a chronologically reversed episode is refused
-/// even when each sample passes the skew test on its own.
-///
-/// The receipt service applies the policy decision when accepting Seen.
-/// </summary>
 public class SeenClockPolicyTests
 {
 	private static readonly DeviceContext Device = new("acct-1", "dev-1", "inst-1");
@@ -90,7 +76,6 @@ public class SeenClockPolicyTests
 
 		Assert.Equal(SeenClockFallbackReason.WrongConnection, decision.FallbackReason);
 		Assert.Equal(Ms(5000), decision.SeenAtUtc);
-		// The original is preserved even though it was not selected - part 4 persists it separately.
 		Assert.Equal(Ms(100), decision.ClientObservedAtUtc);
 	}
 

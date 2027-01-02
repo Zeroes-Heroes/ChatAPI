@@ -23,12 +23,6 @@ public sealed class DeviceTrustService : IDeviceTrustService
 			.Select(d => (DeviceTrustState?)d.TrustState)
 			.FirstOrDefaultAsync(ct);
 
-		// "Known still-trusted device needs valid credential+proof reauthentication when its refresh
-		// session expires" (plan/05-device-sessions.md) - checked BEFORE the general FirstDevice/
-		// ApprovalRequired/Blocked decision below, and deliberately never for a Revoked registration
-		// (which must still fall through to the sticky-barrier logic - reusing the same
-		// DeviceRegistrationId while revoked must never grant a free pass) or an unknown one (never
-		// registered at all - a genuine new/sibling device, handled by the branches below).
 		if (requestingDeviceTrustState == DeviceTrustState.Trusted)
 		{
 			return new EnrollmentRequirement(EnrollmentRequirementKind.AlreadyTrustedReauthentication, ChallengePurpose.Enrollment);
@@ -101,9 +95,6 @@ public sealed class DeviceTrustService : IDeviceTrustService
 		}
 		if (requirement.Kind == EnrollmentRequirementKind.ApprovalRequired)
 		{
-			// MESSAGE_SYNC_ANALYSIS.md:153 - recovery secret OR approval. The secret is the alternative
-			// only while no explicit revocation has happened on this account; once the barrier is up,
-			// approval is mandatory regardless of the secret.
 			if (recoveryProofVerified && RecoverySufficient(requirement.Kind, barrierActive))
 			{
 				SyncDeviceRegistrationEntity recovered = await db.SyncDeviceRegistrations
@@ -122,13 +113,6 @@ public sealed class DeviceTrustService : IDeviceTrustService
 				throw new DeviceApprovalRequiredException("A device cannot approve its own registration.");
 			}
 
-			// "Validate trust at commit; supplied ApprovingSession is not authority" - the approving
-			// device's trust is re-checked here, under the same lock, independent of whatever was true
-			// when its approval signature was produced. A real FOR UPDATE lock (stage 06), not a plain
-			// read: the account lock above already serializes every enrollment/revocation for THIS
-			// account, but locking the approver's own row keeps this on the one account -> device ->
-			// session order the rest of the module uses and makes the pair of checks below a single
-			// consistent observation rather than two independent reads.
 			SyncDeviceRegistrationEntity? approver = await db.SyncDeviceRegistrations
 				.FromSqlInterpolated($"""SELECT * FROM "SyncDeviceRegistrations" WHERE "AccountId" = {accountId} AND "Id" = {approval.ApproverDeviceRegistrationId} FOR UPDATE""")
 				.AsNoTracking()
@@ -138,10 +122,6 @@ public sealed class DeviceTrustService : IDeviceTrustService
 				throw new DeviceApprovalRequiredException("The approving device is no longer currently trusted.");
 			}
 
-			// Stage 06: the approver's own SESSION must still be live too, not merely its device trusted -
-			// RefreshTokenService.RotateAsync's reuse-detection path ends a session without ever touching
-			// the device row, so "device still Trusted" alone would accept an approval from a session that
-			// has since been terminated. Locked after the device row, never before (same tier order).
 			SyncDeviceSessionEntity? approverSession = await db.SyncDeviceSessions
 				.FromSqlInterpolated($"""SELECT * FROM "SyncDeviceSessions" WHERE "Id" = {approval.ApproverSessionId} AND "AccountId" = {accountId} FOR UPDATE""")
 				.AsNoTracking()
@@ -280,9 +260,6 @@ public sealed class DeviceTrustService : IDeviceTrustService
 			.ExecuteUpdateAsync(u => u.SetProperty(d => d.IsVerified, false)
 				.SetProperty(d => d.VerificationId, (Guid?)null), ct);
 
-		// Sticky, never reset - see SyncAccountEntity.RevocationBarrierActive's own doc comment. Safe to
-		// set unconditionally under the account lock already held (no separate CAS needed - nothing
-		// else can be mutating this same account's barrier concurrently).
 		await db.Database.ExecuteSqlInterpolatedAsync(
 			$"""UPDATE "SyncAccounts" SET "RevocationBarrierActive" = TRUE WHERE "Id" = {accountId} AND "RevocationBarrierActive" = FALSE""", ct);
 

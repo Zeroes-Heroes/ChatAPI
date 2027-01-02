@@ -12,52 +12,6 @@ using Services.Sync.Interface;
 
 namespace Services.Sessions.Service;
 
-/// <summary>
-/// Four independent, small periodic jobs sharing one timer loop (not a god service - each does exactly
-/// one thing, see the private methods below), per plan/05-device-sessions.md and plan/13-history-api.md:
-///
-/// 1. <see cref="RevalidateLiveConnectionsAsync"/> - the cross-replica half of real revocation
-///    enforcement for idle hub connections. <see cref="SessionRevocationNotifier"/> already aborts
-///    same-replica connections immediately (<see cref="ISessionConnectionRegistry.AbortSession"/>);
-///    this sweep is what closes connections parked on a DIFFERENT replica than the one that processed
-///    the revoke. It also enforces plain token expiry for an idle connection
-///    (<see cref="LiveSessionConnection.ExpiresAtUtc"/>) - a DB-independent, always-available check - and
-///    a fail-closed bound for a sustained DB outage/hang (<see cref="MaxUnverifiedAge"/>).
-/// 2. <see cref="IReplayPayloadCleanupService.PurgeExpiredAsync"/> - bounded data-minimization cleanup
-///    of expired encrypted refresh-replay payloads.
-/// 3. <see cref="ISyncRetention"/> (stage 13) - expired sync sessions and one bounded portion of change-
-///    journal pruning, at its own much slower cadence (<see cref="SyncRetentionInterval"/>).
-/// 4. <see cref="RenewPresenceAsync"/> - renews the presence entry of every trust-confirmed connection this
-///    replica still holds, so a replica that dies stops renewing and its connections expire on their own.
-///    No DB; a presence store failure is logged inside <see cref="IPresenceService"/> and never thrown. The
-///    same renewal also runs, outside the tick, whenever <see cref="IPresenceService.StoreReconnected"/> fires.
-///
-/// PROPAGATION GUARANTEE, stated precisely: each tick runs the jobs in INDEPENDENT try/catch blocks, each
-/// against its OWN <see cref="AppDbContext"/> scope (not a shared one) - a slow/failing/hung cleanup can
-/// never suppress that tick's own connection sweep, and vice versa, and none can leave another
-/// concurrently using a DbContext it does not own.
-///
-/// A plain <see cref="CancellationToken"/> is NOT by itself an upper bound here: an uncooperative wait
-/// (connection-pool exhaustion, a genuinely stuck TCP read, a server-side lock wait) may simply never
-/// observe cancellation promptly, or at all, until the connection itself is forcibly torn down. Both DB
-/// operations below are therefore raced against an explicit, internally-owned wall-clock deadline
-/// (<see cref="DbOperationTimeout"/>, via <c>Task.WhenAny</c> against <c>Task.Delay</c> - the same
-/// "own the bound, don't merely hope the callee cooperates" shape <see cref="SessionRevocationNotifier"/>'s
-/// own <c>CourtesySendTimeout</c> already established in this codebase). If the real operation does not
-/// win that race, this tick ABANDONS it (never awaits it further, never uses its eventual result) and
-/// falls back to the local, time-based <see cref="MaxUnverifiedAge"/> bound instead - a delayed/hung
-/// query's eventual completion must never retroactively restore trust using a result that no longer
-/// reflects "now". At most ONE abandoned attempt per operation kind is ever outstanding at a time (a new
-/// one is never started while a prior tick's own abandoned attempt has still not returned) - this bounds
-/// resource usage (pooled connections, scopes) to a constant even under a sustained hang, rather than
-/// leaking a fresh hung query/scope every <see cref="PollInterval"/>. The presence step is raced the same
-/// way against its own <see cref="PresenceOperationTimeout"/>, with at most one abandoned renewal
-/// outstanding. Because every tick is now bounded by these deadlines regardless of whether the underlying
-/// I/O cooperates, <c>ExecuteAsync</c>'s
-/// otherwise-strictly-sequential tick loop can never wedge permanently on a single hung tick - the
-/// DB-independent token-expiry check and the <see cref="MaxUnverifiedAge"/> fail-closed bound both keep
-/// running on every subsequent tick, exactly as intended, instead of only on tied-to-an-exception failures.
-/// </summary>
 public sealed class SessionMaintenanceHostedService(
 	IServiceScopeFactory scopeFactory,
 	ISessionConnectionRegistry registry,
@@ -71,13 +25,11 @@ public sealed class SessionMaintenanceHostedService(
 	/// <summary>Connections unverified for this long are aborted on a maintenance check. Slow ticks can delay enforcement beyond the polling interval.</summary>
 	private static readonly TimeSpan MaxUnverifiedAge = TimeSpan.FromSeconds(60);
 
-	/// <summary>Enforced wall-clock deadline for one revalidation query or one cleanup batch-loop - see this class's own doc comment for why this is a real <c>Task.WhenAny</c> race, not merely a <see cref="CancellationToken"/> handed to a potentially-uncooperative call.</summary>
 	private static readonly TimeSpan DbOperationTimeout = TimeSpan.FromSeconds(10);
 
 	/// <summary>Wall-clock deadline for one presence renewal step, raced the same way as <see cref="DbOperationTimeout"/>: a connected but slow Redis waits for its command timeout, which a FailFast backlog does not shorten.</summary>
 	private static readonly TimeSpan PresenceOperationTimeout = TimeSpan.FromSeconds(5);
 
-	/// <summary>How often the stage-13 sync-retention sweep runs - deliberately far slower than <see cref="PollInterval"/>, because its own horizons are measured in days.</summary>
 	private static readonly TimeSpan SyncRetentionInterval = TimeSpan.FromMinutes(5);
 
 	private const int ReplayPurgeBatchSize = 500;
@@ -114,14 +66,6 @@ public sealed class SessionMaintenanceHostedService(
 		}
 	}
 
-	/// <summary>
-	/// Does exactly one tick's worth of work. Public (not merely private, called only from
-	/// <see cref="ExecuteAsync"/>'s timer loop) so tests can exercise this deterministically without
-	/// waiting on the real <see cref="PollInterval"/>/<see cref="PeriodicTimer"/> - see
-	/// SessionMaintenanceHostedServiceTests.cs. Always returns within roughly three <see cref="DbOperationTimeout"/>
-	/// plus one <see cref="PresenceOperationTimeout"/> plus local work, regardless of whether any underlying
-	/// DB or presence operation hangs - see this class's own doc comment.
-	/// </summary>
 	public async Task RunOneMaintenanceTickAsync(CancellationToken ct)
 	{
 		DateTimeOffset now = timeProvider.GetUtcNow();
@@ -214,10 +158,6 @@ public sealed class SessionMaintenanceHostedService(
 				ApplyFailClosedUnverifiedAgeBound(stillLive, now);
 				return;
 			}
-			// It finally finished (late). Its scope is released now; its RESULT is still discarded
-			// unconditionally - see this class's own doc comment for why a delayed answer must never
-			// retroactively restore trust. A faulted (not merely late-but-successful) completion is still
-			// worth observing for diagnostics, even though the fail-closed path already ran at abandon-time.
 			ObserveAbandonedOperationFault(pending, "live-connection revalidation query");
 			await pending.Scope.DisposeAsync();
 			_outstandingRevalidation = null;
@@ -416,14 +356,6 @@ public sealed class SessionMaintenanceHostedService(
 		await cleanupTask; // Already completed (the winner) - rethrows here if it faulted, caught by RunOneMaintenanceTickAsync's own try/catch.
 	}
 
-	/// <summary>
-	/// Stage 13's bounded sync cleanup (<see cref="ISyncRetention"/>): expired sync sessions, then one
-	/// portion of journal pruning. It runs on this same loop - a third small job rather than a third
-	/// near-identical hosted service - but at its OWN, much slower cadence: a journal horizon is measured
-	/// in days, so visiting it every <see cref="PollInterval"/> would be pure load. Same shape as the
-	/// other two jobs: its own scope, its own wall-clock bound, and at most one abandoned attempt
-	/// outstanding. Skipping a sweep is always safe; nothing depends on it having run.
-	/// </summary>
 	private async Task RunSyncRetentionAsync(DateTimeOffset now, CancellationToken ct)
 	{
 		if (_outstandingRetention is { } pending)

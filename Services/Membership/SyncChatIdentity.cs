@@ -31,13 +31,6 @@ internal static class SyncChatIdentity
 		return name[..end];
 	}
 
-	/// <summary>
-	/// Takes the chat's counter row - the row <see cref="Database.Sequencing.SyncSequenceAllocator"/>
-	/// allocates every chat change from - with <c>FOR UPDATE</c> in the caller's own open transaction.
-	/// This is the single serialization point between a rights change and a chat write
-	/// (plan/07-membership.md). Returns false when the chat has no projection yet, so there is nothing
-	/// to lock.
-	/// </summary>
 	public static async Task<bool> TryLockChatAsync(AppDbContext db, string chatId, CancellationToken ct)
 	{
 		List<Database.Entities.Sync.SyncChatSequenceCounterEntity> locked = await db.SyncChatSequenceCounters
@@ -48,16 +41,6 @@ internal static class SyncChatIdentity
 		return locked.Count == 1;
 	}
 
-	/// <summary>
-	/// Transaction-scoped advisory lock over a stable 64-bit key, for the serialization points that have
-	/// no row of their own to lock: creating a chat for an exact participant set (two concurrent
-	/// creations of the same set must not both pass the duplicate check), projecting a pre-stage-07
-	/// legacy chat on first use (two concurrent mutations must not both insert the same SyncChats row),
-	/// binding one push token (two registrations must not both hold it) and registering one phone (two
-	/// registrations must not both create a user).
-	/// A key collision only costs extra serialization, never correctness, and PostgreSQL advisory locks
-	/// are cluster-wide, so this holds across API replicas.
-	/// </summary>
 	public static Task LockKeyAsync(AppDbContext db, string key, CancellationToken ct)
 	{
 		long lockKey = BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes(key)), 0);

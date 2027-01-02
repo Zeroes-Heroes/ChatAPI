@@ -4,37 +4,6 @@ using Services.Sync.Models;
 
 namespace Services.Sync.Service;
 
-/// <summary>
-/// Pure decision over server-authenticated evidence. A missing/unreliable proof changes the selected
-/// time, never whether a future Seen receipt is applicable. It does not mutate any status.
-///
-/// The rules, in the order they are applied:
-/// <list type="number">
-/// <item>an observation that is not a canonical UTC instant is not an observation at all - server receipt
-/// time, and no original is preserved because none was parsed;</item>
-/// <item>every later refusal still returns the parsed original separately, so part 4 can persist what the
-/// device claimed next to the time the server actually selected;</item>
-/// <item>the observation must lie inside the message's own lifetime (created .. server receipt). Out of
-/// range is REPLACED by server receipt time, never clamped: clamping would invent an instant nobody
-/// observed and make a message read "instantly" to its author;</item>
-/// <item>each cited sample must exist, belong to this exact (account, registration, local instance), echo
-/// the three server-held instants unchanged, and have a conservative offset interval whose BOTH endpoints
-/// lie within <see cref="SyncProtocol.MaxClockSkewMs"/>;</item>
-/// <item>online: the one sample must come from the receipt's own physical connection, and the observation
-/// must be after that sample. An <c>AfterReconnect</c> supplied alongside is simply unused - there is no
-/// reconnect to bracket;</item>
-/// <item>offline: two samples, two DIFFERENT physical connections, bracketing the observation in the
-/// client's own clock and ordered on the server timeline. The later sample's connection is deliberately
-/// NOT required to be today's: a legitimate old offline observation may be delivered after several
-/// further reconnects, and age alone never invalidates it.</item>
-/// </list>
-///
-/// Stated explicitly because it is a judgement call, not an oversight: when the stored server instants
-/// are out of order relative to each other or to the receipt (a "raw chronological reversal"), the
-/// episode falls back to server receipt time EVEN IF both samples pass the 60 s skew test individually.
-/// Each endpoint being plausible on its own says nothing about an interval that runs backwards, and a
-/// device whose wall clock moved mid-episode is exactly the case this part cannot otherwise detect.
-/// </summary>
 public static class SeenClockPolicy
 {
 	public static SeenTimestampDecision Select(DeviceContext device, string? receiptConnectionId,

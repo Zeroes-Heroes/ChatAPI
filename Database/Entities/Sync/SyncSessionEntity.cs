@@ -2,16 +2,6 @@ using Database.Enums.Sync;
 
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// One handshake-fixed sync session (the wire contract's SyncSessionId). Everything a page needs after
-/// the handshake lives here and in SyncSessionBoundaries rather than in a replica's memory, which is
-/// what lets the handshake happen on one API replica and every subsequent HTTP page on another
-/// ("HTTP може да се обслужи от друга реплика чрез общото устойчиво състояние").
-///
-/// The row is written once, inside the handshake's own transaction, together with its boundary rows:
-/// a reader therefore never observes a session whose fixed set is still being written. Positions
-/// uploaded and acknowledged afterwards are the only mutable part.
-/// </summary>
 public class SyncSessionEntity
 {
 	public SyncSessionEntity(

@@ -1,19 +1,14 @@
-# Chats, membership and access, server side (stage 07)
+# Chats, membership and access, server side
 
-Stage 07 only (plan/07-membership.md). Adds `Services/Membership/` - the single writer of the
-chat/membership model and the single shared access check behind every reachable surface - and wires it
-into the entrypoints that exist today: `POST /chat/create-chat`, the new `POST /chat/add-members`,
-`POST /chat/remove-member`, `POST /chat/leave`, `GET /chat/get-chats`, the hub's
-`chat-entered`, and the push fan-out.
+`Services/Membership/` is the single writer of the chat/membership model and the single shared access check
+behind every reachable surface: `POST /chat/create-chat`, `POST /chat/add-members`,
+`POST /chat/remove-member`, `POST /chat/leave`, `GET /chat/get-chats`, message acceptance, history and sync,
+live delivery, the hub's `chat-entered`, and the push fan-out.
 
-> Stage 08 extends this module: `POST /chat/add-members` now carries the shared period, `FreezeAsync`
-> captures the archive's metadata/status snapshots, and `ChatAccess.Windows` folds in the shared windows.
-> See `docs/history-archives.md`.
->
-> Stage 10 adds `DescribeParticipantsAsync` (every account that holds or held a stint, with its own
-> rights - the denominator of a message's group proportions) and routes the add's Seen marking through
-> `Services/Statuses`. The reconnect sweep that marked messages `Received` is gone: a device proves its
-> own delivery now. See `docs/recipient-status.md`.
+The shared period of an addition, the snapshots a removal freezes and the shared windows in
+`ChatAccess.Windows` are in `docs/history-archives.md`. `DescribeParticipantsAsync` (every account that holds
+or held a stint, with its own rights) is the denominator of a message's group proportions; see
+`docs/recipient-status.md`.
 
 After a membership change commits, the membership and shared-history broadcasts continue even if the
 request disconnects.
@@ -37,20 +32,20 @@ a person the acting participant has **met** (docs/contacts-privacy.md), which in
 of the chat; for a stranger and for an id nobody has the answer is the same 404 *"Unknown participant."*,
 given before any check that says something about the target.
 
-`GET /chat/get-chats` now returns that kind (`isGroup`) and whether the caller
+`GET /chat/get-chats` returns that kind (`isGroup`) and whether the caller
 holds the chat only as a read-only archive (`isArchived`), so no client has to guess from the
 participant list.
 
-Chats created **before** this stage have no projection. The first membership mutation on such a chat
-projects it from the legacy participant list (under a per-chat advisory lock, so two concurrent first
+A chat created before the membership model existed has **no membership projection** (no `SyncChats` row). The
+first membership mutation, v1 send or author key registration on such a chat projects it from the legacy participant list (under a per-chat advisory lock, so two concurrent first
 mutations cannot both insert it), with every existing participant getting full history of the chat.
-Until then `IChatAccessAuthority` answers for them exactly as the pre-stage-07 code did: a legacy
+Until then `IChatAccessAuthority` answers from the legacy participant list: a legacy
 participant is an unrestricted active member, a stranger has nothing.
 
 ## The one shared access check
 
-`IChatAccessAuthority` is what HTTP, socket and deferred delivery all ask. It composes the stage-06
-`IAccountContextBoundary`, so one call answers both "is this chat part of this account context at all"
+`IChatAccessAuthority` is what HTTP, socket and deferred delivery all ask. It composes
+`IAccountContextBoundary` (`docs/recovery-module.md`), so one call answers both "is this chat part of this account context at all"
 and "what does this context's membership permit":
 
 - `Active` - may read current content and publish (including the single remaining member of a group).
@@ -87,22 +82,22 @@ keys through `IMessageKeyProvisioningService.UnwrapForAuthorizedDelivery`.
 Removing or leaving does **not** delete the legacy `ChatsUsers` row: that row is what keeps the
 archive readable at every legacy surface (`GET /chat/get-chats`, the message/status queries). The
 consequence is that the legacy participant list means "ever a participant", so nothing may use it as a
-rights list any more - which is exactly why every surface now goes through the authority:
+rights list. Every surface goes through the authority instead:
 
-| Surface | Before | Now |
-| --- | --- | --- |
-| `GET /chat/get-chats` | legacy participants | membership: active set, or the composition as of this caller's own removal |
-| `sync-send-message` | - | active stint, re-checked **inside** the write transaction under the chat lock |
-| live recipients | legacy participants | `ActiveLegacyRecipientsAsync` (current contexts with an active stint) |
-| push | legacy participants | the participants whose open stint covers the message, decided when the push task is due (docs/push.md) |
-| `chat-entered` | marks everything Seen | registers presence only, and none in a frozen archive |
-| `message-status-update-received` | every status row of any chat | the status updates of the caller's own messages, and only with an active stint |
+| Surface | Rule |
+| --- | --- |
+| `GET /chat/get-chats` | membership: active set, or the composition as of this caller's own removal |
+| `sync-send-message` | active stint, re-checked **inside** the write transaction under the chat lock |
+| live delivery | the participants whose rights permit the message (docs/outbox-delivery.md) |
+| push | the participants whose open stint covers the message, decided when the push task is due (docs/push.md) |
+| `chat-entered` | registers presence only, and none in a frozen archive |
+| `message-status-update-received` | the status updates of the caller's own messages, and only with an active stint |
 
 ## Locks and serialization
 
-One order everywhere: **account → device → session** (stage 05 `TrustedMutation` /
+One order everywhere: **account → device → session** (`TrustedMutation` /
 `CheckAndLockDeviceForMutationAsync`) **→ chat** (`SyncChatSequenceCounters` row) **→ the touched
-accounts' `SyncAccountCatalogCounters` rows, in ascending legacy user id**. Every stage-07 mutation runs
+accounts' `SyncAccountCatalogCounters` rows, in ascending legacy user id**. Every membership mutation runs
 inside `TrustedMutation`, so a concurrent revoke of the caller serializes against the write and the
 broadcast only ever runs after a successful commit.
 
@@ -113,9 +108,8 @@ broadcast only ever runs after a successful commit.
   the membership and legacy chat link to commit before recording positions and exclusions. This lock
   still allows a writer holding a chat counter to check its foreign keys.
 
-- **Several accounts in one transaction.** This is the first module that locks more than one
-  account-scoped counter at a time (an add with several targets, and the projection of a chat with
-  several participants). Taking them in the order the request happened to list them deadlocks two
+- **Several accounts in one transaction.** An add with several targets and the projection of a chat with
+  several participants lock more than one account-scoped counter. Taking them in the order the request happened to list them deadlocks two
   mutations on *different* chats - the chat row does not serialize those - whose target lists overlap in
   the opposite order. Both multi-account loops therefore iterate a `Distinct().Order()` set:
   `AddMembersAsync`'s targets and `ProjectAsync`'s members. When an add also projects a legacy chat,
@@ -125,8 +119,8 @@ broadcast only ever runs after a successful commit.
 - **Rights vs chat writes.** A membership mutation allocates its change sequence with
   `SyncSequenceAllocator.AllocateChangeSequenceAsync`, which holds the chat's counter row until commit.
   A message acceptance takes the same row inside its own write transaction and re-evaluates the publish
-  right under it. A concurrent send and removal therefore have exactly one serialization point, in either arrival order, with no lock-order inversion
-  (verified in SQL against a real PostgreSQL: both orders block and then proceed, zero deadlocks).
+  right under it. A concurrent send and removal therefore have exactly one serialization point, in either arrival order, with no
+  lock-order inversion.
 - **Duplicate exact participant set.** Creation takes `pg_advisory_xact_lock` over a key derived from
   the canonically sorted participant list and only then looks for a chat whose **current active** set
   equals it. Two concurrent creations of the same set cannot both pass; a key collision costs extra
@@ -155,47 +149,36 @@ of a longer legacy name and leaves the original intact. Add, remove and leave re
 - `MembershipId` is a fresh lowercase UUID per stint: a rejoin never reopens the old one, so its frozen
   archive and its new rights stay separate records.
 - A removal/leave records who ended it (`EndedByAccountId`, null for a voluntary departure) and an
-  addition records who added it (`AddedByAccountId`, new in this stage), which is what lets the wire
+  addition records who added it (`AddedByAccountId`), which is what lets the wire
   `MembershipEvent`'s actor be derived per recipient - and withheld from a removed subject - without a
   second copy on the change journal.
 
 ## Blocking
 
-> Stage 09 took over the model behind this section: the blocker is now explicit on
-> `SyncPersonalBlocks`, a block can exist with no friendship row at all, and `PersonalBlockDirectory` is
-> a thin adapter over `Services/Contacts`'s `IPersonalRelationDirectory`. The rule this module applies is
-> unchanged. See `docs/contacts-privacy.md`.
+`IPersonalBlockDirectory` answers one question: which of these participants have blocked the actor. It is a
+thin adapter over `Services/Contacts`'s `IPersonalRelationDirectory`, which owns the block model
+(`docs/contacts-privacy.md`). Only that direction is enforced: the blocked party cannot add its blocker, while
+any other participant still can.
 
-`IPersonalBlockDirectory` answers one question: which of these participants have blocked the actor.
-Direction comes from the legacy `Friendships` row, which has no blocker column: a row can only reach
-`Blocked` through `POST /friends/request-respond`, whose caller is always the row's `TargetUserId`, so
-the blocker is `TargetUserId` and the blocked party is `SenderUserId` (the client's blocked-contacts
-list reads the same relation the same way). Only the specified direction is enforced - the blocked party
-cannot add its blocker, while any other participant still can. Stage 09 owns the full personal-block
-model and is the one place this derivation would change.
-
-## Fresh start (stage 06) interaction
+## Fresh start interaction
 
 Membership decisions always key on the caller's own `AccountContextId` claim, never on the legacy user
 id. Two further rules keep a superseded context's membership from reattaching to its successor:
 
-- projecting a pre-stage-07 legacy chat **skips** any participant whose current context is excluded
+- projecting a legacy chat **skips** any participant whose current context is excluded
   from that chat (the legacy row belongs to the context it replaced);
 - adding such a participant is refused rather than silently granted-and-ignored.
 
 The cost is explicit: a phone that started over cannot be re-added to a chat it took part in before,
-because the exclusion snapshot still names that chat. Re-admitting such a context requires revisiting
-the exclusion itself, which belongs to the stage that owns it, not to an ordinary add.
+because the exclusion snapshot still names that chat.
 
 ## Migration
 
-`20261113120000_AddChatMembershipModel` is additive and touches one existing table
-(`SyncMemberships`, created by stage 02 and never written to before this stage): two nullable columns
-(`AddedByAccountId`, `LegacyHistoryFromUtc`) and the filtered unique index above. No backfill is
-required - null means exactly what a pre-stage-07 row means. Apply it with the usual dedicated step
+`20261113120000_AddChatMembershipModel` is additive: two nullable columns on `SyncMemberships`
+(`AddedByAccountId`, `LegacyHistoryFromUtc`) and the filtered unique index above, without a backfill. Apply it with the usual dedicated step
 (`dotnet Turbo.dll --migrate-only`, see docs/server-data-migrations.md).
 
-Verified against a real PostgreSQL 17 with hand-transcribed DDL: the filtered unique index rejects a second
+The filtered unique index rejects a second
 active stint while allowing any number of frozen ones, an empty permitted range is not representable
 (which is why freezing a stint that was granted no committed message deletes its range row instead of
 storing an impossible one), and the frozen-at position must be a real change sequence.

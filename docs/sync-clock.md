@@ -1,4 +1,4 @@
-# The clock: server-authenticated probes and the Seen time selection (part 3)
+# The clock: server-authenticated probes and the Seen time selection
 
 `MessageStatusService` uses the timestamp selector under the receipt transaction's locks, with the
 hub's own `ConnectionId`. See `docs/sync-receipts.md` for how the server applies the decision.
@@ -13,8 +13,8 @@ ClockProbeResult   { device, sampleId, clientSentAtUtc, serverReceivedAtUtc, ser
 `BaseHub.sync-clock-probe` takes **one** JSON-string request and answers **one** JSON-string result — or a
 `SyncFailure`. Same encoding (`SyncProtocol.CreateJsonOptions()`), same byte cap
 (`SyncProtocol.MaxHubMessageBytes`, checked on the real UTF-8 wire bytes before anything is parsed), same
-identity conventions as every other v1 method. The existing `ClockSample` and `SeenObservation` contracts
-are untouched: the device fills `clientReceivedAtUtc` in **locally** to turn a result into a sample.
+identity conventions as every other v1 method. The device fills `clientReceivedAtUtc` in **locally** to turn
+a result into a `ClockSample`.
 
 Four things make the answer evidence rather than an echo:
 
@@ -64,7 +64,7 @@ Deliberately **not** present:
   span reconnects, restarts and session changes on the same account, registration and local instance.
 
 The growth this accepts is one row per probe. It is bounded by how often the client probes, which is the
-client half's concern (one on becoming live, then a slow refresh), and the table is write-once:
+client's concern (one on becoming live, then a slow refresh), and the table is write-once:
 no updates, no reads except by primary key.
 
 ## When a sample is reliable
@@ -99,8 +99,8 @@ client instant **separately**, and the fallback reason when the original was not
 | **offline**: two reliable probes from **two different physical connections**, with `before.clientReceivedAtUtc ≤ observed ≤ after.clientSentAtUtc` and a server timeline that runs `before → after → receipt` | the client's observation |
 | anything else | server receipt time |
 
-In every branch after the value parsed, the original client instant is preserved in the decision — part
-4a persists it next to the accepted Seen (`SeenClientReportedAtUtc`, `ObservedSeenClientReportedAtUtc`),
+In every branch after the value parsed, the original client instant is preserved in the decision, and the receipt
+persists it next to the accepted Seen (`SeenClientReportedAtUtc`, `ObservedSeenClientReportedAtUtc`),
 so a disputed time can always be explained.
 
 Two consequences worth stating as decisions rather than leaving to be discovered:
@@ -124,20 +124,16 @@ Two consequences worth stating as decisions rather than leaving to be discovered
   fall through. The blast radius is a wrong Seen *display* time — never a wrong unread count and never an
   access decision. The client's monotonic-vs-wall comparison is a one-way invalidation signal: it can
   prove that a jump happened, never that none did, and it does not survive a restart.
-- **The selector's one production caller is the Seen acceptance** (part 4a). It decides a TIME and
+- **The selector's one production caller is the Seen acceptance.** It decides a TIME and
   nothing else: a fallback changes what instant is recorded, never whether the receipt applies, whether
   unread moves, or what a device may read.
-- **`SyncMessageRecipientStates` has its original-client-time column as of part 4a**
-  (`20261130120000_AddObservedSeen`), alongside the acceptance marker that orders first acceptance; the
-  device rows gained `ObservedSeenClientReportedAtUtc` in the same migration. Its legacy twin
-  (`SyncLegacyMessageRecipientStateEntity.SeenClientReportedAtUtc`) already had one.
-- The additive probe contract is recorded in both repositories' `docs/sync-contract-v1.md`.
+- The probe contract is recorded in both repositories' `docs/sync-contract-v1.md`.
   Client types live in `src/Types/Sync/Statuses.ts`.
 
 ## Deployment
 
-Apply the additive `SyncClockSamples` migration before serving the new `sync-clock-probe`
-method: probe issuance already inserts rows in part 3, even though Seen acceptance is deferred.
+Apply the additive `SyncClockSamples` migration before serving the `sync-clock-probe`
+method, because every probe inserts a row.
 An older replica may reject the unknown hub method; missing evidence safely falls back to server
 receipt time. No status-delivery gate is needed for this separate method.
 

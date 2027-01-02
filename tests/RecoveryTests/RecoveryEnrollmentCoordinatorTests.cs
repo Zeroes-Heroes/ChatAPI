@@ -13,11 +13,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace RecoveryTests;
 
-/// <summary>
-/// The recovery-secret alternative (MESSAGE_SYNC_ANALYSIS.md:153): a device with no session proves it
-/// opened the envelope, and that proof - not a client flag - authorizes trust, unless the sticky
-/// revocation barrier is up.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class RecoveryEnrollmentCoordinatorTests(DatabaseFixture fixture)
 {

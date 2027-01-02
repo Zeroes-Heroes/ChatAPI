@@ -151,11 +151,6 @@ public class SequenceAllocatorTests(DatabaseFixture fixture)
 		return sequence;
 	}
 
-	/// <summary>
-	/// Finding 1: a freshly created chat/account's counter already holds the first real sequence
-	/// (1), never the EmptyStreamPosition sentinel (0) - 0 is reserved exclusively for "nothing
-	/// has been applied/sent in this stream yet" (e.g. a Resume position before anything exists).
-	/// </summary>
 	[Fact]
 	public async Task FreshChatAndAccountCounters_SeedAtFirstSequence_NotAtEmptyStreamPosition()
 	{

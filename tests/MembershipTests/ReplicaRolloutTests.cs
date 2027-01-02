@@ -345,7 +345,6 @@ public class ReplicaRolloutTests
 		health.Report(postgres: true, redis: true, broker: true);
 		Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), await ProbeAsync());
 
-		// D-14: Redis and the broker consumer are the live path's, never readiness.
 		health.Report(postgres: true, redis: false, broker: false);
 		Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), await ProbeAsync());
 

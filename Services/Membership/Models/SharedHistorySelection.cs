@@ -14,7 +14,6 @@ namespace Services.Membership.Models;
 /// </param>
 public sealed record SharedHistorySelection(SyncSharedHistoryPeriod Period, int TimeZoneOffsetMinutes)
 {
-	/// <summary>Stage 07's behaviour, and what an omitted selection means: the member starts with no previous history.</summary>
 	public static readonly SharedHistorySelection None = new(SyncSharedHistoryPeriod.None, 0);
 
 	private const int MaxOffsetMinutes = 14 * 60;

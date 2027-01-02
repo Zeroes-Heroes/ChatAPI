@@ -2,13 +2,6 @@ using Database.Enums.Sync;
 
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// One encrypted message. The server never sees plaintext: SignedPackage is the opaque signed,
-/// encrypted wire payload exactly as produced by the client; PackageDigest lets retries of the
-/// same clientOperationId be recognized as identical or conflicting without re-parsing it.
-/// AuthorKeyId/AuthorKeyVersion plus (SenderAccountId, ChatId) together mirror the wire contract's
-/// AuthorKeyReference; actual author-key issuance/verification storage belongs to the crypto stage.
-/// </summary>
 public class SyncMessageEntity
 {
 	public SyncMessageEntity(

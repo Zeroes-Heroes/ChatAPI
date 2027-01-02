@@ -92,11 +92,6 @@ public sealed class PersonalRelationDirectory(AppDbContext db) : IPersonalRelati
 			return suspended;
 		}
 
-		// "Премахване на контакт прекратява новата лична кореспонденция" - a removed contact is a
-		// Friendships row that is no longer Accepted (the legacy representation of a removal, and the one
-		// AddFriend already treats as re-addable), so the gate is "currently accepted contact" rather than
-		// "no block". A pair with no row at all is likewise suspended; a personal chat can only have been
-		// created between accepted friends in the first place.
 		IQueryable<int> blocked = BlocksBetween(viewerLegacyUserId, candidates)
 			.Select(b => b.BlockerUserId == viewerLegacyUserId ? b.SubjectUserId : b.BlockerUserId);
 		HashSet<int> accepted = [.. await db.Friendships.AsNoTracking()

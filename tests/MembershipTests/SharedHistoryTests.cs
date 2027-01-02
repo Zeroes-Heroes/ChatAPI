@@ -11,13 +11,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/08-history-archives.md, shared-period selection, against a real PostgreSQL and the real
-/// services: the period is computed AT the add (last 24 hours, ten days, the adder's calendar day),
-/// intersected with the history the adder itself may read - so the adder's own inaccessible stretches
-/// stay inaccessible - and the shared older messages are marked logically Seen for the new member
-/// without touching the existing messages themselves.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class SharedHistoryTests(DatabaseFixture fixture)
 {
@@ -144,7 +137,6 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 
 		ChatAccess shared = await context.Authority(db).GetAsync(group.Outsider.Principal, group.Chat.Id);
 		Assert.True(shared.PermitsMessageAt(beforeAdderLeft.CreatedAt));
-		// "Недостъпните за него междини остават недостъпни."
 		Assert.False(shared.PermitsMessageAt(duringGap.CreatedAt));
 		Assert.True(shared.PermitsMessageAt(afterRejoin.CreatedAt));
 
@@ -179,16 +171,12 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 		List<MessageStatusEntity> ofNewcomer = await db.MessagesStatus.AsNoTracking()
 			.Where(s => s.ReceiverId == group.Outsider.LegacyUserId)
 			.ToListAsync();
-		// "Споделените стари съобщения се маркират логически Seen за новия участник" - and only those:
-		// it is not its own recipient.
 		MessageStatusEntity mark = Assert.Single(ofNewcomer);
 		Assert.Equal(shared.Id, mark.MessageId);
 		Assert.Equal(MessageStatus.Seen, mark.Status);
 		Assert.Equal(addedAt, mark.Timestamp);
 		Assert.DoesNotContain(ofNewcomer, s => s.MessageId == ownByNewcomer.Id);
 
-		// Another recipient's own status is untouched, and the message rows themselves are unchanged -
-		// "Ключовете на съществуващите съобщения се запазват".
 		MessageStatusEntity other = await db.MessagesStatus.AsNoTracking()
 			.SingleAsync(s => s.ReceiverId == group.Second.LegacyUserId && s.MessageId == shared.Id);
 		Assert.Equal(MessageStatus.Received, other.Status);
@@ -250,9 +238,6 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 		Assert.True(access.PermitsMessageAt(whileAway.CreatedAt));
 		Assert.True(access.PermitsMessageAt(afterRejoin.CreatedAt));
 
-		// The newly shared period covers the old archive too; the overlap resolves to the ACTIVE stint,
-		// never to the frozen one - "Новосподеленият период получава текущото разрешено състояние,
-		// включително при припокриване."
 		LegacyHistoryWindow? overlap = access.WindowAt(archived.CreatedAt);
 		Assert.NotNull(overlap);
 		Assert.False(overlap!.IsFrozen);
@@ -278,7 +263,6 @@ public class SharedHistoryTests(DatabaseFixture fixture)
 			new SharedHistorySelection(SyncSharedHistoryPeriod.CurrentCalendarDay, 0))).IsSuccess);
 
 		ChatAccess access = await context.Authority(db).GetAsync(group.Second.Principal, group.Chat.Id);
-		// "По-тесен нов период запазва стария архив" - still readable, and still frozen.
 		LegacyHistoryWindow? window = access.WindowAt(archived.CreatedAt);
 		Assert.NotNull(window);
 		Assert.True(window!.IsFrozen);

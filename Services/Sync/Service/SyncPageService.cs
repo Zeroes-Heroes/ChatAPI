@@ -918,9 +918,6 @@ public sealed class SyncPageService(
 			return Refuse(request, surface, now, SyncErrorCode.InvalidRequest);
 		}
 
-		// The same shared check HTTP, socket and deferred delivery already share - including the stage-06
-		// fresh-start exclusion. The stint's own sequence-space grants then decide each message; this
-		// decides whether the chat may be read at all right now.
 		ChatAccess access = await authority.GetAsync(caller, legacyChatId, ct);
 		if (!access.CanRead)
 		{

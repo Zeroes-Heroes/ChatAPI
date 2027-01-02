@@ -1,10 +1,5 @@
 namespace Services.NotificationDispatch.Interface
 {
-	/// <summary>
-	/// Writes the durable delayed push task of an event (plan/19-push.md: "Push се създава от ново събитие").
-	/// Nothing is sent here: <see cref="Services.Push.Interface.IPushDispatchService"/> decides recipients,
-	/// rights, read state, settings and presence when the task is due.
-	/// </summary>
 	public interface INotificationDispatch
 	{
 		/// <summary>Adds the task of an accepted v1 message to the caller's unit of work; the caller's own save commits it with the message.</summary>

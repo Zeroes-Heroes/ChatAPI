@@ -1,9 +1,9 @@
-# Server sync and history (stage 13)
+# Server sync and history
 
-plan/13-history-api.md. The server half of a sync: the handshake that fixes what one connection will
+The server half of a sync: the handshake that fixes what one connection will
 download, the HTTP pages that deliver it, the position exchanges that make it ready, and the bounded
-cleanup that keeps the journals from growing without ever costing recoverability. The client halves are
-stages 14/15; nothing here depends on them.
+cleanup that keeps the journals from growing without ever costing recoverability. The client half is in
+ChatAppClient `docs/client-sync.md` and `docs/chat-history.md`.
 
 ## Surfaces
 
@@ -77,12 +77,11 @@ once, so subsequent syncs wait for every chat when the person has fewer than ten
   legacy and sequence-space statuses (`ChatMembershipService.CaptureSequenceSpaceArchiveAsync`).
 * A **new grant for old history** moves the account's catalog position, so the fixed view is no longer
   current: the next page answers `RightsChanged`, the next handshake fixes a set that contains the newly
-  permitted ranges, and the history surface downloads them from their start - "независимо от текущия
-  курсор".
+  permitted ranges, and the history surface downloads them from their start, whatever the current cursor is.
 
 The sequence-space grants are the authority for v1 content. The shared `IChatAccessAuthority` still
-decides whether the chat may be read at all (including the stage-06 fresh-start exclusion); the grants
-then decide each message. This is the sequence-space authority stage 12 recorded as owed.
+decides whether the chat may be read at all (including the fresh-start exclusion, `docs/recovery-module.md`); the grants
+then decide each message.
 
 ## Cursors
 
@@ -184,12 +183,11 @@ full catalog from its fixed boundaries, so a device that was away longer than th
 recovers. Nothing is lost: the full surfaces read the entity tables and
 the archive snapshots, which is exactly why the journal may be cleaned at all.
 
-## Limits of this stage
+## Limits
 
-* Only the SEQUENCE space is served. Legacy `Messages` rows (everything written before stage 11) have no
-  v1 identity and are read through the stage-08 legacy history surface instead; a chat with only legacy
+* Only the SEQUENCE space is served. Legacy `Messages` rows have no v1 identity and are read through
+  `GET /chat/history` instead (`docs/history-archives.md`); a chat with only legacy
   messages answers a v1 catalog entry with no `lastMessageId`.
-* No client consumes any of this yet (stages 14/15), and the `SyncReadiness` flags are pulled rather
-  than pushed.
+* The `SyncReadiness` flags are pulled by the client rather than pushed.
 * Chat snapshots carry the CALLER's own membership only. Who is in the chat is `memberAccountContextIds`;
   what each of them may read is nobody else's business.

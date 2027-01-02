@@ -7,20 +7,6 @@ using Services.Delivery.Models;
 
 namespace Services.Delivery.Service;
 
-/// <summary>
-/// The competing consumer every replica runs (plan/12-outbox-delivery.md: "Обработчиците потвърждават
-/// след изпълнение или устойчиво прехвърляне на отговорността").
-///
-/// Exactly three outcomes per task, and the acknowledgement follows from which one happened:
-/// <list type="number">
-/// <item>delivered - acknowledged;</item>
-/// <item>undeliverable forever (no message, key or author key) - the row is marked with its reason, so
-/// responsibility now rests durably in PostgreSQL, and the task is acknowledged;</item>
-/// <item>a transient failure - the row is handed back to the outbox with its backoff, which is a
-/// durable transfer of responsibility, and only then acknowledged. If even THAT write fails, nothing
-/// durable happened, so the broker message is returned to the queue instead.</item>
-/// </list>
-/// </summary>
 public sealed class DeliveryConsumerHostedService(
 	IServiceScopeFactory scopeFactory,
 	IDeliveryBroker broker,

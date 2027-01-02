@@ -6,13 +6,6 @@ using Xunit;
 
 namespace SessionTests;
 
-/// <summary>
-/// Independent review finding: nothing previously purged <see cref="SyncRefreshTokenRotationEntity.ProtectedReplayPayload"/>
-/// once its replay window passed, despite the entity's own doc comment saying it would be. These tests
-/// exercise <see cref="ReplayPayloadCleanupService"/> directly against real rows/real SQL - the
-/// `ctid`-bounded batch UPDATE itself only needs to be proven correct, not run through the full
-/// RefreshTokenService rotation flow.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class ReplayPayloadCleanupServiceTests(DatabaseFixture fixture)
 {

@@ -57,8 +57,6 @@ public sealed class AccountContextBoundary(AppDbContext db, ISessionConnectionRe
 			.ToListAsync(ct);
 		if (excluded.Count == 0)
 		{
-			// The overwhelmingly common case: nobody on this chat has ever started over, so delivery is
-			// exactly what it was before stage 06.
 			return new LegacyRecipients(recipients, []);
 		}
 

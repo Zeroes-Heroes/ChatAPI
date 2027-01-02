@@ -4,20 +4,6 @@ using Services.Sync.Models;
 
 namespace Services.Sync.Interface;
 
-/// <summary>
-/// The server half of a sync session (plan/13-history-api.md): the handshake that fixes the boundaries
-/// and the rights version after live addressing is established, the enumeration of that fixed set, the
-/// position exchanges a device resumes/acknowledges/checks with, and the readiness those produce.
-///
-/// Everything it fixes is DURABLE and shared by replicas (SyncSessions / SyncSessionBoundaries /
-/// SyncCursors / SyncPositionExchanges), which is what makes "Sync може да продължи през друга API
-/// реплика" true: the handshake arrives on the connection's own replica, every HTTP page may be served
-/// by any other.
-///
-/// It decides no rights of its own: the readable set comes from the membership stints and their
-/// sequence-space history grants, and the fresh-start boundary from the same exclusion snapshot every
-/// other surface uses.
-/// </summary>
 public interface ISyncSessionService
 {
 	/// <summary>

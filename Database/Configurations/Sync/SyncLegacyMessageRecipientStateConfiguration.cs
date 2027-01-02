@@ -10,8 +10,6 @@ internal class SyncLegacyMessageRecipientStateConfiguration : IEntityTypeConfigu
 	public void Configure(EntityTypeBuilder<SyncLegacyMessageRecipientStateEntity> builder)
 	{
 		builder.ToTable("SyncLegacyMessageRecipientStates", tb =>
-			// A reason exists exactly when a Seen time exists: the pair is what the stage fixes together
-			// on the first accepted transition, and neither half is meaningful alone.
 			tb.HasCheckConstraint(
 				"CK_SyncLegacyMessageRecipientStates_SeenPair",
 				"(\"SeenAtUtc\" IS NULL) = (\"SeenReason\" IS NULL)"));

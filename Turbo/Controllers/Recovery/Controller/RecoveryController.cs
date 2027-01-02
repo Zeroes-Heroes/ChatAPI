@@ -16,15 +16,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace Turbo.Controllers.Recovery.Controller;
 
-/// <summary>
-/// Stage 06 recovery/approval endpoints (plan/06-recovery.md). Thin: resolve the caller's identity from
-/// claims, call one focused service, map its outcome.
-///
-/// Authorization is declared PER ACTION and there is deliberately no class-level [Authorize]: controller
-/// and action policies are ANDed by ASP.NET Core, and the app-session and bootstrap requirements are
-/// mutually exclusive (one demands token_purpose=app, the other token_purpose=bootstrap), so a
-/// class-level default policy would make every bootstrap action unreachable.
-/// </summary>
 [ApiController]
 [Route("recovery")]
 public class RecoveryController(
@@ -308,14 +299,6 @@ public class RecoveryController(
 		}
 	}
 
-	/// <summary>
-	/// plan/06-recovery.md's "ново начало със същия номер": the phone is re-verified by the legacy
-	/// bootstrap credential, and the result is a SEPARATE account context. The old context, its history,
-	/// memberships, authorship and its own revocation barrier all stay where they are.
-	///
-	/// Idempotent per the caller's own durable operation id: retrying one that already succeeded returns
-	/// that same successor, so a lost response never costs the user a second (destructive) restart.
-	/// </summary>
 	[Authorize(Policy = "Bootstrap")]
 	[HttpPost("new-context")]
 	public async Task<ActionResult<WireContracts.NewAccountContextResult>> StartNewContext(

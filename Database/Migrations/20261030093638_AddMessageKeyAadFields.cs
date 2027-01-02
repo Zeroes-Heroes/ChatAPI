@@ -10,12 +10,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // SyncMessageKeys has never been written to by any shipped code in any known environment
-            // (this migration/stage is the first to create rows here) - the "" defaults just below
-            // rely on that. Fail loudly and explicitly here if that assumption is ever wrong, instead
-            // of letting a pre-existing row silently collide with the composite FK added below as an
-            // incidental, cryptic failure. There is no backfill/rewrap path for a pre-plan04 row
-            // format because no such format has ever existed.
             migrationBuilder.Sql(@"
                 DO $$
                 BEGIN
@@ -49,14 +43,6 @@ namespace Database.Migrations
                 nullable: false,
                 defaultValue: "");
 
-            // The independent single-column MessageId FK was created by the prior
-            // AddSyncServerDataModel migration (before ChatId existed on this table). Superseded
-            // below by one composite FK (ChatId, MessageId) -> SyncMessages(ChatId, Id), anchored on
-            // the existing AK_SyncMessages_ChatId_Id alternate key - mirrors SenderMembership's own
-            // composite-FK pattern in this same codebase, so ChatId can never disagree with the real
-            // chat of the message this protected key belongs to (review-report.md HIGH #5). The
-            // unique index is required for this 1:1 relationship's FK (see
-            // SyncMessageKeyConfiguration.cs).
             migrationBuilder.DropForeignKey(
                 name: "FK_SyncMessageKeys_MessageId_SyncMessages_Id",
                 table: "SyncMessageKeys");

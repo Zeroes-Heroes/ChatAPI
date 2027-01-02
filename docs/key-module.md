@@ -1,11 +1,10 @@
-# Crypto and key module, server side (stage 04)
+# Crypto and key module, server side
 
-Stage 04 only. Adds `Services/Crypto/` (compact JWS structural parsing + ES256/P-256/SHA-256
-signature verification for the client's signed message package) and `Services/Keys/` (the isolated
-server key-protection module: master-secret provider, AES-256-GCM key-wrap, and a provisioning
-service that combines them with storage). Does not implement message acceptance, send/receive
-workflow, or any hub endpoint (stage 11) - this stage only builds the reusable primitives those later
-stages will call, and proves them with tests of their own.
+`Services/Crypto/` is compact JWS structural parsing and ES256/P-256/SHA-256 signature verification for the
+client's signed message package. `Services/Keys/` is the isolated server key-protection module:
+master-secret provider, AES-256-GCM key-wrap, and a provisioning service that combines them with storage.
+Neither accepts or delivers messages; `docs/message-acceptance.md`, `docs/outbox-delivery.md` and
+`docs/history-api.md` describe the callers.
 
 ## `Services/Crypto/`: verifying the client's signed package
 
@@ -19,8 +18,8 @@ deliberately uses `JsonUnmappedMemberHandling.Skip` for additive-outer-field for
 elsewhere - neither behavior is acceptable for a cryptographically signed package, where an extra or
 duplicated field could represent a downgrade/confusion attack), and a signature of exactly 64 bytes.
 `CompactJws.Parse` also rejects a compact JWS longer than `SyncProtocol.MaxSignedPackageBytes` before
-any decode/parse work at all - a cheap guard at this public parser rather than something every future
-hub-layer caller has to remember to check first (mirrors `ChatAppClient/src/Crypto/Jws.ts`'s `parse`).
+any decode/parse work at all - a cheap guard at this public parser rather than something every
+caller has to remember to check first (mirrors `ChatAppClient/src/Crypto/Jws.ts`'s `parse`).
 
 `MessagePackageVerifier.Verify` takes the caller's own expected `MessageBinding` and the author's SPKI
 public key - both must come from the caller's already-authorized state (the current operation identity
@@ -34,10 +33,9 @@ operation.device.accountContextId`, `authorKey.chatId == chatId`), and only then
 field against the caller's expectation - a mismatch anywhere throws `MessageBindingMismatchException`.
 Tampering the ciphertext/nonce/tag is caught here too, but indirectly and correctly: those fields live
 inside the signed payload, so any bit-flip breaks the ES256 signature before any content-specific check
-would even run (the server never decrypts message content at all - see `SyncMessageEntity`'s doc
-comment - so there is nothing further to validate once the signature and binding check out).
+would even run (the server never decrypts message content at all, so there is nothing further to validate once the signature and binding check out).
 
-One cross-platform gotcha worth recording: an **imported** `ECDsa` key's curve reports
+One cross-platform gotcha: an **imported** `ECDsa` key's curve reports
 `Oid.FriendlyName == "ECDSA_P256"`, not `"nistP256"` (the name `ECCurve.NamedCurves.nistP256` itself
 uses) - comparing `FriendlyName` against `"nistP256"` to confirm "is this a P-256 key" silently rejects
 every real imported key. `MessagePackageVerifier` compares the OID *value* (`1.2.840.10045.3.1.7`)
@@ -45,7 +43,7 @@ instead, which is stable regardless of which name .NET decides to report.
 
 ## `Services/Keys/`: the key-protection module
 
-Four small, focused seams, matching the plan's "clean interfaces for storage/protection/provisioning":
+Small, focused seams:
 
 - **`IMasterSecretProvider`** / `FileMasterSecretProvider` - reads master key material only from a
   read-only mounted directory (one `{version}.key` file per version, exactly 32 raw bytes), never from
@@ -87,11 +85,11 @@ Four small, focused seams, matching the plan's "clean interfaces for storage/pro
   `AesGcmMessageKeyProtectorTests.Unprotect_RejectsContextSubstitution`.
 - **`IProtectedMessageKeyStore`** - deliberately thin: `Stage(db, entity)` is exactly `db.
   SyncMessageKeys.Add(entity)`, nothing else. No `SaveChangesAsync`, no transaction, no connection
-  management - the entire point of this seam is that the *caller* (a future message-acceptance
-  workflow) owns the `AppDbContext`/transaction and adds the message, this row, the operation result
+  management - the entire point of this seam is that the *caller* (message
+  acceptance) owns the `AppDbContext`/transaction and adds the message, this row, the operation result
   and everything else to it together, then calls `SaveChangesAsync()`/commits once. Existing as its own
-  interface (rather than callers touching `db.SyncMessageKeys` directly) is what lets a future stage
-  swap the storage backend without touching protection logic. `IsKnownVersionAsync` tells a record whose
+  interface (rather than callers touching `db.SyncMessageKeys` directly) is what allows
+  swapping the storage backend without touching protection logic. `IsKnownVersionAsync` tells a record whose
   master secret is only missing right now from one with a damaged version (`docs/history-api.md`, "Keys
   that cannot be opened").
 - **`IMessageKeyProvisioningService`** - the only entry point that combines the two: `ProtectForStorage`
@@ -142,42 +140,26 @@ What to do, in this order:
 A known text stored by a start with a wrong secret refuses the right one. When the files are certain, save and
 remove the row of that version from `SyncMasterKeyChecks`; the next start judges by the records again.
 
-## Storage shape: `SyncMessageKeyEntity` extended, not replaced
+## Storage shape: `SyncMessageKeyEntity`
 
-Stage 02 already created `SyncMessageKeys` (`MessageId`, `KeyVersion`, `ProtectedKey`, `Nonce`, `Tag`,
-`CreatedAtUtc`) as a storage-only placeholder, explicitly deferring "the exact AAD encoding and
-migration version" to this stage (see its own doc comment and `docs/sync-contract-v1.md`'s "Server
-protected-key records ... This is an internal key-module storage format ... must be specified and
-tested in the key-module plan before storage is activated"). This stage adds `ChatId` (the AAD "owner
-context" - message-key access is governed by chat membership/rights, so the chat is the natural
-authorization scope anchor), `FormatVersion` and `Purpose` (both required, both part of the AAD) via a
-new, purely additive EF Core migration (`AddMessageKeyAadFields` - `dotnet-ef migrations
-has-pending-model-changes` confirms no further drift). `ChatId` is bound by a **composite** FK
+`SyncMessageKeys` holds `MessageId`, `KeyVersion`, `ProtectedKey`, `Nonce`, `Tag`, `CreatedAtUtc`, `ChatId` (the
+AAD "owner context": message-key access is governed by chat membership/rights, so the chat is the natural
+authorization scope anchor), `FormatVersion` and `Purpose` (both required, both part of the AAD). `ChatId` is
+bound by a **composite** FK
 `(ChatId, MessageId) -> SyncMessages(ChatId, Id)`, anchored on `SyncMessages`' own
 `AK_SyncMessages_ChatId_Id` alternate key. The database therefore rejects a key row that names a different chat
-from the one its message belongs to. This mirrors the same codebase's own
-`SenderMembership` composite-FK pattern (`SyncMessageConfiguration.cs`) and is enforced at the database
-level, proven against a populated table (`SchemaRejects_AProtectedKeyRowClaimingAChatIdThatDisagreesWith
-ItsMessagesRealChat`, and a direct-SQL scratch check against a real row pair). Deleting the owning
-message still cascades to its key row (now via the composite FK's own `Cascade`, superseding the
-original single-column `MessageId` FK the migration also drops). The migration also fails loudly and
-explicitly (a `RAISE EXCEPTION` precondition, not an incidental FK error) if `SyncMessageKeys` is ever
-non-empty when it runs - it has no backfill/rewrap path for a pre-plan04 row format, because none has
-ever existed. This is additive at the schema level in the same sense stage 02's own migrations are:
-`SyncMessageKeys` has never been activated/deployed, so altering its shape now (before any real row
-exists) does not touch deployed data - it is exactly the planned-for "specify before activation" step,
-not an exception to the "no `AlterColumn`/`DropColumn` on a live table" rule stage 02 documents for
-tables that *are* already live.
+from the one its message belongs to, as `SenderMembership` does in `SyncMessageConfiguration.cs`
+(`SchemaRejects_AProtectedKeyRowClaimingAChatIdThatDisagreesWithItsMessagesRealChat`). Deleting the owning
+message cascades to its key row. The migration `20261030093638_AddMessageKeyAadFields` raises an exception if
+`SyncMessageKeys` is not empty when it runs, because it has no backfill.
 
-`MessageId` already serves as the row's key id (1:1 with the message, same PK), and `KeyVersion`
-already meant "master key version, independent of RightsVersion" per its original doc comment - neither
-needed renaming to fit the generic `KeyProtectionContext` the protection/provisioning layer uses
-internally (`OwnerContextId` -> `ChatId`, `KeyId` -> `MessageId`).
+`MessageId` is the row's key id (1:1 with the message, same PK), and `KeyVersion` is the master key version,
+independent of RightsVersion. In the generic `KeyProtectionContext` of the protection layer `ChatId` is the
+`OwnerContextId` and `MessageId` the `KeyId`.
 
 ## Transaction integration (proven against real PostgreSQL)
 
-`KeyModuleTests` (a new project, parallel to `ServerDataTests` - a separate `DatabaseFixture`/
-`TestData` copy so the inherited stage-02 test project stays untouched) runs against a real,
+`KeyModuleTests` runs against a real,
 disposable PostgreSQL 17 and proves:
 
 - `Commit_PersistsMessageAndProtectedKeyTogether_InOneSaveChanges` / `ExplicitTransaction_
@@ -186,23 +168,18 @@ disposable PostgreSQL 17 and proves:
   `SaveChanges` call to even hide).
 - `ExplicitTransaction_RollbackLeavesNeitherMessageNorKeyPersisted` - staging both rows then rolling
   back leaves neither persisted, proving they share one atomic unit rather than two independent writes.
-- `DeletingTheMessageCascadesToItsProtectedKeyRow` - the `Cascade`-delete behavior still holds under
-  the composite `(ChatId, MessageId)` FK, not just the original single-column `MessageId` FK it
-  supersedes.
+- `DeletingTheMessageCascadesToItsProtectedKeyRow` - the `Cascade`-delete behavior holds under
+  the composite `(ChatId, MessageId)` FK.
 - `DbDumpAlone_WithoutTheMasterSecret_CannotRecoverTheRawKey` - reads the stored row back through a
   fresh connection (simulating "just the database"), confirms the stored ciphertext never equals the
   raw key, and shows that even constructing a protector over a *plausible but wrong* 32-byte secret
   (an attacker's own guess, not the real mounted one) fails AES-GCM authentication rather than ever
   reconstructing the real key - "A DB dump alone must not unlock keys."
 
-## What is explicitly out of scope here
+## Callers
 
-- Recovery (`Argon2id`-derived recovery key protection) and device enrollment/approval (stages 05/06).
-
-## Since stage 11
-
-`IMessageKeyProvisioningService` and `IProtectedMessageKeyStore` now have a production caller and are
-registered in DI: `Services/Messaging` stages the protected key row inside the acceptance transaction
-(see `docs/message-acceptance.md`). The module still opens no transaction and still calls no
-`SaveChangesAsync` of its own. `UnwrapForAuthorizedDelivery` remains without a production caller until
-key grants are handed out with delivery (stage 12).
+`Services/Messaging` stages the protected key row inside the acceptance transaction
+(`docs/message-acceptance.md`). Live delivery (`LiveDeliveryService`) and the sync pages (`SyncProjection`)
+unwrap a key through `UnwrapForAuthorizedDelivery` after authorizing its recipient. Storing and unwrapping a
+key opens no transaction and calls no `SaveChangesAsync` of its own; only the rewrap and the master secret
+check write by themselves.

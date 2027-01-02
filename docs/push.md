@@ -1,6 +1,6 @@
 # Private push
 
-plan/19-push.md, MESSAGE_SYNC_ANALYSIS.md "Push известия". Every event writes one durable delayed task; the
+Every event writes one durable delayed task; the
 task is checked right before sending; the body is always `Private`.
 
 ## Binding (`/notification`)

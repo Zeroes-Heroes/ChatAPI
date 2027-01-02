@@ -2,14 +2,6 @@ using Database.Enums.Sync;
 
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// Immutable, scoped record of a terminal operation outcome, keyed exactly like the wire
-/// contract's OperationIdentity (account + device registration + local instance + clientOperationId).
-/// Only Accepted/Rejected are persisted here; Unknown/Retryable are computed responses, never stored.
-/// Retrying the same clientOperationId with a different PackageDigest is how a later stage detects
-/// a conflicting resend; this table only provides the storage for that comparison. An operation the
-/// device cancelled is a Rejected row with an empty PackageDigest and no ChatId.
-/// </summary>
 public class SyncOperationResultEntity
 {
 	public SyncOperationResultEntity(

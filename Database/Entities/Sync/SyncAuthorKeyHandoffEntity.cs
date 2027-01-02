@@ -1,13 +1,5 @@
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// Authorship material handed from the approving trusted device to one exact pending registration, so
-/// plan/06-recovery.md's second alternative ("одобрение от доверено устройство") restores the ORIGINAL
-/// author keys without the recovery secret. Sealed on the approver's device to the requester's own
-/// device public key (ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM); the server stores opaque
-/// ciphertext and can never read it. Keyed by the challenge it belongs to, exactly like
-/// <see cref="SyncDeviceApprovalGrantEntity"/>, and delivered one-use to that same device only.
-/// </summary>
 public class SyncAuthorKeyHandoffEntity
 {
 	public SyncAuthorKeyHandoffEntity(

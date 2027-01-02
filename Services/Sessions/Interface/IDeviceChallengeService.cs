@@ -15,19 +15,6 @@ namespace Services.Sessions.Interface;
 /// </summary>
 public interface IDeviceChallengeService
 {
-	/// <summary>
-	/// Issues an Enrollment or DeviceApproval challenge for a (possibly brand new) device
-	/// registration, creating the <see cref="SyncDeviceRegistrationEntity"/> row in
-	/// <see cref="DeviceTrustState.Pending"/> if one does not already exist for
-	/// <paramref name="deviceRegistrationId"/> - see that entity's own doc comment. If a Pending or
-	/// Revoked row already exists for this id, its key is NOT overwritten with
-	/// <paramref name="spki"/>/<paramref name="keyId"/> (a client cannot silently rebind an existing
-	/// registration id to a different key via a fresh challenge) - the existing row's own key is
-	/// reused for the new challenge instead.
-	/// </summary>
-	/// <param name="localInstanceId">Stage 06: the local SQLite copy this enrollment is for, bound server-side into the challenge row because the pinned approval signature array has no field for it - see <see cref="SyncDeviceChallengeEntity.LocalInstanceId"/>.</param>
-	/// <exception cref="SessionNotTrustedException">The registration id already exists in ANOTHER account context: it is unique server-side and belongs to one context only, so an install that started over must present a new one.</exception>
-	/// <exception cref="DeviceIdentitySupersededException">That other context is an ENDED one of this same verified identity (a fresh start this install missed) - the one case the caller can resolve itself, by minting new ids and enrolling here under this context's own rules.</exception>
 	Task<WireContracts.DeviceChallenge> IssueEnrollmentChallengeAsync(
 		AppDbContext db, string accountId, string deviceRegistrationId, string keyId, byte[] spki,
 		string localInstanceId, ChallengePurpose purpose, CancellationToken ct = default);

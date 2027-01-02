@@ -2,16 +2,6 @@ using Services.Delivery.Models;
 
 namespace Services.Delivery.Interface;
 
-/// <summary>
-/// The durable queue behind live delivery: <c>SyncOutbox</c>, written inside the acceptance transaction
-/// (stage 11) and drained here. It owns every state transition of a row, so the rules below live in one
-/// place rather than in the publisher and the consumer separately.
-///
-/// MESSAGE_SYNC_ANALYSIS.md: "Outbox задачите се вземат атомарно чрез locking/lease. Мрежовото
-/// публикуване е извън DB транзакцията." <see cref="ClaimAsync"/> is that atomic claim - a short
-/// transaction that takes rows with <c>FOR UPDATE SKIP LOCKED</c> and stamps a lease on them - and it
-/// returns before anything is published, so no row lock is ever held across a network call.
-/// </summary>
 public interface IOutboxStore
 {
 	/// <summary>

@@ -61,12 +61,6 @@ public sealed record OutboxClaim(
 		DeliveryEventId.ForChatChange(ChatId, ChangeSequence), Owner, AttemptCount);
 }
 
-/// <summary>
-/// What one delivery attempt did. <see cref="UnprocessableReason"/> is set only for a record that can
-/// never become deliverable (a missing message, key or author key): the task is then finished, the row
-/// is kept with its diagnostic reason, and nothing is retried forever
-/// ("Изолиран повреден или криптографски невалиден запис се пропуска с устойчива диагностика").
-/// </summary>
 public sealed record DeliveryOutcome(int DeviceSends, string? UnprocessableReason)
 {
 	public bool IsUnprocessable => UnprocessableReason is not null;

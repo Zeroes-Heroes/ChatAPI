@@ -23,14 +23,11 @@ namespace Services.Sessions.Service;
 /// session's courtesy send runs CONCURRENTLY, never one session's full attempt sequentially before the
 /// next - a slow/hung notice for session 1 can never add its own delay on top of session 2's. A connection
 /// parked on a DIFFERENT replica is closed within <see cref="SessionMaintenanceHostedService"/>'s bounded
-/// polling interval instead (see that class's own doc comment for the exact guarantee) - see
-/// <see cref="ISessionTrustChecker"/>'s own doc comment for why the shared DB-backed guard remains
-/// authoritative regardless of any of these. A courtesy notice is best-effort ONLY: it may never be
+/// polling interval instead. A courtesy notice is best-effort ONLY: it may never be
 /// delivered at all (the connection enforcement above may have already closed the very socket this notice
 /// would have reached) - a client that misses it still gets a terminal rejection from
 /// <see cref="ISessionTrustChecker"/> on its next authenticated attempt, which is this module's actual
-/// authoritative signal, never this notice. <see cref="SessionControlEvent"/>'s own doc comment explains
-/// why it is its own MessagePack-shaped type rather than the unpublished JSON wire contract type.
+/// authoritative signal, never this notice.
 /// </summary>
 public sealed class SessionRevocationNotifier(
 	IHubContext<BaseHub> hubContext,

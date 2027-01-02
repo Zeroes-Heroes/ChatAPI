@@ -4,12 +4,6 @@ using Xunit;
 
 namespace KeyModuleTests;
 
-/// <summary>
-/// Same pattern as `ServerDataTests/DatabaseFixture.cs` (a separate copy, not a shared reference,
-/// so this stage leaves that inherited test project untouched) - a real disposable PostgreSQL
-/// database that the full migration chain is applied to once. Defaults to this task's own disposable
-/// instance on a different database name than ServerDataTests, so the two suites never share rows.
-/// </summary>
 public sealed class DatabaseFixture : IDisposable
 {
 	public string ConnectionString { get; }

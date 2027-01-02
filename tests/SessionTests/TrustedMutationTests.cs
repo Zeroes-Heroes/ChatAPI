@@ -10,17 +10,6 @@ using Xunit;
 
 namespace SessionTests;
 
-/// <summary>
-/// Exercises <see cref="TrustedMutation"/> directly - the one shared transaction/lock/commit-or-rollback
-/// helper the hub's receipt writes AND the HTTP mutation+
-/// broadcast entrypoints (<c>ChatService.CreateChat</c>, <c>FriendshipService.AddFriend</c>/
-/// <c>RespondToFriendRequest</c>) all now go through, per plan/05-device-sessions.md's "trace ALL actual
-/// authenticated mutating entrypoints ... one focused reusable guard/transaction helper, no god service."
-/// Testing this ONE primitive directly (rather than re-deriving the same race/commit proof once per
-/// call site) is what makes every one of those call sites' own enforcement correct by construction - see
-/// <see cref="SessionTrustCheckerTests"/>'s own <c>CheckAndLockDeviceForMutationAsync</c> tests for the
-/// lower-level lock-acquisition proof this builds on.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class TrustedMutationTests(DatabaseFixture fixture)
 {

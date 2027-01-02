@@ -4,10 +4,6 @@ using Xunit;
 
 namespace RecoveryTests;
 
-/// <summary>
-/// Same pattern as the stage 02/04/05 suites: a real disposable PostgreSQL the full migration chain is
-/// applied to once, on this stage's own port/database so no suite shares rows with another.
-/// </summary>
 public sealed class DatabaseFixture : IDisposable
 {
 	public string ConnectionString { get; }

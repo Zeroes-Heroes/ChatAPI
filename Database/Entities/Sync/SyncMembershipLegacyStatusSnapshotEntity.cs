@@ -1,16 +1,5 @@
 namespace Database.Entities.Sync;
 
-/// <summary>
-/// A frozen copy of one recipient's public status for one legacy message, taken once when a membership
-/// stint was removed or left (plan/08-history-archives.md: "Премахване и напускане замразяват
-/// разрешените съобщения, статуси и метаданни").
-///
-/// It exists for the same reason <see cref="SyncMembershipMessageStatusSnapshotEntity"/> does - the
-/// live status rows keep changing for the chat's still-active members, so without a copy the frozen
-/// member's archive would drift after the fact - but over the legacy <c>Messages</c>/<c>MessagesStatus</c>
-/// tables, which is where every real message lives until stage 11. The sequence-space table stays
-/// unwritten until <c>SyncMessages</c> exist.
-/// </summary>
 public class SyncMembershipLegacyStatusSnapshotEntity
 {
 	public SyncMembershipLegacyStatusSnapshotEntity(

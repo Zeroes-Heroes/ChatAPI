@@ -11,10 +11,6 @@ namespace Database.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // Both columns are nullable and carry no backfill requirement: null means exactly what a
-            // pre-stage-07 row means (no recorded adder; history from the beginning of the chat), so no
-            // precondition check is needed here - unlike AddRecoveryAndApprovalModel's NOT NULL column.
-
             // The actor of this stint's MembershipEvent.Added - the counterpart of the existing
             // EndedByAccountId, so the wire event's ActorAccountContextId can be derived per recipient
             // without a second copy on SyncChatChanges.
@@ -38,19 +34,12 @@ namespace Database.Migrations
                 principalColumn: "Id",
                 onDelete: ReferentialAction.Restrict);
 
-            // Lower bound of the legacy message history this stint may read while real messages still
-            // live in the legacy Messages table (sequence-numbered SyncMessages arrive in stage 11).
-            // Null = from the beginning of the chat (founder / stint projected from a legacy chat).
             migrationBuilder.AddColumn<DateTime>(
                 name: "LegacyHistoryFromUtc",
                 table: "SyncMemberships",
                 type: "timestamp with time zone",
                 nullable: true);
 
-            // plan/07-membership.md: "Активен участник не се добавя повторно за разширяване на историята".
-            // Enforced in the database so a concurrent double add can never produce two active stints
-            // (whose history ranges would silently widen that member's access); frozen stints are
-            // deliberately outside the filter, since leave/rejoin accumulates arbitrarily many.
             migrationBuilder.CreateIndex(
                 name: "IX_SyncMemberships_ChatId_AccountId_Active",
                 table: "SyncMemberships",

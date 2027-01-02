@@ -12,17 +12,6 @@ using Services.Sessions.Interface;
 
 namespace Services.Membership.Service;
 
-/// <summary>
-/// See <see cref="IChatAccessAuthority"/>. Reads the committed membership stints of one account
-/// context and turns them into the union of permitted windows and ranges; it never writes, and it never decides
-/// anything from a user id alone when an account context is available.
-///
-/// Chats with no sync projection - every chat created before stage 07 - keep their pre-stage-07
-/// answer (a legacy participant is an unrestricted active member). That is the honest reading of the
-/// data, not a bypass: those rows carry no membership history at all, and the first membership
-/// mutation on such a chat projects it (<see cref="ChatMembershipService.ProjectCreatedChatAsync"/>'s
-/// lazy counterpart) so every later answer comes from the membership model.
-/// </summary>
 public sealed class ChatAccessAuthority(
 	AppDbContext db, IAccountContextBoundary boundary, IPersonalRelationDirectory relations) : IChatAccessAuthority
 {
@@ -55,7 +44,6 @@ public sealed class ChatAccessAuthority(
 			return result;
 		}
 
-		// Fresh start (stage 06): a superseded context's chats are not this context's history at all.
 		IReadOnlySet<int> excluded = await boundary.ExcludedLegacyChatIdsAsync(caller, ct);
 
 		int[] considered = [.. legacyChatIds.Where(id => !excluded.Contains(id))];
@@ -129,22 +117,12 @@ public sealed class ChatAccessAuthority(
 	{
 		string chatId = SyncChatIdentity.IdOf(legacyChatId);
 
-		// Superseded account contexts are excluded (plan/06 fresh start): a phone that started over keeps
-		// its stints on the ended context, which can never read this chat again - so it holds no right to
-		// any message in it. Counting it would both inflate the group proportions (the same person would
-		// appear twice once the fresh context rejoins) and raise an unread counter nobody can ever read.
-		// The same filter the archive's own composition snapshot applies.
 		List<SyncMembershipEntity> stints = await db.SyncMemberships.AsNoTracking()
 			.Where(m => m.ChatId == chatId && m.Account.EndedAtUtc == null)
 			.ToListAsync(ct);
 
 		if (stints.Count == 0)
 		{
-			// Nothing came back for one of two very different reasons, and only the PROJECTION can tell
-			// them apart: a chat created before stage 07 has no membership history at all and keeps its
-			// unrestricted legacy reading, while a projected chat whose every stint belongs to a
-			// superseded context simply has no participants and must not fall through to it. Asked only
-			// here, because any live stint already proves the projection exists.
 			if (await db.SyncChats.AsNoTracking().AnyAsync(c => c.Id == chatId, ct))
 			{
 				return [];
@@ -182,9 +160,6 @@ public sealed class ChatAccessAuthority(
 				continue;
 			}
 
-			// The personal-correspondence gate is deliberately NOT applied: it only ever narrows the right
-			// to create NEW messages, and this answer is about who has rights to messages that already
-			// exist - a blocked pair keeps receiving each other's status updates (stage 09).
 			participants.Add(new ChatParticipantAccess(legacyUserId, byAccount.Key, BuildAccess([.. byAccount], sharedWindows, grants)));
 		}
 
@@ -252,7 +227,6 @@ public sealed class ChatAccessAuthority(
 		bool projected = await db.SyncChats.AsNoTracking().AnyAsync(c => c.Id == chatId, ct);
 		if (!projected)
 		{
-			// Pre-stage-07 chat: its participants are exactly the legacy ones the caller already resolved.
 			return candidates;
 		}
 
@@ -280,9 +254,6 @@ public sealed class ChatAccessAuthority(
 			.Where(m => m.AccountId == accountId && chatIds.Contains(m.ChatId))
 			.ToListAsync(ct);
 
-		// Stage 08: the older history that was shared with each stint at the moment it was added. Loaded
-		// in one query for every stint in the answer - a stint carries several windows exactly when the
-		// adder's own history had gaps inside the chosen period, and those gaps must stay uncovered here.
 		string[] stintIds = [.. stints.Select(m => m.Id)];
 		List<SyncMembershipSharedHistoryWindowEntity> sharedWindows = stintIds.Length == 0
 			? []
@@ -295,9 +266,6 @@ public sealed class ChatAccessAuthority(
 				.Where(g => stintIds.Contains(g.MembershipId))
 				.ToListAsync(ct);
 
-		// Kind as well as existence: stage 09's personal-correspondence gate applies to a Direct chat and
-		// never to a group, and the kind is decided once at creation (it is not re-derived from today's
-		// participant count).
 		Dictionary<string, SyncChatKind> projectedChats = await db.SyncChats.AsNoTracking()
 			.Where(c => chatIds.Contains(c.Id))
 			.ToDictionaryAsync(c => c.Id, c => c.Kind, StringComparer.Ordinal, ct);
@@ -311,9 +279,6 @@ public sealed class ChatAccessAuthority(
 				.Select(c => c.Id)
 				.ToListAsync(ct)];
 
-		// Stage 09: the counterpart of every PERSONAL chat in this answer, and whether new correspondence
-		// with them is suspended right now. Resolved once for the whole set (a chat-list surface asks for
-		// every chat at once); empty - and not even queried - when the set contains no personal chat.
 		IReadOnlyDictionary<int, bool> personalSuspension =
 			await PersonalSuspensionAsync(legacyUserId, legacyChatIds, projectedChats, legacyMemberships, ct);
 
@@ -344,14 +309,6 @@ public sealed class ChatAccessAuthority(
 		return result;
 	}
 
-	/// <summary>
-	/// One account's stints in ONE chat turned into the union of permitted windows, and of the sequence
-	/// ranges granted for the same periods: each stint's
-	/// participation window plus whatever older history was shared with it when it was added. A rejoin
-	/// therefore keeps the old frozen archive AND the newly shared period AND everything from the rejoin
-	/// onwards, with any gap between them covered by no window at all - "Междинните периоди се показват
-	/// само ако изрично попадат в новото разрешение."
-	/// </summary>
 	private static ChatAccess BuildAccess(
 		IReadOnlyList<SyncMembershipEntity> own, IReadOnlyList<SyncMembershipSharedHistoryWindowEntity> sharedWindows,
 		IReadOnlyList<SyncMembershipHistoryGrantEntity> grants)
@@ -387,16 +344,6 @@ public sealed class ChatAccessAuthority(
 		return new ChatAccess(state, windows, ranges);
 	}
 
-	/// <summary>
-	/// Per chat: is this a personal chat whose new correspondence is suspended for this caller
-	/// (plan/09-contacts-privacy.md)? Only a <see cref="SyncChatKind.Direct"/> chat is considered - and,
-	/// for a chat created before stage 07 and therefore carrying no kind, a legacy chat with exactly two
-	/// participants, which is the same rule its creation applied. A group is never gated here.
-	///
-	/// The counterpart is read from the LEGACY participant list on purpose: a personal chat's two people
-	/// never change, and that row survives everything (it is also what keeps a removed member's archive
-	/// readable), so it answers for a chat with or without a membership projection.
-	/// </summary>
 	private async Task<IReadOnlyDictionary<int, bool>> PersonalSuspensionAsync(
 		int legacyUserId, IReadOnlyCollection<int> legacyChatIds, IReadOnlyDictionary<string, SyncChatKind> projectedChats,
 		IReadOnlySet<int> legacyMemberships, CancellationToken ct)

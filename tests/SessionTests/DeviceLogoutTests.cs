@@ -13,7 +13,6 @@ using Xunit;
 
 namespace SessionTests;
 
-/// <summary>Logout of one device (MESSAGE_SYNC_ANALYSIS.md:91-95): sessions and push binding end, trust and the barrier stay.</summary>
 [Collection(DatabaseCollection.Name)]
 public class DeviceLogoutTests(DatabaseFixture fixture)
 {

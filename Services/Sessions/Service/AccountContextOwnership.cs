@@ -3,12 +3,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Services.Sessions.Service;
 
-/// <summary>
-/// The one rule for classifying an id (DeviceRegistrationId / LocalInstanceId) that already belongs to
-/// a DIFFERENT account context than the one being enrolled into. Both ids are unique across the whole
-/// server, so the owning context decides the answer: an ENDED context of the same verified identity is
-/// the stage-06 fresh-start case the install can resolve itself, anything else is simply not its id.
-/// </summary>
 internal static class AccountContextOwnership
 {
 	/// <summary>

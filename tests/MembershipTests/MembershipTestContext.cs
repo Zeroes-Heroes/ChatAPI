@@ -52,12 +52,6 @@ using Services.Sync.Service;
 
 namespace MembershipTests;
 
-/// <summary>
-/// Composes the REAL stage-07 services (membership writer, access authority, block directory) over the
-/// REAL stage-05 trust checker and account provisioner. Only the SignalR hub context is a recording
-/// sink - a live socket is the one thing a test process genuinely cannot have, and what is published is
-/// asserted from that recording rather than assumed.
-/// </summary>
 internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOffset? now = null)
 {
 	public FakeTimeProvider Clock { get; } = new(now ?? DateTimeOffset.UtcNow);
@@ -68,10 +62,8 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 
 	public AppDbContext CreateContext() => fixture.CreateContext();
 
-	/// <summary>Stage 09's personal-relation reader, over the same real tables the production wiring uses.</summary>
 	public static IPersonalRelationDirectory Relations(AppDbContext db) => new PersonalRelationDirectory(db);
 
-	/// <summary>Stage 09's one profile resolver.</summary>
 	public static IProfileVisibility Profiles(AppDbContext db) => new ProfileVisibilityService(db, Relations(db));
 
 	public IChatAccessAuthority Authority(AppDbContext db) =>
@@ -89,21 +81,14 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			Hub,
 			Clock);
 
-	/// <summary>Stage 08's history/archive reader, over the same real access check the production wiring uses.</summary>
 	public IChatHistoryService History(AppDbContext db) =>
 		new ChatHistoryService(db, Authority(db), new MessageAuthorshipAuthority(), Statuses(db), Clock);
 
-	/// <summary>
-	/// Stage 10's one owner of recipient/device statuses and unread, over the REAL access authority and
-	/// the REAL trust checker - the same objects the hub resolves, so what these tests exercise is the
-	/// production decision path, not a stand-in.
-	/// </summary>
 	public IMessageStatusService Statuses(AppDbContext db) =>
 		new MessageStatusService(
 			db, Authority(db), new SessionTrustChecker(db, Clock),
 			new SeenTimestampSelector(db), Clock);
 
-	/// <summary>Stage 09's relation writer, over the same real trust checker and push task writer every other mutation uses.</summary>
 	public IPersonalRelationService PersonalRelations(AppDbContext db) =>
 		new PersonalRelationService(
 			db,
@@ -127,20 +112,12 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			PersonalRelations(db),
 			Profiles(db));
 
-	/// <summary>Stage 11's author-key registry, over the REAL access authority, membership writer and trust checker.</summary>
 	public IAuthorKeyRegistry AuthorKeys(AppDbContext db) =>
 		new AuthorKeyRegistry(
 			db, Authority(db), Membership(db),
 			new AccountContextBoundary(db, new Services.Sessions.Service.SessionConnectionRegistry()),
 			new SessionTrustChecker(db, Clock), Clock);
 
-	/// <summary>
-	/// Stage 11's acceptance, composed exactly as the production wiring composes it: the real JWS
-	/// verifier, the real author-key registry, the real access authority and membership writer, the real
-	/// key module and the real status service. The only substitution is the master secret, which in
-	/// production is a read-only mounted file (<see cref="Services.Keys.Service.FileMasterSecretProvider"/>,
-	/// covered by its own tests) and which a test process must not depend on the filesystem for.
-	/// </summary>
 	public IMessageAcceptanceService Acceptance(AppDbContext db) =>
 		new MessageAcceptanceService(
 			db,
@@ -185,7 +162,6 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 	public IDeviceNotificationConfig PushRegistrations(AppDbContext db) =>
 		new DeviceNotificationConfigService(db, new SessionTrustChecker(db, Clock), Clock);
 
-	/// <summary>Stage 12's bounds, with a small attempt limit so exhausting it is observable.</summary>
 	public static DeliveryOptions DeliveryConfiguration() => new()
 	{
 		ConnectionUri = "amqp://test-only/",
@@ -196,15 +172,9 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 		MaxAttempts = 3,
 	};
 
-	/// <summary>Stage 12's outbox queue over the REAL table, with this context's controllable clock - which is what lets a lease expiry and a backoff be observed rather than waited for.</summary>
 	public IOutboxStore Outbox(AppDbContext db, DeliveryOptions? config = null) =>
 		new OutboxStore(db, Options.Create(config ?? DeliveryConfiguration()), Clock);
 
-	/// <summary>
-	/// Stage 12's live delivery, composed exactly as the production wiring composes it: the real access
-	/// authority (rights and windows), the real author-key registry, the real key module and the real
-	/// protected-key store. Only the SignalR hub context is the recording sink every other suite uses.
-	/// </summary>
 	public ILiveDeliveryService Delivery(AppDbContext db) =>
 		new LiveDeliveryService(
 			db,
@@ -220,12 +190,6 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 			Clock,
 			NullLogger<LiveDeliveryService>.Instance);
 
-	/// <summary>
-	/// Stage 13's sync module, composed exactly as the production wiring composes it: the real cursor
-	/// store, the real trust checker, the real access authority, the real author-key registry and the
-	/// real key module. Nothing here is a stand-in - a page these tests read is the page the controller
-	/// and the hub would answer.
-	/// </summary>
 	public static ISyncCursorStore Cursors(AppDbContext db) => new SyncCursorStore(db);
 
 	public SyncProjection Projection(AppDbContext db) =>
@@ -259,7 +223,6 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 	public ISyncRetention SyncRetention(AppDbContext db) =>
 		new SyncRetentionService(db, Clock, NullLogger<SyncRetentionService>.Instance);
 
-	/// <summary>A legacy message, the only kind that exists today (SyncMessages start in stage 11).</summary>
 	public static async Task<MessageEntity> SendLegacyAsync(AppDbContext db, ChatEntity chat, int senderLegacyUserId, string content, DateTime atUtc)
 	{
 		MessageEntity message = new(content, senderLegacyUserId, chat.Id, atUtc);
@@ -313,11 +276,6 @@ internal sealed class MembershipTestContext(DatabaseFixture fixture, DateTimeOff
 		return new TestMember(user.Id, account, device, instance, session, Principal(user.Id, account.Id, session.Id, device.Id, instance.Id, device.TrustVersion));
 	}
 
-	/// <summary>
-	/// A SECOND authorized device of an existing account: its own registration, its own SQLite copy
-	/// (LocalInstanceId) and its own session. Stage 08 needs it because restoring an archive is scoped to
-	/// one local instance, not to the person - the public marks already say the person received it.
-	/// </summary>
 	public async Task<TestMember> AddDeviceAsync(AppDbContext db, TestMember owner)
 	{
 		using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);

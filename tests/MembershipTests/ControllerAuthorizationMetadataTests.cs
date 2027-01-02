@@ -12,14 +12,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// The stage-07 membership and stage-08 history endpoints must be reachable ONLY with a currently-trusted
-/// app session - the
-/// same real policy composition check stage 06 introduced for its own controllers (ASP.NET Core ANDs
-/// controller- and action-level policies, and this project's app-session and bootstrap requirements
-/// demand mutually exclusive token purposes, so neither a bootstrap token nor an anonymous caller may
-/// ever reach a composition change).
-/// </summary>
 public class ControllerAuthorizationMetadataTests
 {
 	private static IAuthorizationPolicyProvider PolicyProvider()
@@ -60,8 +52,6 @@ public class ControllerAuthorizationMetadataTests
 		nameof(ChatController.AddMembers),
 		nameof(ChatController.RemoveMember),
 		nameof(ChatController.Leave),
-		// Stage 08: reading permitted history and confirming an archive download are just as much
-		// account-scoped operations as a composition change.
 		nameof(ChatController.GetHistory),
 		nameof(ChatController.ConfirmHistoryStored),
 	];
@@ -95,11 +85,6 @@ public class ControllerAuthorizationMetadataTests
 		nameof(SyncController.Recipients),
 	];
 
-	/// <summary>
-	/// Stage 13: the HTTP sync pages hand out permitted messages, their keys and their statuses, so they
-	/// are exactly as account-scoped as every endpoint above - and the page service's own session/rights
-	/// revalidation sits BEHIND this, never instead of it.
-	/// </summary>
 	[Theory]
 	[MemberData(nameof(SyncActions))]
 	public async Task SyncEndpoints_RequireTheCurrentlyTrustedAppSessionRequirement(string actionName)
@@ -131,7 +116,6 @@ public class ControllerAuthorizationMetadataTests
 		nameof(OperationsController.RewrapKeys),
 	];
 
-	/// <summary>The operations endpoints take no user token (D-2): the operations secret is their only credential, so it must cover every action.</summary>
 	[Theory]
 	[MemberData(nameof(OperationsActions))]
 	public void OperationsEndpoints_AreAnonymousButRequireTheOperationsSecret(string actionName)

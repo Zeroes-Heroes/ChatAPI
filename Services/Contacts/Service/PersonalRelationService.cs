@@ -62,15 +62,6 @@ public sealed class PersonalRelationService(
 				WHERE "BlockerUserId" = {actorId} AND "SubjectUserId" = {subjectLegacyUserId} AND "LiftedAtUtc" IS NULL
 				""", token);
 
-			// A block written BEFORE this stage lives on the legacy row as Status = Blocked, with the
-			// caller as its TargetUserId. Lifting the new row alone would leave that one in force, so the
-			// legacy status is restored to Accepted - the status a legacy block normally replaced, and the
-			// only one that makes "Отблокирането възстановява достъпа" true.
-			//
-			// The replaced status was never recorded, and the legacy endpoint did NOT guarantee it was
-			// Accepted: Rejected -> Blocked was reachable too, so lifting such a row can restore more than it
-			// replaced. The set is finite: that endpoint routes Blocked to BlockAsync, so no new legacy
-			// Blocked row can be written, and blocks written there carry no legacy status at all.
 			FriendshipEntity? legacyBlock = await db.Friendships
 				.FirstOrDefaultAsync(f => f.Status == FriendshipStatus.Blocked
 					&& f.TargetUserId == actorId && f.SenderUserId == subjectLegacyUserId, token);
@@ -94,10 +85,6 @@ public sealed class PersonalRelationService(
 
 			if (relation is not null && relation.Status != FriendshipStatus.Rejected)
 			{
-				// Rejected is the legacy "no current contact, may be requested again" state, which is what
-				// "Премахнат контакт може да бъде добавен повторно" needs and what AddFriend already honours.
-				// Removing is not unblocking, whoever removes: the overlay, if any, is untouched, and a block
-				// the legacy row itself carries moves to the overlay before that row stops saying so.
 				if (relation.Status == FriendshipStatus.Blocked)
 				{
 					await PlaceBlockAsync(blockerId: relation.TargetUserId, subjectId: relation.SenderUserId, now, token);

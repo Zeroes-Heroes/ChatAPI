@@ -101,7 +101,6 @@ public class RelationalIntegrityTests(DatabaseFixture fixture)
 		Assert.Equal("23505", ((PostgresException)exception.InnerException!).SqlState); // unique_violation
 	}
 
-	/// <summary>Finding 1: real sequences start at 1; 0 is reserved for "nothing applied yet" and must never be a stored sequence value.</summary>
 	[Fact]
 	public async Task Message_WithZeroMessageSequence_IsRejected()
 	{
@@ -121,7 +120,6 @@ public class RelationalIntegrityTests(DatabaseFixture fixture)
 		Assert.Equal("23514", ((PostgresException)exception.InnerException!).SqlState); // check_violation
 	}
 
-	/// <summary>Finding 2: a legacy user may have at most one *current* (EndedAtUtc == null) SyncAccount context, but an ended one may be retained alongside a fresh one.</summary>
 	[Fact]
 	public async Task Account_FreshContextAlongsideRetainedEndedContext_ForSameLegacyUser_Succeeds()
 	{
@@ -180,7 +178,6 @@ public class RelationalIntegrityTests(DatabaseFixture fixture)
 		Assert.Equal("23514", ((PostgresException)exception.InnerException!).SqlState); // check_violation
 	}
 
-	/// <summary>Finding 3: a SyncOperationResult's AccountId must match the actual sender of the message it points to, not just any message in the same chat.</summary>
 	[Fact]
 	public async Task OperationResult_WithAccountDifferentFromMessageSender_IsRejected()
 	{
@@ -207,7 +204,6 @@ public class RelationalIntegrityTests(DatabaseFixture fixture)
 		Assert.Equal("23503", ((PostgresException)exception.InnerException!).SqlState);
 	}
 
-	/// <summary>Finding 5: an unread pointer can only reference a message from its own chat, not from an arbitrary chat in the database.</summary>
 	[Fact]
 	public async Task UnreadState_WithOldestUnreadMessageFromDifferentChat_IsRejected()
 	{

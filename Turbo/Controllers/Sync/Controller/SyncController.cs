@@ -11,23 +11,6 @@ using Services.Sync.Serialization;
 
 namespace Turbo.Controllers.Sync.Controller;
 
-/// <summary>
-/// Stage 13 HTTP sync (plan/13-history-api.md): "HTTP доставя историята и промените при синхронизация"
-/// and "HTTP може да се обслужи от друга реплика чрез общото устойчиво състояние" - every one of these
-/// actions works purely from the durable session/boundary/cursor rows, so the replica that answers a
-/// page need not be the one that took the handshake.
-///
-/// Deliberately thin, like every other controller here: it reads the request body and writes the answer
-/// in the V1 ENCODING (<see cref="SyncProtocol.CreateJsonOptions"/>) rather than with the MVC defaults,
-/// because the contract's camelCase/exact-enum-name shape and the 1 MiB page cap have to hold on the
-/// real wire bytes - the same reason the hub exchanges these DTOs as JSON strings. All decisions belong
-/// to <see cref="ISyncPageService"/>.
-///
-/// Plain <c>[Authorize]</c>, i.e. the default app-session policy: an "app"-purpose token whose
-/// session/device/account are trusted RIGHT NOW. The page service then revalidates the sync session and
-/// the current rights on every page, because a token that is still valid says nothing about whether the
-/// fixed view a cursor belongs to is still the current one.
-/// </summary>
 [ApiController]
 [Authorize]
 [Route("sync/v1")]

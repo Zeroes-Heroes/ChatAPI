@@ -4,14 +4,6 @@ using WireContracts = Services.Sync.Contracts;
 
 namespace Services.Recovery.Interface;
 
-/// <summary>
-/// The bootstrap recovery route (MESSAGE_SYNC_ANALYSIS.md:153 "recovery тайна" alternative): a device
-/// with no session, authenticated only by the legacy SMS/PIN credential, proves knowledge of the
-/// recovery secret by signing the challenge with the recovery key it just opened out of the envelope.
-/// That proof - verified server-side against the stored verification key - is what authorizes trust,
-/// never a client-supplied flag. The sticky revocation barrier still outranks it
-/// (<see cref="Services.Sessions.Interface.IDeviceTrustService"/> owns that decision).
-/// </summary>
 public interface IRecoveryEnrollmentCoordinator
 {
 	/// <summary>Issues a Recovery-purpose challenge for this exact device/key/local instance and returns the sealed candidates to try the secret against.</summary>

@@ -8,19 +8,6 @@ using Services.Sync.Contracts;
 
 namespace Services.Delivery.Service;
 
-/// <summary>
-/// Drains <c>SyncOutbox</c> into the broker (plan/12-outbox-delivery.md: "Устойчивият publisher взема
-/// outbox задачи с ограничено владение и публикува през RabbitMQ.Client. Успехът се записва след broker
-/// confirm и проверено маршрутизиране").
-///
-/// One bounded portion per scope, per MESSAGE_SYNC_ANALYSIS.md ("Фоновата работа създава и освобождава
-/// scope за ограничена порция"): every tick creates its own scope/DbContext and disposes it, and no
-/// DbContext is ever shared with the publish itself, which happens outside any transaction.
-///
-/// It owns nothing durable. A crash between claiming and publishing leaves the row leased, and the
-/// lease's expiry is what lets any replica take it again; a crash between publishing and marking it
-/// published costs a duplicate broker task with the same EventId, which the contract makes harmless.
-/// </summary>
 public sealed class OutboxPublisherHostedService(
 	IServiceScopeFactory scopeFactory,
 	IDeliveryBroker broker,

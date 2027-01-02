@@ -105,10 +105,6 @@ public class FriendshipService(
 		if (refusal is not null)
 			return refusal;
 
-		// Stage 09: even here the identity goes through the one resolver, from the RECIPIENT's point of
-		// view, so the live event cannot disclose more than GET /friends would. A pending request is a
-		// disclosing relation (its recipient has to know who is asking), so this normally resolves to the
-		// sender's own name and phone - but it is the resolver that decides, not this call site.
 		ProfileIdentity senderAsSeenByTarget = await profiles.ResolveAsync(targetUserId, senderUserId);
 
 		// Send a notification (event) to the targeted user (receiver of the friend request).
@@ -138,7 +134,6 @@ public class FriendshipService(
 		if (resendOnly && friendship?.SenderUserId != senderUserId)
 			return Result<FriendshipDTO>.Failure("Could not find a friend request.", HttpStatusCode.NotFound);
 
-		// Stage 09: "блокираният не може да добавя блокиралия го".
 		if (blocks.AnyBlock)
 			return Result<FriendshipDTO>.Failure("You cannot add this contact.", HttpStatusCode.Forbidden);
 
@@ -154,19 +149,6 @@ public class FriendshipService(
 	/// <param name="userId">The user who's friendships we want to return.</param>
 	/// <param name="status">Filter by friendship status.</param>
 	/// <param name="isInitiator">Whether or not to filter only these friendships, where the given user id is the sender of the friend request.</param>
-	/// <summary>
-	/// Stage 09: the list a client actually sees. Three things happen here that cannot happen in the SQL
-	/// that reads the rows:
-	/// <list type="number">
-	/// <item>a block is projected OVER the legacy status (and over the initiator flag), so the blocker -
-	/// and only the blocker - finds the pair in its own blocked list and can lift it;</item>
-	/// <item>a block with no friendship row behind it (someone met in a group) is listed too, because an
-	/// unlistable block could never be lifted;</item>
-	/// <item>every name/phone goes through <see cref="IProfileVisibility"/>, so a party with no
-	/// disclosing relation reads <c>unknown</c> with no phone.</item>
-	/// </list>
-	/// The caller's status/role filters are applied AFTER all of that, to what is displayed.
-	/// </summary>
 	public async Task<IEnumerable<FriendshipDTO>> GetUserFriendships(int userId, FriendshipStatus? status = null, bool? isInitiator = null)
 	{
 		IReadOnlyList<FriendshipRelationRow> rows = await friendRepo.GetUserRelations(userId);
@@ -221,11 +203,6 @@ public class FriendshipService(
 	/// <param name="newStatus">The status to update with.</param>
 	public async Task<Result> RespondToFriendRequest(int senderUserId, int targetUserId, FriendshipStatus newStatus, ClaimsPrincipal actingUser)
 	{
-		// Stage 09: blocking is no longer a legacy status write. It is a directional record with an
-		// explicit blocker (Services/Contacts), so that the request's SENDER can block too and so that
-		// lifting it restores the relation it overlays instead of guessing a previous status. This
-		// endpoint stays the blocked-from-a-request entrypoint the existing client already uses; the rule,
-		// the write, the trust re-check and both live copies all live in the one writer.
 		if (newStatus is FriendshipStatus.Blocked)
 		{
 			Result<PersonalRelationChange> blocked = await personalRelations.BlockAsync(actingUser, senderUserId);

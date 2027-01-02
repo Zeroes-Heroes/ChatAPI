@@ -22,17 +22,6 @@ internal class SyncMessageKeyConfiguration : IEntityTypeConfiguration<SyncMessag
 		builder.Property(e => e.Tag).IsRequired();
 		builder.Property(e => e.CreatedAtUtc).IsRequired();
 
-		// Composite FK (ChatId, MessageId) -> SyncMessages(ChatId, Id), anchored on the existing
-		// AK_SyncMessages_ChatId_Id alternate key - mirrors the SenderMembership composite-FK pattern
-		// in SyncMessageConfiguration.cs (same codebase, same file family), so ChatId can never
-		// disagree with the real chat of the message this protected key belongs to. Replaces two
-		// independent single-column FKs (MessageId -> SyncMessages.Id, ChatId -> SyncChats.Id) that
-		// gave the database no way to enforce that relationship - ChatId is not cosmetic, it is the
-		// AES-GCM AAD's owner-context/authorization scope (see SyncMessageKeyEntity's own doc
-		// comment). The explicit unique index is required for a 1:1 (WithOne) relationship whose FK
-		// is not exactly the dependent's own PK (PK stays MessageId alone; FK is the wider
-		// (ChatId, MessageId) tuple, which the PK already makes unique as a subset, but EF Core's
-		// 1:1 configuration still requires it be declared explicitly).
 		builder.HasIndex(e => new { e.ChatId, e.MessageId }).IsUnique().HasDatabaseName("IX_SyncMessageKeys_ChatId_MessageId");
 
 		builder

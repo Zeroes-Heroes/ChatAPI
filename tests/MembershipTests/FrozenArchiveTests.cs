@@ -13,12 +13,6 @@ using Xunit;
 
 namespace MembershipTests;
 
-/// <summary>
-/// plan/08-history-archives.md, frozen archives: removal and leaving freeze the permitted messages,
-/// their public statuses and the chat metadata; the archive is restorable on a newly authorized device;
-/// and the private per-device download record never changes a public mark. Real PostgreSQL, real
-/// services - only the live socket is a recording sink.
-/// </summary>
 [Collection(DatabaseCollection.Name)]
 public class FrozenArchiveTests(DatabaseFixture fixture)
 {
@@ -255,7 +249,6 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 		Assert.True(stored.IsSuccess);
 		Assert.Equal(2, stored.Data.Recorded);
 
-		// "Публичните отметки и unread в замразения чат остават непроменени."
 		List<MessageStatusEntity> publicAfter = await db.MessagesStatus.AsNoTracking().OrderBy(s => s.MessageId).ThenBy(s => s.ReceiverId).ThenBy(s => s.Status).ToListAsync();
 		Assert.Equal(publicBefore.Count, publicAfter.Count);
 		Assert.Equal(
@@ -388,9 +381,6 @@ public class FrozenArchiveTests(DatabaseFixture fixture)
 		Assert.True((await context.Membership(db).LeaveAsync(group.Third.Principal, group.Chat.Id)).IsSuccess);
 		Assert.True((await context.History(db).ConfirmArchiveStoredAsync(group.Third.Principal, group.Chat.Id, [message.Id])).IsSuccess);
 
-		// A second authorized device of the SAME account: its own SQLite copy holds nothing yet, so the
-		// archive is restorable there - "Архивът се възстановява и на ново разрешено устройство" - even
-		// though the public marks say the person already received it.
 		TestMember secondDevice = await context.AddDeviceAsync(db, group.Third);
 		Result<ChatHistoryPage> page = await context.History(db).ReadAsync(secondDevice.Principal, group.Chat.Id, null, 10, true);
 		Assert.True(page.IsSuccess);

@@ -4,12 +4,6 @@ using Xunit;
 
 namespace ServerDataTests;
 
-/// <summary>
-/// Applies the real migration chain once to a disposable PostgreSQL database and hands out fresh
-/// AppDbContext instances against it. Connection coordinates default to this task's disposable
-/// local PostgreSQL instance; override via env vars to point at another disposable instance.
-/// Never point this at a shared/production database - tests create and mutate real rows.
-/// </summary>
 public sealed class DatabaseFixture : IDisposable
 {
 	public string ConnectionString { get; }
